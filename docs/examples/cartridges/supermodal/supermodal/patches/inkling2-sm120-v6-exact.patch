@@ -1,0 +1,2636 @@
+diff --git i/hyperflare_recipes/components/causal_convolution.py w/hyperflare_recipes/components/causal_convolution.py
+index 8445c6e..5cbdbb5 100644
+--- i/hyperflare_recipes/components/causal_convolution.py
++++ w/hyperflare_recipes/components/causal_convolution.py
+@@ -84,6 +84,74 @@ def _commit(Previous, X, Starts, QueryStarts, Slots, Counts, History,
+         tl.store(History + slot * HS0 + lag * HS1 + channel, value, (channel < CHANNELS) & live)
+ 
+ 
++@triton.jit
++def _forward_commit(X, Weight, Dynamic, History, Requests, Positions, Starts, Slots, Counts, Y,
++                    TOKENS: tl.constexpr, SEQS: tl.constexpr, CHANNELS: tl.constexpr,
++                    XS: tl.constexpr, WS0: tl.constexpr, WS1: tl.constexpr,
++                    DS0: tl.constexpr, DS1: tl.constexpr, DS2: tl.constexpr,
++                    HS0: tl.constexpr, HS1: tl.constexpr, DYNAMIC: tl.constexpr,
++                    GROUP: tl.constexpr, SCALE: tl.constexpr, ROWS: tl.constexpr, BLOCK: tl.constexpr):
++    tile = tl.program_id(0)
++    row = tile * ROWS + tl.arange(0, ROWS)
++    c = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
++    if SEQS == 1:
++        # The first tile owns all three history-dependent outputs and the history write.
++        request = 0
++        begin = 0
++        owner = tile == 0
++        present = True
++    else:
++        # One packed token per live request. Padded tokens own no slot, even if Requests aliases one.
++        request = tl.load(Requests + tile).to(tl.int32)
++        present = (tl.load(Positions + tile) >= 0) & (request >= 0) & (request < SEQS)
++        owner = present
++        begin = tile
++    slot = tl.load(Slots + request, present, other=0).to(tl.int64)
++    count = tl.load(Counts + request, present, other=0)
++    start = tl.load(Starts + request, present, other=0)
++    pos = tl.load(Positions + row, row < TOKENS, other=-1)
++    rel = row - begin
++    live = (pos >= 0) & (rel < count) & present & (slot >= 0)
++    cols = c < CHANNELS
++    offset = row.to(tl.int64)[:, None] * XS + c[None, :]
++    current = tl.load(X + offset, live[:, None] & cols[None, :], other=0).to(tl.float32)
++    total = tl.full((ROWS, BLOCK), 0., tl.float32)
++    for tap in tl.static_range(4):
++        lag = tap if DYNAMIC else 3 - tap
++        if lag == 0:
++            value = current
++        else:
++            valid = live & (pos >= lag)
++            batch = rel >= lag
++            value = tl.load(X + offset - lag * XS, (valid & batch)[:, None] & cols[None, :], other=0)
++            prior = tl.load(History + slot * HS0 + (3 + rel - lag)[:, None] * HS1 + c[None, :],
++                            (valid & ~batch)[:, None] & cols[None, :], other=0)
++            value = tl.where(batch[:, None], value, prior).to(tl.float32)
++        if DYNAMIC:
++            base = tl.load(Weight + tap * WS0 + c * WS1, cols, other=0).to(tl.float32)
++            delta = tl.load(Dynamic + row.to(tl.int64)[:, None] * DS0 + (c // GROUP)[None, :] * DS1 + tap * DS2,
++                            live[:, None] & cols[None, :], other=0).to(tl.float32)
++            weight = base[None, :] + delta
++        else:
++            weight = tl.load(Weight + c * WS0 + tap * WS1, cols, other=0).to(tl.float32)[None, :]
++        product = value * weight
++        total = product if tap == 0 else total + product
++    tl.store(Y + row.to(tl.int64)[:, None] * CHANNELS + c[None, :],
++             tl.where(live[:, None], (total + current) * SCALE, 0.), (row < TOKENS)[:, None] & cols[None, :])
++    if owner & (count > 0) & (slot >= 0):
++        h = tl.arange(0, 4)
++        tail = count - 3 + h
++        mask = (h < 3)[:, None] & cols[None, :]
++        new = tl.load(X + (begin + tail).to(tl.int64)[:, None] * XS + c[None, :],
++                      mask & (tail >= 0)[:, None], other=0)
++        old = tl.load(History + slot * HS0 + (3 + tail)[:, None] * HS1 + c[None, :],
++                      mask & (tail < 0)[:, None], other=0)
++        updated = tl.where((start + tail >= 0)[:, None], tl.where((tail >= 0)[:, None], new, old), 0.)
++        # Finish every lane's old-history reads before reusing this request/channel slice.
++        tl.debug_barrier()
++        tl.store(History + slot * HS0 + h[:, None] * HS1 + c[None, :], updated, mask)
++
++
+ class PreparedCausalConvolution:
+     """Residual-scaled convolution and accepted-prefix raw-history commits.
+ 
+@@ -98,7 +166,8 @@ class PreparedCausalConvolution:
+     padded slot stride. Forward returns an independent history snapshot and
+     leaves persistent history unchanged. Retain that snapshot and the raw input
+     until ``commit`` consumes the accepted counts. Active destination slots must
+-    be unique. Complete-forward warmup resolves both kernels before capture.
++    be unique. With ``commit=True`` forward commits all live inputs and returns
++    no snapshot. Verification uses a separate accepted-count commit.
+     """
+ 
+     def __init__(self, weight, history, *, dynamic_heads=0):
+@@ -119,6 +188,7 @@ class PreparedCausalConvolution:
+             weight = weight.view(self.channels, self.width)
+         self.weight, self.history, self.dynamic_heads = weight, history, dynamic_heads
+         self.scale = (self.width * (2 if dynamic_heads else 1) + 1) ** -.5
++        self.fuse_commit = self.width == 4 and torch.cuda.get_device_capability(weight.device) == (12, 0)
+         record_numeric_tensor(weight)
+ 
+     def _source(self, source):
+@@ -126,7 +196,7 @@ class PreparedCausalConvolution:
+                 or source.device != self.history.device or source.stride(1) != 1 or source.stride(0) < self.channels):
+             raise ValueError("causal convolution input requires BF16 token rows with contiguous channels")
+ 
+-    def __call__(self, source, metadata, *, dynamic=None):
++    def __call__(self, source, metadata, *, dynamic=None, commit=False):
+         self._source(source)
+         if self.dynamic_heads:
+             if (dynamic is None or dynamic.shape != (source.shape[0], self.dynamic_heads, self.width)
+@@ -139,6 +209,15 @@ class PreparedCausalConvolution:
+             ds = (0, 0, 0)
+         tokens, requests = source.shape[0], metadata.state_rows.numel()
+         output = torch.empty_like(source, memory_format=torch.contiguous_format)
++        if commit and self.fuse_commit and (requests == 1 or metadata.max_query_tokens == 1):
++            rows, block = (8, 64) if requests == 1 and tokens > 1 else (1, 128)
++            torch.library.wrap_triton(_forward_commit)[(triton.cdiv(tokens, rows), triton.cdiv(self.channels, block))](
++                source, self.weight, dynamic, self.history, metadata.requests, metadata.positions, metadata.starts,
++                metadata.state_rows, metadata.lengths, output, tokens, requests, self.channels, source.stride(0),
++                *self.weight.stride(), *ds, self.history.stride(0), self.history.stride(1), bool(self.dynamic_heads),
++                self.channels // self.dynamic_heads if self.dynamic_heads else 1, self.scale, rows, block,
++                enable_fp_fusion=False)
++            return output, None
+         previous = torch.empty((requests, self.width - 1, self.channels), dtype=source.dtype, device=source.device)
+         torch.library.wrap_triton(_forward)[(max(tokens, requests), triton.cdiv(self.channels, 128))](
+             source, self.weight, dynamic, self.history, metadata.requests, metadata.positions,
+@@ -147,6 +226,9 @@ class PreparedCausalConvolution:
+             *ds, self.history.stride(0), self.history.stride(1), bool(self.dynamic_heads),
+             self.channels // self.dynamic_heads if self.dynamic_heads else 1, self.scale, 128,
+             enable_fp_fusion=False)
++        if commit:
++            self.commit(previous, source, metadata)
++            return output, None
+         return output, previous
+ 
+     def commit(self, previous, source, metadata, *, counts=None):
+diff --git i/hyperflare_recipes/components/parallel_draft.py w/hyperflare_recipes/components/parallel_draft.py
+index 94d0019..216204d 100644
+--- i/hyperflare_recipes/components/parallel_draft.py
++++ w/hyperflare_recipes/components/parallel_draft.py
+@@ -478,10 +478,9 @@ class PreparedParallelDraftRound:
+                     state = self.recurrent.begin(context)
+                     scores = torch.empty_like(draft_logits)[:, o.logit_offset:o.logit_offset + w - 1]
+                     for index in range(w - 1):
+-                        state, logits = self.recurrent.step(state, markov_token,
++                        state, _ = self.recurrent.step(state, markov_token,
+                             hidden[:, index + o.logit_offset].contiguous(), context,
+-                            base[:, index])
+-                        scores[:, index].copy_(logits)
++                            base[:, index], out=scores[:, index])
+                         self.full_proposal.run_step(index, scores, drafts, pending=markov_token,
+                             seeds=seed, offsets=base_offset, probabilities=probabilities, valid=valid,
+                             tokens=drafts, tile_masses=draft_tile_masses, token_limits=limits)
+diff --git i/hyperflare_recipes/components/recurrent_proposal.py w/hyperflare_recipes/components/recurrent_proposal.py
+index bc59833..180de17 100644
+--- i/hyperflare_recipes/components/recurrent_proposal.py
++++ w/hyperflare_recipes/components/recurrent_proposal.py
+@@ -4,11 +4,57 @@
+ """Prepared recurrent corrections for sequential draws from parallel draft logits."""
+ 
+ import torch
++import triton
++import triton.language as tl
++
++from ignition.preparation.triton import launch_triton, prepare_triton
+ 
+ from .embedding import PreparedEmbedding
+ from .linear import UnquantizedProjection, prepare_projection
+ 
+ 
++@triton.jit
++def _recurrent_gate_kernel(
++    Dyn, Fix, Bias, StateIn, StateOut, LatentOut,
++    RANK: tl.constexpr, BLOCK: tl.constexpr,
++):
++    row = tl.program_id(0).to(tl.int64)
++    c = tl.arange(0, BLOCK)
++    m = c < RANK
++    base3 = row * (3 * RANK)
++    g_raw = (tl.load(Dyn + base3 + c, mask=m, other=0.0)
++             + (tl.load(Fix + base3 + c, mask=m, other=0.0) + tl.load(Bias + c, mask=m, other=0.0))).to(tl.bfloat16).to(tl.float32)
++    u_raw = (tl.load(Dyn + base3 + RANK + c, mask=m, other=0.0)
++             + (tl.load(Fix + base3 + RANK + c, mask=m, other=0.0) + tl.load(Bias + RANK + c, mask=m, other=0.0))).to(tl.bfloat16).to(tl.float32)
++    o_raw = (tl.load(Dyn + base3 + 2 * RANK + c, mask=m, other=0.0)
++             + (tl.load(Fix + base3 + 2 * RANK + c, mask=m, other=0.0) + tl.load(Bias + 2 * RANK + c, mask=m, other=0.0))).to(tl.bfloat16).to(tl.float32)
++    gate = (1.0 / (1.0 + tl.extra.cuda.libdevice.exp(-g_raw))).to(tl.bfloat16).to(tl.float32)
++    cand = tl.extra.cuda.libdevice.tanh(u_raw).to(tl.bfloat16).to(tl.float32)
++    st = tl.load(StateIn + row * RANK + c, mask=m, other=0.0).to(tl.float32)
++    keep = (gate * st).to(tl.bfloat16).to(tl.float32)
++    upd = ((1.0 - gate).to(tl.bfloat16).to(tl.float32) * cand).to(tl.bfloat16).to(tl.float32)
++    new_st = (keep + upd).to(tl.bfloat16)
++    lat = tl.extra.cuda.libdevice.tanh(o_raw).to(tl.bfloat16)
++    tl.store(StateOut + row * RANK + c, new_st, mask=m)
++    tl.store(LatentOut + row * RANK + c, lat, mask=m)
++
++
++@triton.jit
++def _corrected_logits_kernel(
++    Base, Corr, Out,
++    BASE_STRIDE0, OUT_STRIDE0,
++    WIDTH: tl.constexpr, SOFTCAP: tl.constexpr, BLOCK: tl.constexpr,
++):
++    row = tl.program_id(0).to(tl.int64)
++    col = tl.program_id(1).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
++    m = col < WIDTH
++    b = tl.load(Base + row * BASE_STRIDE0 + col, mask=m, other=0.0).to(tl.float32)
++    c = tl.load(Corr + row * WIDTH + col, mask=m, other=0.0).to(tl.float32)
++    summed = (b + c).to(tl.bfloat16).to(tl.float32)
++    capped = (SOFTCAP * tl.extra.cuda.libdevice.tanh(summed / SOFTCAP)).to(tl.bfloat16)
++    tl.store(Out + row * OUT_STRIDE0 + col, capped, mask=m)
++
++
+ def recurrent_gate(raw, state):
+     """Round each gate, product, and state update to checkpoint BF16 precision."""
+     gate, candidate, output = raw.bfloat16().chunk(3, -1)
+@@ -33,13 +79,14 @@ class PreparedRecurrentProposalHead:
+         rows, device = tokens.numel(), tokens.device
+         rank = weights.embedding.shape[1]
+         hidden = weights.context_weight.shape[1] // 2
+-        self.rank, self.softcap = rank, weights.softcap
++        self.rows, self.rank, self.softcap = rows, rank, weights.softcap
+         self.context_bias = weights.bias
+         embedding = torch.empty((rows, rank), dtype=torch.bfloat16, device=device)
+         dynamic = torch.empty((rows, 2 * rank), dtype=torch.bfloat16, device=device)
+         context = torch.empty((rows, 2 * hidden), dtype=torch.bfloat16, device=device)
+         raw = torch.empty((rows, 3 * rank), dtype=torch.float32, device=device)
+         head_rows = weights.head.shape[0] if isinstance(weights.head, torch.Tensor) else weights.head.out_features
++        self.head_rows = head_rows
+         correction = torch.empty((rows, head_rows), dtype=torch.bfloat16, device=device)
+         self.embed = PreparedEmbedding(weights.embedding, tokens, embedding,
+             session=session, name=name + ".embedding").functional(session=session, dynamic_inputs=True)
+@@ -49,12 +96,53 @@ class PreparedRecurrentProposalHead:
+             session=session, name=name + ".dynamic").functional(session=session)
+         self.output = prepare_projection(embedding, weights.head, correction,
+             bias=weights.head_bias, session=session, name=name + ".output", workspace=workspace).functional(session=session)
++        self._gate_compiled = self._corr_compiled = None
++        if device.type == "cuda":
++            rblock = triton.next_power_of_2(rank)
++            self._gate_grid = (rows, 1, 1)
++            self._gate_opts = dict(RANK=rank, BLOCK=rblock, num_warps=4, enable_fp_fusion=False)
++            self._gate_compiled = prepare_triton(
++                _recurrent_gate_kernel,
++                (raw, torch.empty_like(raw), weights.bias, embedding, torch.empty_like(embedding), torch.empty_like(embedding)),
++                self._gate_grid, **self._gate_opts,
++            ).compiled
++            cblock = 1024
++            self._corr_grid = (rows, triton.cdiv(head_rows, cblock), 1)
++            self._corr_opts = dict(WIDTH=head_rows, SOFTCAP=float(self.softcap), BLOCK=cblock, num_warps=8, enable_fp_fusion=False)
++            self._corr_compiled = prepare_triton(
++                _corrected_logits_kernel,
++                (torch.empty_like(correction), correction, torch.empty_like(correction), head_rows, head_rows),
++                self._corr_grid, **self._corr_opts,
++            ).compiled
+ 
+     def begin(self, hidden):
+         return torch.zeros((hidden.shape[0], self.rank), dtype=torch.bfloat16, device=hidden.device)
+ 
+-    def step(self, state, previous, hidden, context, base):
+-        fixed = self.context(torch.cat((hidden, context), -1)) + self.context_bias
++    def step(self, state, previous, hidden, context, base, *, out=None):
++        fixed = self.context(torch.cat((hidden, context), -1))
+         dynamic = self.dynamic(torch.cat((state, self.embed(token_ids=previous)), -1))
+-        state, latent = recurrent_gate(dynamic + fixed, state)
+-        return state, corrected_logits(base, self.output(latent), self.softcap)
++        if self._gate_compiled is not None:
++            new_state = torch.empty_like(state)
++            latent = torch.empty_like(state)
++            launch_triton(
++                _recurrent_gate_kernel, self._gate_compiled,
++                (dynamic, fixed, self.context_bias, state, new_state, latent),
++                self._gate_grid, **self._gate_opts,
++            )
++            state = new_state
++        else:
++            state, latent = recurrent_gate(dynamic + (fixed + self.context_bias), state)
++        corr = self.output(latent)
++        if self._corr_compiled is not None and base.stride(1) == 1:
++            dst = torch.empty_like(corr) if out is None else out
++            launch_triton(
++                _corrected_logits_kernel, self._corr_compiled,
++                (base, corr, dst, base.stride(0), dst.stride(0)),
++                self._corr_grid, **self._corr_opts,
++            )
++            return state, dst
++        res = corrected_logits(base, corr, self.softcap)
++        if out is not None:
++            out.copy_(res)
++            return state, out
++        return state, res
+diff --git i/hyperflare_recipes/components/situ_experts.py w/hyperflare_recipes/components/situ_experts.py
+index df5e908..ec1f19d 100644
+--- i/hyperflare_recipes/components/situ_experts.py
++++ w/hyperflare_recipes/components/situ_experts.py
+@@ -28,6 +28,37 @@ from ignition.preparation.triton import prepare_triton, launch_triton
+ from hyperflare_recipes.components.four_six_quantization import _quantize_block
+ 
+ 
++@triton.jit
++def _clear_tasks(TaskExpert, Tasks: tl.constexpr, B: tl.constexpr):
++    idx = tl.program_id(0) * B + tl.arange(0, B)
++    tl.store(TaskExpert + idx, -1, idx < Tasks)
++
++
++@triton.jit
++def _mxfp8(x):
++    raw = tl.max(tl.abs(x), -1) * (1. / 448.)
++    minimum = tl.full((), 2. ** -127, tl.float32)
++    exponent = ((raw.to(tl.int32, bitcast=True) + 0x007FFFFF) & 0x7F800000) >> 23
++    exponent = tl.where(raw <= minimum, 0, tl.minimum(exponent, 254))
++    scale = tl.maximum((exponent << 23).to(tl.float32, bitcast=True), minimum)
++    inverse = tl.where(exponent == 0, 2. ** 127, libdevice.rcp_rn(scale))
++    q = tl.minimum(tl.maximum(x * tl.expand_dims(inverse, -1), -448.), 448.).to(tl.float8e4nv)
++    return q, exponent
++
++
++@triton.jit
++def _situ(gate, up):
++    sigmoid = tl.inline_asm_elementwise(
++        "{ .reg .f32 t; mul.rn.f32 t, $1, 0fBFB8AA3B; ex2.approx.ftz.f32 t, t; "
++        "add.rn.f32 t, t, 0f3F800000; rcp.approx.ftz.f32 $0, t; }",
++        "=f,f", [gate], dtype=tl.float32, is_pure=True, pack=1)
++    gate = 4. * tl.inline_asm_elementwise("tanh.approx.f32 $0, $1;", "=f,f",
++        [tl.div_rn(gate, 4.)], dtype=tl.float32, is_pure=True, pack=1)
++    up = 25. * tl.inline_asm_elementwise("tanh.approx.f32 $0, $1;", "=f,f",
++        [tl.div_rn(up, 25.)], dtype=tl.float32, is_pure=True, pack=1)
++    return (gate * sigmoid) * up
++
++
+ @triton.jit
+ def _quantize(X, Q, S, Outer, K: tl.constexpr, FP4: tl.constexpr, B: tl.constexpr):
+     row = tl.program_id(0).to(tl.int64)
+@@ -42,13 +73,7 @@ def _quantize(X, Q, S, Outer, K: tl.constexpr, FP4: tl.constexpr, B: tl.constexp
+         tl.store(S + row * (K // 16) + tl.arange(0, B // 16), s, tl.arange(0, B // 16) < K // 16)
+     else:
+         x = tl.reshape(x, (B // 32, 32))
+-        raw = tl.max(tl.abs(x), 1) * (1. / 448.)
+-        minimum = tl.full((), 2. ** -127, tl.float32)
+-        exponent = ((raw.to(tl.int32, bitcast=True) + 0x007FFFFF) & 0x7F800000) >> 23
+-        exponent = tl.where(raw <= minimum, 0, tl.minimum(exponent, 254))
+-        scale = tl.maximum((exponent << 23).to(tl.float32, bitcast=True), minimum)
+-        inverse = tl.where(exponent == 0, 2. ** 127, libdevice.rcp_rn(scale))
+-        q = tl.minimum(tl.maximum(x * inverse[:, None], -448.), 448.).to(tl.float8e4nv)
++        q, exponent = _mxfp8(x)
+         tl.store(Q + row * K + cols, tl.reshape(q, (B,)), cols < K)
+         groups = tl.arange(0, B // 32)
+         tl.store(S + row * (K // 32) + groups, exponent, groups < K // 32)
+@@ -56,6 +81,26 @@ def _quantize(X, Q, S, Outer, K: tl.constexpr, FP4: tl.constexpr, B: tl.constexp
+     tl.store(Outer + row, amax if FP4 else outer)
+ 
+ 
++@triton.jit
++def _quantize_fp4_2304(X, Q, S, Outer):
++    """Zero-padding exact 2048+256 NVFP4 4/6 quantizer for hidden=2304."""
++    row = tl.program_id(0).to(tl.int64)
++    base = row * 2304
++    v0 = tl.load(X + base + tl.arange(0, 2048)).to(tl.float32)
++    v1 = tl.load(X + base + 2048 + tl.arange(0, 256)).to(tl.float32)
++    amax = tl.maximum(tl.max(tl.abs(v0), 0), tl.max(tl.abs(v1), 0))
++    encode = tl.minimum(tl.div_rn(1536., amax), 3.4028234663852886e38)
++    inv_encode = tl.div_rn(1., encode)
++    outer = amax * (1. / 1536.)
++    q0, s0 = _quantize_block(v0, encode, inv_encode, outer, 2048)
++    q1, s1 = _quantize_block(v1, encode, inv_encode, outer, 256)
++    tl.store(Q + row * 1152 + tl.arange(0, 1024), q0)
++    tl.store(Q + row * 1152 + 1024 + tl.arange(0, 128), q1)
++    tl.store(S + row * 144 + tl.arange(0, 128), s0)
++    tl.store(S + row * 144 + 128 + tl.arange(0, 16), s1)
++    tl.store(Outer + row, amax)
++
++
+ @triton.jit
+ def _expand(scales):
+     r: tl.constexpr = scales.shape[0]
+@@ -66,9 +111,10 @@ def _expand(scales):
+ 
+ 
+ @triton.jit
+-def _gemm(A, AS, AO, W, WS, WG, Rows, Counts, TaskExpert, TaskBegin, Y,
++def _gemm(A, AS, AO, W, WS, WG, Rows, Counts, TaskExpert, TaskBegin, Y, YS, RouteWeights,
+           K: tl.constexpr, N: tl.constexpr, TopK: tl.constexpr, Capacity: tl.constexpr,
+-          FIRST: tl.constexpr, FP4: tl.constexpr, E: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
++          FIRST: tl.constexpr, FP4: tl.constexpr, NATIVE_MX: tl.constexpr, PACK_GATE_UP: tl.constexpr,
++          E: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
+     task = tl.program_id(0)
+     expert = tl.load(TaskExpert + task).to(tl.int64)
+     if expert >= 0:
+@@ -77,31 +123,56 @@ def _gemm(A, AS, AO, W, WS, WG, Rows, Counts, TaskExpert, TaskBegin, Y,
+         route = tl.load(Rows + expert * Capacity + r, live, 0).to(tl.int64)
+         ar = route // TopK if FIRST else route
+         n = tl.program_id(1) * BN + tl.arange(0, BN)
++        nmask = n < N
+         acc = tl.zeros((BM, BN), tl.float32)
+         if FP4:
+             for base in range(tl.cdiv(K, BK)):
+                 k = base * (BK // 2) + tl.arange(0, BK // 2)
+                 g = base * (BK // 16) + tl.arange(0, BK // 16)
+-                a = tl.load(A + ar[:, None] * (K // 2) + k[None, :], live[:, None] & (k[None, :] < K // 2), 0)
+-                sa = tl.load(AS + ar[:, None] * (K // 16) + g[None, :], live[:, None] & (g[None, :] < K // 16), 0.0)
+-                w = tl.load(W + (expert * N + n[None, :]) * (K // 2) + k[:, None], (n[None, :] < N) & (k[:, None] < K // 2), 0)
+-                sw = tl.load(WS + (expert * N + n[:, None]) * (K // 16) + g[None, :], (n[:, None] < N) & (g[None, :] < K // 16), 0.0)
++                a = tl.load(A + ar[:, None] * (K // 2) + k[None, :], live[:, None] & (k[None, :] < K // 2), 0,
++                            eviction_policy="evict_last")
++                sa = tl.load(AS + ar[:, None] * (K // 16) + g[None, :], live[:, None] & (g[None, :] < K // 16), 0.0,
++                             eviction_policy="evict_last")
++                w = tl.load(W + (expert * N + n[None, :]) * (K // 2) + k[:, None], nmask[None, :] & (k[:, None] < K // 2), 0,
++                            eviction_policy="evict_first")
++                sw = tl.load(WS + (expert * N + n[:, None]) * (K // 16) + g[None, :], nmask[:, None] & (g[None, :] < K // 16), 0.0,
++                             eviction_policy="evict_first")
+                 acc = tl.dot_scaled(a, sa, "e2m1", w, sw, "e2m1", acc)
+         else:
+             for base in range(tl.cdiv(K, BK)):
+                 k = base * BK + tl.arange(0, BK)
+                 g = base * (BK // 32) + tl.arange(0, BK // 32)
+-                a = tl.load(A + ar[:, None] * K + k[None, :], live[:, None] & (k[None, :] < K), 0.0)
+-                sa = tl.load(AS + ar[:, None] * (K // 32) + g[None, :], live[:, None] & (g[None, :] < K // 32), 0)
+-                w = tl.load(W + (expert * N + n[:, None]) * K + k[None, :], (n[:, None] < N) & (k[None, :] < K), 0.0)
+-                sw = tl.load(WS + (expert * N + n[:, None]) * (K // 32) + g[None, :], (n[:, None] < N) & (g[None, :] < K // 32), 0)
+-                a = (a.to(tl.float32) * _expand(sa)).to(tl.bfloat16)
+-                w = (w.to(tl.float32) * _expand(sw)).to(tl.bfloat16)
+-                acc = tl.dot(a, tl.trans(w), acc)
++                a = tl.load(A + ar[:, None] * K + k[None, :], live[:, None] & (k[None, :] < K), 0.0,
++                            eviction_policy="evict_last")
++                sa = tl.load(AS + ar[:, None] * (K // 32) + g[None, :], live[:, None] & (g[None, :] < K // 32), 0,
++                             eviction_policy="evict_last")
++                w = tl.load(W + (expert * N + n[:, None]) * K + k[None, :], nmask[:, None] & (k[None, :] < K), 0.0,
++                            eviction_policy="evict_first")
++                sw = tl.load(WS + (expert * N + n[:, None]) * (K // 32) + g[None, :], nmask[:, None] & (g[None, :] < K // 32), 0,
++                             eviction_policy="evict_first")
++                if NATIVE_MX:
++                    acc = tl.dot_scaled(a, sa, "e4m3", tl.trans(w), sw, "e4m3", acc)
++                else:
++                    a = (a.to(tl.float32) * _expand(sa)).to(tl.bfloat16)
++                    w = (w.to(tl.float32) * _expand(sw)).to(tl.bfloat16)
++                    acc = tl.dot(a, tl.trans(w), acc)
+         if FP4:
+             gain = (tl.load(AO + ar, live, 0) * tl.load(WG + expert)) * libdevice.rcp_rn(1536. * tl.load(WG + E + expert))
+             acc *= gain[:, None]
+-        tl.store(Y + route[:, None] * N + n[None, :], acc, live[:, None] & (n[None, :] < N))
++        if PACK_GATE_UP:
++            tl.static_assert(FIRST and not FP4 and BN % 64 == 0 and N % 64 == 0)
++            gate, up = tl.split(tl.reshape(acc.to(tl.bfloat16), (BM, BN // 2, 2)))
++            weight = tl.load(RouteWeights + route, live, 0)
++            value = (_situ(gate.to(tl.float32), up.to(tl.float32)) * weight[:, None]).to(tl.bfloat16)
++            q, scale = _mxfp8(tl.reshape(value.to(tl.float32), (BM, BN // 64, 32)))
++            col = tl.program_id(1) * (BN // 2) + tl.arange(0, BN // 2)
++            group = tl.program_id(1) * (BN // 64) + tl.arange(0, BN // 64)
++            tl.store(Y + route[:, None] * (N // 2) + col[None, :], tl.reshape(q, (BM, BN // 2)),
++                     live[:, None] & (col[None, :] < N // 2))
++            tl.store(YS + route[:, None] * (N // 64) + group[None, :], scale,
++                     live[:, None] & (group[None, :] < N // 64))
++        else:
++            tl.store(Y + route[:, None] * N + n[None, :], acc, live[:, None] & nmask[None, :])
+ 
+ 
+ @triton.jit
+@@ -111,32 +182,95 @@ def _activate(Pair, Weights, Ids, Y, I: tl.constexpr, B: tl.constexpr):
+     live = (cols < I) & (tl.load(Ids + route) >= 0)
+     gate = tl.load(Pair + route * (2 * I) + 2 * cols, live, 0).to(tl.float32)
+     up = tl.load(Pair + route * (2 * I) + 2 * cols + 1, live, 0).to(tl.float32)
+-    sigmoid = tl.inline_asm_elementwise(
+-        "{ .reg .f32 t; mul.rn.f32 t, $1, 0fBFB8AA3B; ex2.approx.ftz.f32 t, t; "
+-        "add.rn.f32 t, t, 0f3F800000; rcp.approx.ftz.f32 $0, t; }",
+-        "=f,f", [gate], dtype=tl.float32, is_pure=True, pack=1)
+-    gate = 4. * tl.inline_asm_elementwise("tanh.approx.f32 $0, $1;", "=f,f",
+-        [tl.div_rn(gate, 4.)], dtype=tl.float32, is_pure=True, pack=1)
+-    up = 25. * tl.inline_asm_elementwise("tanh.approx.f32 $0, $1;", "=f,f",
+-        [tl.div_rn(up, 25.)], dtype=tl.float32, is_pure=True, pack=1)
+-    value = (gate * sigmoid) * up
+-    value *= tl.load(Weights + route)
++    value = _situ(gate, up) * tl.load(Weights + route)
+     tl.store(Y + route * I + cols, value, cols < I)
+ 
+ 
+-def _gemm_tile(tokens, nvfp4):
+-    """Select bit-exact GEMM tile geometry (BM, BN, BK, num_warps) for token count and format."""
++@triton.jit
++def _activate_nvfp4_quant(Pair, Weights, Ids, Q, S, Outer, I: tl.constexpr, B: tl.constexpr):
++    route = tl.program_id(0).to(tl.int64)
++    cols = tl.arange(0, B)
++    live = (cols < I) & (tl.load(Ids + route) >= 0)
++    gate = tl.load(Pair + route * (2 * I) + 2 * cols, live, 0).to(tl.float32)
++    up = tl.load(Pair + route * (2 * I) + 2 * cols + 1, live, 0).to(tl.float32)
++    value = (_situ(gate, up) * tl.load(Weights + route)).to(tl.bfloat16).to(tl.float32)
++    value = tl.where(cols < I, value, 0.0)
++    amax = tl.max(tl.abs(value), 0)
++    encode = tl.minimum(tl.div_rn(1536., amax), 3.4028234663852886e38)
++    outer = amax * (1. / 1536.)
++    q, s = _quantize_block(value, encode, tl.div_rn(1., encode), outer, B)
++    tl.store(Q + route * (I // 2) + tl.arange(0, B // 2), q, tl.arange(0, B // 2) < I // 2)
++    tl.store(S + route * (I // 16) + tl.arange(0, B // 16), s, tl.arange(0, B // 16) < I // 16)
++    tl.store(Outer + route, amax)
++
++
++@triton.jit
++def _activate_nvfp4_quant_1152(Pair, Weights, Ids, Q, S, Outer):
++    """Zero-padding exact 1024+128 coalesced SiTU + NVFP4 4/6 quant for intermediate=1152."""
++    route = tl.program_id(0).to(tl.int64)
++    live = tl.load(Ids + route) >= 0
++    w = tl.load(Weights + route)
++    base = route * 2304
++
++    c0 = tl.arange(0, 2048)
++    p0 = tl.load(Pair + base + c0, mask=live, other=0.0).to(tl.float32)
++    g0, u0 = tl.split(tl.reshape(p0, (1024, 2)))
++    v0 = (_situ(g0, u0) * w).to(tl.bfloat16).to(tl.float32)
++
++    c1 = tl.arange(0, 256)
++    p1 = tl.load(Pair + base + 2048 + c1, mask=live, other=0.0).to(tl.float32)
++    g1, u1 = tl.split(tl.reshape(p1, (128, 2)))
++    v1 = (_situ(g1, u1) * w).to(tl.bfloat16).to(tl.float32)
++
++    amax = tl.maximum(tl.max(tl.abs(v0), 0), tl.max(tl.abs(v1), 0))
++    encode = tl.minimum(tl.div_rn(1536., amax), 3.4028234663852886e38)
++    inv_encode = tl.div_rn(1., encode)
++    outer = amax * (1. / 1536.)
++
++    q0, s0 = _quantize_block(v0, encode, inv_encode, outer, 1024)
++    q1, s1 = _quantize_block(v1, encode, inv_encode, outer, 128)
++    tl.store(Q + route * 576 + tl.arange(0, 512), q0)
++    tl.store(Q + route * 576 + 512 + tl.arange(0, 64), q1)
++    tl.store(S + route * 72 + tl.arange(0, 64), s0)
++    tl.store(S + route * 72 + 64 + tl.arange(0, 8), s1)
++    tl.store(Outer + route, amax)
++
++
++@triton.jit
++def _topk_reduce(Out, Ids, Y, H: tl.constexpr, TopK: tl.constexpr, BH: tl.constexpr):
++    tok = tl.program_id(0).to(tl.int64)
++    col = tl.program_id(1).to(tl.int64) * BH + tl.arange(0, BH)
++    cmask = col < H
++    acc = tl.zeros((BH,), dtype=tl.float32)
++    base_row = tok * TopK
++    for k in tl.static_range(TopK):
++        live = tl.load(Ids + base_row + k) >= 0
++        val = tl.load(Out + (base_row + k) * H + col, cmask & live, other=0.0).to(tl.float32)
++        acc += val
++    tl.store(Y + tok * H + col, acc.to(tl.bfloat16), cmask)
++
++
++def _gemm_tiles(tokens, nvfp4, native_mx):
++    """Select (BM, BN, BK, num_warps, num_stages) separately for first (w13) and second (w2) GEMMs."""
+     if nvfp4:
+-        if tokens >= 64:
+-            return 64, 128, 256, 8
++        if tokens >= 16384:
++            return (128, 128, 256, 8, 3), (128, 128, 256, 8, 3)
++        if tokens > 128:
++            return (128, 128, 256, 8, 3), (64, 128, 128, 4, 3)
+         if tokens >= 4:
+-            return 16, 128, 256, 4
+-        return 16, 64, 256, 4
++            return (16, 64, 512, 4, 3), (16, 64, 256, 4, 2)
++        return (16, 64, 256, 4, 2), (16, 64, 256, 4, 2)
++    if native_mx:
++        if tokens > 128:
++            return (128, 128, 128, 8, 3), (64, 128, 128, 4, 2)
++        if tokens >= 4:
++            return (16, 64, 256, 4, 2), (16, 64, 128, 4, 3)
++        return (16, 64, 256, 4, 2), (16, 64, 128, 4, 3)
+     if tokens >= 4096:
+-        return 64, 128, 128, 8
++        return (64, 128, 128, 8, 2), (64, 128, 128, 8, 2)
+     if tokens >= 4:
+-        return 16, 128, 256, 4
+-    return 16, 64, 256, 4
++        return (16, 128, 256, 4, 2), (16, 128, 256, 4, 2)
++    return (16, 64, 256, 4, 2), (16, 64, 256, 4, 2)
+ 
+ 
+ class PreparedSiTUExperts:
+@@ -144,8 +278,30 @@ class PreparedSiTUExperts:
+         self.weights, self.tokens, self.top_k = weights, tokens, top_k
+         self.hidden, self.intermediate = weights.w2.shape[1], weights.w13.shape[1] // 2
+         self.experts, self.rows = weights.w2.shape[0], tokens * top_k
+-        self.bm, self.bn, self.bk, self.num_warps = _gemm_tile(tokens, weights.nvfp4)
+-        self.tasks = triton.cdiv(self.rows, self.bm) + self.experts
++        device = weights.w2.device
++        self.native_mx = (
++            not weights.nvfp4
++            and device.type == "cuda"
++            and torch.cuda.get_device_capability(device) == (12, 0)
++            and self.hidden % 32 == 0
++            and self.intermediate % 32 == 0
++        )
++        self.g1_tile, self.g2_tile = _gemm_tiles(tokens, weights.nvfp4, self.native_mx)
++        self.bm, self.bn, self.bk, self.num_warps = self.g1_tile[:4]
++        self.tasks1 = triton.cdiv(self.rows, self.g1_tile[0]) + self.experts
++        self.tasks2 = triton.cdiv(self.rows, self.g2_tile[0]) + self.experts
++        self.tasks = self.tasks1
++        self.pack_gate_up = (
++            self.native_mx
++            and tokens >= 32
++            and self.intermediate % 32 == 0
++            and self.g1_tile[1] % 64 == 0
++        )
++        self.fuse_act_fp4_1152 = (weights.nvfp4 and self.intermediate == 1152)
++        self.fuse_act_fp4 = (
++            self.fuse_act_fp4_1152
++            or (weights.nvfp4 and tokens <= 512 and self.intermediate % 16 == 0)
++        )
+         self.programs = {}
+         self._declare()
+ 
+@@ -172,37 +328,78 @@ class PreparedSiTUExperts:
+         counts = empty((self.experts,), torch.int32)
+         rows = empty((self.experts, r), torch.int32)
+         valid = empty((r,), torch.uint8)
+-        te, tb = (empty((self.tasks,), torch.int32) for _ in range(2))
+-        self._call("clear", _clear, (counts, te), (triton.cdiv(max(self.experts, self.tasks), 256),),
+-                   E=self.experts, Tasks=self.tasks, B=256)
++        bm1 = self.g1_tile[0]
++        bm2 = self.g2_tile[0]
++        te1, tb1 = (empty((self.tasks1,), torch.int32) for _ in range(2))
++        self._call("clear", _clear, (counts, te1), (triton.cdiv(max(self.experts, self.tasks1), 256),),
++                   E=self.experts, Tasks=self.tasks1, B=256)
+         self._call("pack", _pack, (ids, counts, rows, valid, r), (triton.cdiv(r, 256),),
+                    E=self.experts, Capacity=r, B=256)
+-        self._call("tasks", _tasks, (counts, te, tb), (self.experts,), E=self.experts, BM=self.bm,
+-                   BE=triton.next_power_of_2(self.experts), BT=triton.next_power_of_2(triton.cdiv(r, self.bm)))
++        self._call("tasks1", _tasks, (counts, te1, tb1), (self.experts,), E=self.experts, BM=bm1,
++                   BE=triton.next_power_of_2(self.experts), BT=triton.next_power_of_2(triton.cdiv(r, bm1)))
++        if bm2 != bm1:
++            te2, tb2 = (empty((self.tasks2,), torch.int32) for _ in range(2))
++            self._call("clear_tasks2", _clear_tasks, (te2,), (triton.cdiv(self.tasks2, 256),),
++                       Tasks=self.tasks2, B=256)
++            self._call("tasks2", _tasks, (counts, te2, tb2), (self.experts,), E=self.experts, BM=bm2,
++                       BE=triton.next_power_of_2(self.experts), BT=triton.next_power_of_2(triton.cdiv(r, bm2)))
++        else:
++            te2, tb2 = te1, tb1
++
+         value = source
+-        for first, n, k, matrix, scales, gain in ((True, 2*i, h, w.w13, w.s13, w.g13),
+-                                                 (False, h, i, w.w2, w.s2, w.g2)):
++        q = s = outer = None
++        for first, n, k, matrix, scales, gain, tile, te, tb, tasks in (
++            (True, 2 * i, h, w.w13, w.s13, w.g13, self.g1_tile, te1, tb1, self.tasks1),
++            (False, h, i, w.w2, w.s2, w.g2, self.g2_tile, te2, tb2, self.tasks2),
++        ):
+             label = "first" if first else "second"
++            bm, bn, bk, nwarps, nstages = tile
+             m = self.tokens if first else r
+-            q = empty((m, k // 2 if fp4 else k), torch.uint8 if fp4 else torch.float8_e4m3fn)
+-            s = empty((m, k // (16 if fp4 else 32)), torch.float8_e4m3fn if fp4 else torch.uint8)
+-            outer = empty((m,), torch.float32)
+-            self._call(label + "_quant", _quantize, (value, q, s, outer), (m,),
+-                       K=k, FP4=fp4, B=triton.next_power_of_2(k), enable_fp_fusion=False)
+-            output = empty((r, n), torch.bfloat16)
++            if first or (not self.pack_gate_up and not self.fuse_act_fp4):
++                q = empty((m, k // 2 if fp4 else k), torch.uint8 if fp4 else torch.float8_e4m3fn)
++                s = empty((m, k // (16 if fp4 else 32)), torch.float8_e4m3fn if fp4 else torch.uint8)
++                outer = empty((m,), torch.float32)
++                if fp4 and k == 2304:
++                    self._call(label + "_quant", _quantize_fp4_2304, (value, q, s, outer), (m,),
++                               num_warps=4, enable_fp_fusion=False)
++                else:
++                    self._call(label + "_quant", _quantize, (value, q, s, outer), (m,),
++                               K=k, FP4=fp4, B=triton.next_power_of_2(k), enable_fp_fusion=False)
++            pack = first and self.pack_gate_up
++            if pack:
++                output = empty((r, i), torch.float8_e4m3fn)
++                next_scales = empty((r, i // 32), torch.uint8)
++            else:
++                output = empty((r, n), torch.bfloat16)
++                next_scales = None
+             self._call(label + "_gemm", _gemm,
+-                       (q, s, outer, matrix, scales, gain, rows, counts, te, tb, output),
+-                       (self.tasks, triton.cdiv(n, self.bn)), K=k, N=n, TopK=self.top_k, Capacity=r,
+-                       FIRST=first, FP4=fp4, E=self.experts, BM=self.bm, BN=self.bn, BK=self.bk,
+-                       num_warps=self.num_warps, enable_fp_fusion=False)
+-            if first:
++                       (q, s, outer, matrix, scales, gain, rows, counts, te, tb, output, next_scales, weights if pack else None),
++                       (tasks, triton.cdiv(n, bn)), K=k, N=n, TopK=self.top_k, Capacity=r,
++                       FIRST=first, FP4=fp4, NATIVE_MX=self.native_mx, PACK_GATE_UP=pack, E=self.experts,
++                       BM=bm, BN=bn, BK=bk, num_warps=nwarps, num_stages=nstages, enable_fp_fusion=False)
++            if pack:
++                q, s = output, next_scales
++            elif first and self.fuse_act_fp4:
++                q = empty((r, i // 2), torch.uint8)
++                s = empty((r, i // 16), torch.float8_e4m3fn)
++                outer = empty((r,), torch.float32)
++                if self.fuse_act_fp4_1152:
++                    self._call("activate_quant", _activate_nvfp4_quant_1152, (output, weights, ids, q, s, outer), (r,),
++                               num_warps=4, enable_fp_fusion=False)
++                else:
++                    self._call("activate_quant", _activate_nvfp4_quant, (output, weights, ids, q, s, outer), (r,),
++                               I=i, B=triton.next_power_of_2(i), enable_fp_fusion=False)
++            elif first:
+                 value = empty((r, i), torch.bfloat16)
+                 self._call("activate", _activate, (output, weights, ids, value), (r,),
+                            I=i, B=triton.next_power_of_2(i), enable_fp_fusion=False)
++        y_out = empty((self.tokens, h), torch.bfloat16)
++        bh = 64 if self.tokens <= 4 else 256
++        self._call("topk_reduce", _topk_reduce, (output, ids, y_out), (self.tokens, triton.cdiv(h, bh)),
++                   H=h, TopK=self.top_k, BH=bh)
+         if mock:
+             return None
+-        output = output.view(self.tokens, self.top_k, h).float()
+-        return torch.where((ids >= 0)[:, :, None], output, 0).sum(1).to(torch.bfloat16)
++        return y_out
+ 
+     def __call__(self, source, ids, weights):
+         return self._execute(source, ids, weights)
+diff --git i/hyperflare_recipes/recipes/inkling2/attention.py w/hyperflare_recipes/recipes/inkling2/attention.py
+index 38f58d0..7e4cf5f 100644
+--- i/hyperflare_recipes/recipes/inkling2/attention.py
++++ w/hyperflare_recipes/recipes/inkling2/attention.py
+@@ -22,7 +22,7 @@ import triton.language as tl
+ 
+ from hyperflare_recipes.components.causal_convolution import PreparedCausalConvolution
+ from hyperflare_recipes.components.head_gate import PreparedHeadGate
+-from hyperflare_recipes.components.linear import UnquantizedProjection
++from hyperflare_recipes.components.linear import UnquantizedProjection, prepare_projection
+ from hyperflare_recipes.components.paged_attention import PreparedPagedAttention, PreparedPagedKVWriter
+ from hyperflare_recipes.components.rms_norm import PreparedRMSNorm
+ from ignition.preparation.persistent import persistent_empty
+@@ -179,7 +179,7 @@ class PreparedAttention(torch.nn.Module):
+     """A rank's attention for prefill, decode or speculative verification."""
+ 
+     def __init__(self, layer, weights: AttentionWeights, text, cache: LayerCache, metadata, *, mode, tokens,
+-                 session, workspace, name, examples=None, tuning_page_count=None):
++                 session, workspace, name, examples=None, tuning_page_count=None, output_dtype=torch.float32):
+         super().__init__()
+         if mode not in ("prefill", "decode", "verify"):
+             raise ValueError(f"unsupported Inkling attention mode: {mode}")
+@@ -194,7 +194,7 @@ class PreparedAttention(torch.nn.Module):
+             dynamic_heads=0 if self.local else self.kv_heads)
+         self.value_convolution = PreparedCausalConvolution(weights.value_convolution, cache.value_history,
+             dynamic_heads=0 if self.local else self.kv_heads)
+-        device = weights.output.device
++        device = weights.query_clip_scale.device
+         examples = {} if examples is None else examples
+ 
+         def example(role, shape, dtype=torch.bfloat16):
+@@ -202,19 +202,20 @@ class PreparedAttention(torch.nn.Module):
+             return declaration_tensor(examples, role, shape, dtype, device)
+ 
+         source = example("inkling.attention.source", (tokens, text.hidden))
+-        self.projections = tuple(UnquantizedProjection(source, weight,
++        self.projections = tuple(prepare_projection(source, weight,
+             example(f"inkling.attention.projection{index}", (tokens, width)), session=session,
+-            name=f"{name}.projection{index}").functional(session=session)
++            name=f"{name}.projection{index}", workspace=workspace, activation_mode="auto").functional(session=session)
+             for index, (weight, width) in enumerate(zip(weights.projections, self.columns.widths(), strict=True)))
+         attended = example("inkling.attention.attended", (tokens, self.heads * self.dim))
+-        self.output_projection = UnquantizedProjection(attended, weights.output,
+-            example("inkling.attention.partial", (tokens, text.hidden), torch.float32),
+-            session=session, name=f"{name}.output").functional(session=session)
++        self.output_projection = prepare_projection(attended, weights.output,
++            example("inkling.attention.partial", (tokens, text.hidden), output_dtype),
++            session=session, name=f"{name}.output", workspace=workspace, activation_mode="auto").functional(session=session)
+         query = example("inkling.attention.query", (tokens, self.heads, self.dim))
+         output = example("inkling.attention.output", (tokens, self.heads, self.dim))
+         sink = example("inkling.attention.sink", (tokens, self.heads), torch.float32)
+         key = example("inkling.attention.key", (tokens, self.kv_heads, self.dim))
+         value = example("inkling.attention.value", (tokens, self.kv_heads, self.dim))
++        relative_ex = example("inkling.attention.relative_factor", (tokens, self.heads, RELATIVE_RANK))
+         gain_key = ("inkling.attention.value_norm_gain", self.dim, device)
+         gain = examples.get(gain_key)
+         if gain is None:
+@@ -222,7 +223,76 @@ class PreparedAttention(torch.nn.Module):
+         self.value_norm = PreparedRMSNorm(value.view(-1, self.dim), gain,
+             example("inkling.attention.normalized_value", (tokens * self.kv_heads, self.dim)),
+             eps=text.eps, session=session, name=f"{name}.value_norm").functional()
+-        projection = example("inkling.attention.projection0", (tokens, self.columns.widths()[0]))
++        proj_exs = [example(f"inkling.attention.projection{i}", (tokens, w)) for i, w in enumerate(self.columns.widths())]
++        projection = proj_exs[0]
++        parts_ex = self.columns.split(proj_exs)
++        self._kv_strides = (parts_ex["key"].stride(0), parts_ex["value"].stride(0))
++        # Prepared fused Triton L2-clip kernels (query + relative + sink + log_scaling, and key).
++        self._qrs_compiled = self._key_clip_compiled = self._kv_verify_compiled = None
++        self._qrs_opts = self._key_clip_opts = self._kv_verify_opts = None
++        self._qrs_grid = self._key_clip_grid = self._kv_verify_grid = None
++        if device.type == "cuda" and (self.dim & (self.dim - 1)) == 0 and (RELATIVE_RANK & (RELATIVE_RANK - 1)) == 0:
++            col_offsets, off = {}, 0
++            for col_name, col_w in self.columns.streams[0]:
++                col_offsets[col_name] = off
++                off += col_w
++            qs = weights.query_clip_scale
++            rs = weights.relative_clip_scale
++            qs0 = qs.stride(0)
++            qs1 = 0 if (qs.ndim < 2 or qs.shape[1] == 1) else qs.stride(1)
++            rs0 = rs.stride(0)
++            rs1 = 0 if (rs.ndim < 2 or rs.shape[1] == 1) else rs.stride(1)
++            self._qrs_grid = (tokens, self.heads, 1)
++            self._qrs_opts = dict(
++                PROJ_STRIDE=projection.stride(0),
++                Q_OFF=col_offsets["query"], R_OFF=col_offsets["relative"], S_OFF=col_offsets["sink"],
++                HEADS=self.heads, DIM=self.dim, REL_RANK=RELATIVE_RANK,
++                QS0=qs0, QS1=qs1, RS0=rs0, RS1=rs1,
++                QK_CLIP=float(text.qk_clip), REL_CLIP=float(text.relative_clip), EPS=1e-6,
++                USE_TAU=not self.local, LOG_FLOOR=float(text.log_scaling_floor), LOG_ALPHA=float(text.log_scaling_alpha),
++                num_warps=2, enable_fp_fusion=False,
++            )
++            self._qrs_compiled = prepare_triton(
++                _qrs_clip_kernel,
++                (projection, qs, rs, metadata.positions, query, relative_ex, sink),
++                self._qrs_grid, **self._qrs_opts,
++            ).compiled
++            key_flat_ex = example("inkling.attention.key_flat", (tokens, self.kv_heads * self.dim))
++            self._key_clip_grid = (tokens, self.kv_heads, 1)
++            self._key_clip_opts = dict(
++                KV_HEADS=self.kv_heads, DIM=self.dim,
++                QK_CLIP=float(text.qk_clip), EPS=1e-6,
++                num_warps=2, enable_fp_fusion=False,
++            )
++            self._key_clip_compiled = prepare_triton(
++                _key_l2_clip_kernel,
++                (key_flat_ex, key),
++                self._key_clip_grid, **self._key_clip_opts,
++            ).compiled
++            if self.local and mode == "verify" and self.key_convolution.width == 4 and self.value_convolution.width == 4:
++                reqs = metadata.state_rows.numel()
++                kv_ch = self.kv_heads * self.dim
++                prev_k_ex = example("inkling.attention.prev_k", (reqs, 3, kv_ch))
++                prev_v_ex = example("inkling.attention.prev_v", (reqs, 3, kv_ch))
++                self._kv_verify_grid = (max(tokens, reqs), self.kv_heads, 1)
++                self._kv_verify_opts = dict(
++                    TOKENS=tokens, SEQS=reqs, KV_HEADS=self.kv_heads, DIM=self.dim,
++                    XKS=self._kv_strides[0], XVS=self._kv_strides[1],
++                    HKS0=cache.key_history.stride(0), HKS1=cache.key_history.stride(1),
++                    HVS0=cache.value_history.stride(0), HVS1=cache.value_history.stride(1),
++                    SCALE=float(self.key_convolution.scale), QK_CLIP=float(text.qk_clip),
++                    CLIP_EPS=1e-6, NORM_EPS=float(text.eps),
++                    num_warps=2, enable_fp_fusion=False,
++                )
++                self._kv_verify_compiled = prepare_triton(
++                    _local_kv_sconv_clip_norm_verify,
++                    (parts_ex["key"], parts_ex["value"],
++                     self.key_convolution.weight, self.value_convolution.weight,
++                     cache.key_history, cache.value_history,
++                     metadata.requests, metadata.positions, metadata.query_start_loc, metadata.state_rows,
++                     key, value, prev_k_ex, prev_v_ex),
++                    self._kv_verify_grid, **self._kv_verify_opts,
++                ).compiled
+         channels = self.heads * self.dim
+         self.gate = PreparedHeadGate(attended.view(tokens, channels, 1), projection[:, channels:2 * channels],
+             session=session, name=f"{name}.gate").functional(session=session)
+@@ -300,40 +370,85 @@ class PreparedAttention(torch.nn.Module):
+         """Fused projections, convolved and clipped K/V and queries, sinks and gates of `streams`."""
+         t, m = self.text, metadata
+         inputs = streams if len(streams) == len(self.projections) else streams * len(self.projections)
+-        parts = self.columns.split([projection(source) for projection, source in zip(self.projections, inputs,
+-                                                                                    strict=True)])
++        projected = [projection(source) for projection, source in zip(self.projections, inputs, strict=True)]
++        parts = self.columns.split(projected)
+         tokens = m.positions.shape[0]
+         heads, kv_heads, dim = self.heads, self.kv_heads, self.dim
+         key_raw, value_raw = parts["key"], parts["value"]
++        if self._kv_verify_compiled is not None and self._qrs_compiled is not None:
++            device = projected[0].device
++            reqs = m.state_rows.numel()
++            kv_ch = kv_heads * dim
++            key = torch.empty((tokens, kv_heads, dim), dtype=torch.bfloat16, device=device)
++            value = torch.empty((tokens, kv_heads, dim), dtype=torch.bfloat16, device=device)
++            key_previous = torch.empty((reqs, 3, kv_ch), dtype=torch.bfloat16, device=device)
++            value_previous = torch.empty((reqs, 3, kv_ch), dtype=torch.bfloat16, device=device)
++            launch_triton(
++                _local_kv_sconv_clip_norm_verify, self._kv_verify_compiled,
++                (key_raw, value_raw, self.key_convolution.weight, self.value_convolution.weight,
++                 self.cache.key_history, self.cache.value_history,
++                 m.requests, m.positions, m.query_start_loc, m.state_rows,
++                 key, value, key_previous, value_previous),
++                self._kv_verify_grid, **self._kv_verify_opts,
++            )
++            query = torch.empty((tokens, heads, dim), dtype=torch.bfloat16, device=device)
++            relative = torch.empty((tokens, heads, RELATIVE_RANK), dtype=torch.bfloat16, device=device)
++            sink = torch.empty((tokens, heads), dtype=torch.float32, device=device)
++            launch_triton(
++                _qrs_clip_kernel, self._qrs_compiled,
++                (projected[0], self.weights.query_clip_scale, self.weights.relative_clip_scale,
++                 m.positions, query, relative, sink),
++                self._qrs_grid, **self._qrs_opts,
++            )
++            return dict(query=query, key=key, value=value, relative=relative, sink=sink,
++                        gate=parts["gate"].reshape(tokens, heads, dim), key_raw=key_raw, value_raw=value_raw,
++                        key_previous=key_previous, value_previous=value_previous)
+         dynamic_shape = (tokens, kv_heads, t.convolution_width)
+         key, key_previous = self.key_convolution(key_raw, m,
+-            dynamic=None if self.local else parts["key_lags"].reshape(dynamic_shape))
++            dynamic=None if self.local else parts["key_lags"].reshape(dynamic_shape), commit=self.mode != "verify")
+         value, value_previous = self.value_convolution(value_raw, m,
+-            dynamic=None if self.local else parts["value_lags"].reshape(dynamic_shape))
+-        tau = None if self.local else log_scaling(m.positions, t.log_scaling_floor, t.log_scaling_alpha)
+-        if self.mode != "verify":
+-            self.key_convolution.commit(key_previous, key_raw, m)
+-            self.value_convolution.commit(value_previous, value_raw, m)
+-        query = l2_clip(parts["query"].reshape(tokens, heads, dim), t.qk_clip, scale=self.weights.query_clip_scale,
+-                        tau=tau)
+-        key = l2_clip(key.reshape(tokens, kv_heads, dim), t.qk_clip)
++            dynamic=None if self.local else parts["value_lags"].reshape(dynamic_shape), commit=self.mode != "verify")
++        if self._qrs_compiled is not None:
++            device = projected[0].device
++            query = torch.empty((tokens, heads, dim), dtype=torch.bfloat16, device=device)
++            relative = torch.empty((tokens, heads, RELATIVE_RANK), dtype=torch.bfloat16, device=device)
++            sink = torch.empty((tokens, heads), dtype=torch.float32, device=device)
++            launch_triton(
++                _qrs_clip_kernel, self._qrs_compiled,
++                (projected[0], self.weights.query_clip_scale, self.weights.relative_clip_scale,
++                 m.positions, query, relative, sink),
++                self._qrs_grid, **self._qrs_opts,
++            )
++            key_clipped = torch.empty((tokens, kv_heads, dim), dtype=torch.bfloat16, device=device)
++            launch_triton(
++                _key_l2_clip_kernel, self._key_clip_compiled,
++                (key, key_clipped),
++                self._key_clip_grid, **self._key_clip_opts,
++            )
++            key = key_clipped
++        else:
++            tau = None if self.local else log_scaling(m.positions, t.log_scaling_floor, t.log_scaling_alpha)
++            query = l2_clip(parts["query"].reshape(tokens, heads, dim), t.qk_clip, scale=self.weights.query_clip_scale,
++                            tau=tau)
++            key = l2_clip(key.reshape(tokens, kv_heads, dim), t.qk_clip)
++            relative = l2_clip(parts["relative"].reshape(tokens, heads, RELATIVE_RANK), t.relative_clip,
++                               scale=self.weights.relative_clip_scale, tau=tau)
++            sink = parts["sink"].to(dtype=torch.float32, memory_format=torch.contiguous_format)
+         value = self.value_norm(value.view(-1, dim)).view(tokens, kv_heads, dim)
+-        relative = l2_clip(parts["relative"].reshape(tokens, heads, RELATIVE_RANK), t.relative_clip,
+-                           scale=self.weights.relative_clip_scale, tau=tau)
+-        return dict(query=query, key=key, value=value, relative=relative, sink=parts["sink"].to(dtype=torch.float32, memory_format=torch.contiguous_format),
++        return dict(query=query, key=key, value=value, relative=relative, sink=sink,
+                     gate=parts["gate"].reshape(tokens, heads, dim), key_raw=key_raw, value_raw=value_raw,
+                     key_previous=key_previous, value_previous=value_previous)
+ 
+-    def attend(self, streams, metadata):
++    def attend(self, streams, metadata, *, global_cache=None):
+         """The gated attention `[tokens, heads * dim]` and its partial output projection."""
+         m = metadata
+         values = self.project(streams, m)
+         if self.mode == "prefill":
+-            attended = self._prefill(values, m)
++            attended = self._prefill(values, m, global_cache=global_cache)
+         elif self.mode == "verify":
+-            attended = self._verify(values, m)
++            attended = self._verify(values, m, global_cache=global_cache)
+         else:
+-            attended = self._decode(values, m)
++            attended = self._decode(values, m, global_cache=global_cache)
+         attended = self.gate(attended.view(attended.shape[0], -1, 1),
+             values["gate"].reshape(attended.shape[0], -1)).flatten(1)
+         return attended, self.output_projection(attended), values
+@@ -363,7 +478,7 @@ class PreparedAttention(torch.nn.Module):
+             self._retain_grid, **self._retain_opts,
+         )
+ 
+-    def _prefill(self, v, m):
++    def _prefill(self, v, m, *, global_cache=None):
+         key, value = v["key"], v["value"]
+         if self.local:
+             staged_key, staged_value, staged = self._stage_kv(key, value, m)
+@@ -372,20 +487,19 @@ class PreparedAttention(torch.nn.Module):
+                                   relative_bias_projection=self.weights.relative_rows,
+                                   k_cache=staged_key, v_cache=staged_value, cache_seqlens=staged,
+                                   page_table=self.staged_table, cu_seqlens_q=m.query_start_loc)
+-        self.writer(key, value, _page_slots(m))
+-        lengths = torch.where(m.lengths > 0, m.starts + m.lengths, 0).int()
++        slots, lengths = (_page_slots(m), torch.where(m.lengths > 0, m.starts + m.lengths, 0).int()) if global_cache is None else global_cache
++        self.writer(key, value, slots)
+         return self.attention(v["query"], sink=v["sink"], relative_bias_factors=v["relative"],
+                                   relative_bias_projection=self.weights.relative_rows,
+                               cache_seqlens=lengths, page_table=m.page_table, cu_seqlens_q=m.query_start_loc)
+ 
+-    def _decode(self, v, m):
++    def _decode(self, v, m, *, global_cache=None):
+         if self.local:
+             slots = ring_slots(m.positions, m.state_rows[m.requests], self.ring, self.cache.ring_row_pages)
+             pages, lengths = rotated_ring(m, self.ring, self.window, self.cache.ring_row_pages)
+         else:
+-            slots = _page_slots(m)
++            slots, lengths = (_page_slots(m), torch.where(m.lengths > 0, m.starts + m.lengths, 0).int()) if global_cache is None else global_cache
+             pages = m.page_table
+-            lengths = torch.where(m.lengths > 0, m.starts + m.lengths, 0).int()
+         self.writer(v["key"], v["value"], slots)
+         tokens = v["relative"].shape[0]
+         bias = (v["relative"].reshape(tokens * self.heads, RELATIVE_RANK) @ self.weights.relative_projection)
+@@ -393,14 +507,15 @@ class PreparedAttention(torch.nn.Module):
+                                   cache_seqlens=lengths, page_table=pages, cu_seqlens_q=m.query_start_loc)
+         return attended
+ 
+-    def _verify(self, v, m):
++    def _verify(self, v, m, *, global_cache=None):
+         if self.local:
+             cache_key, cache_value, lengths = self._stage_kv(v["key"], v["value"], m)
+             pages = self.staged_table
+             kwargs = dict(k_cache=cache_key, v_cache=cache_value)
+         else:
+-            self.writer(v["key"], v["value"], _page_slots(m))
+-            lengths, pages = torch.where(m.lengths > 0, m.starts + m.lengths, 0).int(), m.page_table
++            slots, lengths = (_page_slots(m), torch.where(m.lengths > 0, m.starts + m.lengths, 0).int()) if global_cache is None else global_cache
++            self.writer(v["key"], v["value"], slots)
++            pages = m.page_table
+             kwargs = {}
+         bias = (v["relative"].flatten(0, 1) @ self.weights.relative_projection).view(
+             v["relative"].shape[0], self.heads, -1)
+@@ -414,6 +529,133 @@ class PreparedAttention(torch.nn.Module):
+             self._retain_kv(values["key"], values["value"], counts.int(), metadata)
+ 
+ 
++@triton.jit
++def _qrs_clip_kernel(
++    Proj0, QScale, RScale, Positions,
++    OutQ, OutR, OutS,
++    PROJ_STRIDE: tl.constexpr,
++    Q_OFF: tl.constexpr, R_OFF: tl.constexpr, S_OFF: tl.constexpr,
++    HEADS: tl.constexpr, DIM: tl.constexpr, REL_RANK: tl.constexpr,
++    QS0: tl.constexpr, QS1: tl.constexpr, RS0: tl.constexpr, RS1: tl.constexpr,
++    QK_CLIP: tl.constexpr, REL_CLIP: tl.constexpr, EPS: tl.constexpr,
++    USE_TAU: tl.constexpr, LOG_FLOOR: tl.constexpr, LOG_ALPHA: tl.constexpr,
++):
++    """Fused Q/Relative scaled L2-clip (+ exact BF16 round before global log-scaling) and FP32 sink extraction."""
++    t = tl.program_id(0).to(tl.int64)
++    h = tl.program_id(1).to(tl.int64)
++    row_base = t * PROJ_STRIDE
++    if USE_TAU:
++        pos = tl.maximum(tl.load(Positions + t).to(tl.int64), 0).to(tl.float32)
++        ratio = tl.maximum((pos + 1.0) / LOG_FLOOR, 1.0)
++        tau = 1.0 + LOG_ALPHA * tl.log(ratio)
++    else:
++        tau = 1.0
++
++    d = tl.arange(0, DIM)
++    qv = tl.load(Proj0 + row_base + Q_OFF + h * DIM + d).to(tl.float32)
++    qs = tl.load(QScale + h * QS0 + d * QS1).to(tl.float32)
++    qv = qv * qs
++    qnorm = tl.sqrt(tl.sum(qv * qv, axis=0))
++    qy = (qv * tl.minimum(QK_CLIP / (qnorm + EPS), 1.0)).to(tl.bfloat16)
++    if USE_TAU:
++        qy = (qy.to(tl.float32) * tau).to(tl.bfloat16)
++    tl.store(OutQ + (t * HEADS + h) * DIM + d, qy)
++
++    rd = tl.arange(0, REL_RANK)
++    rv = tl.load(Proj0 + row_base + R_OFF + h * REL_RANK + rd).to(tl.float32)
++    rs = tl.load(RScale + h * RS0 + rd * RS1).to(tl.float32)
++    rv = rv * rs
++    rnorm = tl.sqrt(tl.sum(rv * rv, axis=0))
++    ry = (rv * tl.minimum(REL_CLIP / (rnorm + EPS), 1.0)).to(tl.bfloat16)
++    if USE_TAU:
++        ry = (ry.to(tl.float32) * tau).to(tl.bfloat16)
++    tl.store(OutR + (t * HEADS + h) * REL_RANK + rd, ry)
++
++    sv = tl.load(Proj0 + row_base + S_OFF + h).to(tl.float32)
++    tl.store(OutS + t * HEADS + h, sv)
++
++
++@triton.jit
++def _local_kv_sconv_clip_norm_verify(
++    XK, XV, WK, WV, HK, HV,
++    Requests, Positions, QueryStarts, Slots,
++    OutK, OutV, PrevK, PrevV,
++    TOKENS: tl.constexpr, SEQS: tl.constexpr, KV_HEADS: tl.constexpr, DIM: tl.constexpr,
++    XKS: tl.constexpr, XVS: tl.constexpr,
++    HKS0: tl.constexpr, HKS1: tl.constexpr, HVS0: tl.constexpr, HVS1: tl.constexpr,
++    SCALE: tl.constexpr, QK_CLIP: tl.constexpr, CLIP_EPS: tl.constexpr, NORM_EPS: tl.constexpr,
++):
++    """Fused local static width-4 K/V conv (verify, commit=False) + K L2-clip + V RMSNorm (gain=1)."""
++    row = tl.program_id(0)
++    h = tl.program_id(1)
++    d = tl.arange(0, DIM)
++    ch = h * DIM + d
++    channels = KV_HEADS * DIM
++
++    if row < SEQS:
++        slot = tl.load(Slots + row).to(tl.int64)
++        for lag in tl.static_range(3):
++            vk = tl.load(HK + slot * HKS0 + lag * HKS1 + ch)
++            vv = tl.load(HV + slot * HVS0 + lag * HVS1 + ch)
++            tl.store(PrevK + (row * 3 + lag) * channels + ch, vk)
++            tl.store(PrevV + (row * 3 + lag) * channels + ch, vv)
++
++    if row < TOKENS:
++        req = tl.load(Requests + row).to(tl.int32)
++        pos = tl.load(Positions + row)
++        live = (pos >= 0) & (req >= 0) & (req < SEQS)
++        begin = tl.load(QueryStarts + req, live, other=0)
++        slot = tl.load(Slots + req, live, other=0).to(tl.int64)
++        r64 = row.to(tl.int64)
++
++        cur_k = tl.load(XK + r64 * XKS + ch, live, other=0.0).to(tl.float32)
++        cur_v = tl.load(XV + r64 * XVS + ch, live, other=0.0).to(tl.float32)
++        tot_k = tl.zeros((DIM,), dtype=tl.float32)
++        tot_v = tl.zeros((DIM,), dtype=tl.float32)
++        for tap in tl.static_range(4):
++            lag = 3 - tap
++            rel = row - begin - lag
++            from_b = rel >= 0
++            valid = live & (pos - lag >= 0)
++            vk_b = tl.load(XK + (r64 - lag) * XKS + ch, valid & from_b, other=0.0).to(tl.float32)
++            vk_h = tl.load(HK + slot * HKS0 + (3 + rel) * HKS1 + ch, valid & ~from_b, other=0.0).to(tl.float32)
++            wk = tl.load(WK + ch * 4 + tap).to(tl.float32)
++            pk = tl.where(from_b, vk_b, vk_h) * wk
++            tot_k = pk if tap == 0 else tot_k + pk
++
++            vv_b = tl.load(XV + (r64 - lag) * XVS + ch, valid & from_b, other=0.0).to(tl.float32)
++            vv_h = tl.load(HV + slot * HVS0 + (3 + rel) * HVS1 + ch, valid & ~from_b, other=0.0).to(tl.float32)
++            wv = tl.load(WV + ch * 4 + tap).to(tl.float32)
++            pv = tl.where(from_b, vv_b, vv_h) * wv
++            tot_v = pv if tap == 0 else tot_v + pv
++
++        yk = tl.where(live, (tot_k + cur_k) * SCALE, 0.0).to(tl.bfloat16).to(tl.float32)
++        knorm = tl.sqrt(tl.sum(yk * yk, axis=0))
++        yk_clip = (yk * tl.minimum(QK_CLIP / (knorm + CLIP_EPS), 1.0)).to(tl.bfloat16)
++        tl.store(OutK + r64 * channels + ch, yk_clip)
++
++        yv = tl.where(live, (tot_v + cur_v) * SCALE, 0.0).to(tl.bfloat16).to(tl.float32)
++        vinv = tl.rsqrt(tl.sum(yv * yv, axis=0) / DIM + NORM_EPS)
++        tl.store(OutV + r64 * channels + ch, (yv * vinv).to(tl.bfloat16))
++
++
++@triton.jit
++def _key_l2_clip_kernel(
++    KeyIn, OutK,
++    KV_HEADS: tl.constexpr, DIM: tl.constexpr,
++    QK_CLIP: tl.constexpr, EPS: tl.constexpr,
++):
++    """Fused unscaled K L2-clip in FP32 with BF16 output."""
++    t = tl.program_id(0).to(tl.int64)
++    h = tl.program_id(1).to(tl.int64)
++    d = tl.arange(0, DIM)
++    off = (t * KV_HEADS + h) * DIM + d
++    kv = tl.load(KeyIn + off).to(tl.float32)
++    knorm = tl.sqrt(tl.sum(kv * kv, axis=0))
++    ky = (kv * tl.minimum(QK_CLIP / (knorm + EPS), 1.0)).to(tl.bfloat16)
++    tl.store(OutK + off, ky)
++
++
+ @triton.jit
+ def _stage_kv_kernel(
+     KeyRings, ValRings, KeyVals, ValVals,
+diff --git i/hyperflare_recipes/recipes/inkling2/bootstrap.py w/hyperflare_recipes/recipes/inkling2/bootstrap.py
+index 85a3867..fe8e799 100644
+--- i/hyperflare_recipes/recipes/inkling2/bootstrap.py
++++ w/hyperflare_recipes/recipes/inkling2/bootstrap.py
+@@ -168,11 +168,13 @@ def _collective_runtimes(config, group, device, *, coordinator, core_storage, hi
+ 
+ 
+ class _Softcapped:
+-    def __init__(self, projection, softcap):
+-        self.projection, self.softcap = projection, softcap
++    def __init__(self, projection, softcap, out_dtype=torch.float32):
++        self.projection, self.softcap, self.out_dtype = projection, softcap, out_dtype
+ 
+     def __call__(self, source):
+-        return self.softcap * torch.tanh(self.projection(source) / self.softcap)
++        x = self.projection(source)
++        capped = self.softcap * torch.tanh(x.float() / self.softcap)
++        return capped if self.out_dtype == torch.float32 else capped.to(self.out_dtype)
+ 
+ 
+ class InklingResume(PreparedResume):
+@@ -183,8 +185,12 @@ class InklingResume(PreparedResume):
+     """
+ 
+     def __init__(self, weights, *args, **kwargs):
+-        super().__init__(weights, *args, logits_dtype=torch.float32, **kwargs)
+-        self.projection = _Softcapped(self.projection, weights.config.text.softcap)
++        quantized = not isinstance(weights.head, torch.Tensor)
++        dtype = torch.bfloat16 if quantized else torch.float32
++        if quantized:
++            kwargs.setdefault("activation_mode", "auto")
++        super().__init__(weights, *args, logits_dtype=dtype, **kwargs)
++        self.projection = _Softcapped(self.projection, weights.config.text.softcap, out_dtype=dtype)
+ 
+ 
+ @torch.no_grad()
+@@ -257,7 +263,8 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage):
+         coordinator = CollectivePreparation(group) if group is not None else None
+         runtime, vocabulary_runtime, sampling_runtime, logprob_runtime = _collective_runtimes(
+             config, group, device, coordinator=coordinator, core_storage=core_storage,
+-            hidden=text.hidden, local_vocabulary=weights.head.shape[0],
++            hidden=text.hidden,
++            local_vocabulary=weights.head.shape[0] if isinstance(weights.head, torch.Tensor) else weights.head.out_features,
+             draft_block=model.draft.block)
+         identity_payload = {"text": model.text.__dict__ | {"local_layers": sorted(model.text.local_layers)},
+             "quantization": model.quantization, "headers": headers, "world_size": world,
+diff --git i/hyperflare_recipes/recipes/inkling2/decoder.py w/hyperflare_recipes/recipes/inkling2/decoder.py
+index fa33545..10cd7ee 100644
+--- i/hyperflare_recipes/recipes/inkling2/decoder.py
++++ w/hyperflare_recipes/recipes/inkling2/decoder.py
+@@ -53,7 +53,7 @@ class ResidualState:
+ 
+ class PreparedLayer(torch.nn.Module):
+     def __init__(self, layer, weights, text, pool, metadata, reduction, reduction_dtype, *, mode, tokens,
+-                 session, workspace, name, examples=None, cache_layer=None):
++                 session, workspace, name, examples=None, cache_layer=None, attention_output_dtype=torch.float32):
+         super().__init__()
+         self.layer, self.weights, self.text, self.mode = layer, weights, text, mode
+         self.reduction, self.reduction_dtype = reduction, reduction_dtype
+@@ -61,7 +61,8 @@ class PreparedLayer(torch.nn.Module):
+         self.attention = PreparedAttention(layer, weights.attention, text, LayerCache.of(pool, cache_layer), metadata,
+             mode=mode, tokens=tokens, session=session, workspace=workspace, name=name + ".attention", examples=examples,
+             tuning_page_count=((int(pool.memory_capacity[0].item()) - 1) * pool.ring_row_pages + pool.geometry.ring // 128
+-                               if text.local(layer) else int(pool.memory_capacity[1].item())))
++                               if text.local(layer) else int(pool.memory_capacity[1].item())),
++            output_dtype=attention_output_dtype)
+         device = weights.router.device
+         def example(role, shape, dtype=torch.bfloat16):
+             return declaration_tensor(examples, "inkling.mlp." + role, shape, dtype, device)
+@@ -102,7 +103,7 @@ class PreparedLayer(torch.nn.Module):
+                    else self.input_mix((*state.blocks, state.partial)))
+         _, attention_partial, attention_values = self.attention.attend(streams, m)
+         attention_raw = self.reduction(attention_partial.to(self.reduction_dtype)).to(torch.bfloat16)
+-        attention, attention_previous = self.attention_convolution(attention_raw, m)
++        attention, attention_previous = self.attention_convolution(attention_raw, m, commit=self.mode != "verify")
+         if self.layer % t.residual_block == 0:
+             mlp_input = self.mlp_mix((*state.blocks, state.partial, attention))[0]
+         else:
+@@ -110,10 +111,7 @@ class PreparedLayer(torch.nn.Module):
+         routes = self.router(self.router_projection(mlp_input.float()), num_valid_tokens=m.live_counts[:1])
+         expert_partial = self.experts(mlp_input, routes.ids, routes.weights)
+         mlp_raw = self.reduction(expert_partial.to(self.reduction_dtype)).to(torch.bfloat16)
+-        mlp, mlp_previous = self.mlp_convolution(mlp_raw, m)
+-        if self.mode != "verify":
+-            self.attention_convolution.commit(attention_previous, attention_raw, m)
+-            self.mlp_convolution.commit(mlp_previous, mlp_raw, m)
++        mlp, mlp_previous = self.mlp_convolution(mlp_raw, m, commit=self.mode != "verify")
+         records = (attention_values, attention_previous, attention_raw, mlp_previous, mlp_raw)
+         if self.layer % t.residual_block == 0:
+             state = ResidualState((*state.blocks, state.partial), (attention.float() + mlp.float()).to(torch.bfloat16))
+@@ -149,9 +147,10 @@ class PreparedDecoder:
+             session=session, workspace=workspace, name=f"{name}.layer{index}", examples=examples)
+             for index, layer in enumerate(weights.layers)]
+         self.logits = PreparedLogits(weights.head, text, weights.rank, tokens=samples,
+-                                     session=session, name=name + ".logits", examples=examples)
+-        local = example("local_logits", (samples, weights.head.shape[0]), torch.float32)
+-        gathered = example("gathered_logits", (samples, weights.head.shape[0] * weights.world), torch.float32)
++                                     session=session, name=name + ".logits", examples=examples, workspace=workspace)
++        head_rows = weights.head.shape[0] if isinstance(weights.head, torch.Tensor) else weights.head.out_features
++        local = example("local_logits", (samples, head_rows), torch.float32)
++        gathered = example("gathered_logits", (samples, head_rows * weights.world), torch.float32)
+         self.gather = PreparedAllGather(local.view(torch.bfloat16), gathered.view(torch.bfloat16),
+             runtime=vocabulary_runtime, coordinator=coordinator, session=session,
+             name=name + ".logit_gather").functional(session=session)
+diff --git i/hyperflare_recipes/recipes/inkling2/dspark.py w/hyperflare_recipes/recipes/inkling2/dspark.py
+index f56a149..3383864 100644
+--- i/hyperflare_recipes/recipes/inkling2/dspark.py
++++ w/hyperflare_recipes/recipes/inkling2/dspark.py
+@@ -6,6 +6,8 @@
+ from dataclasses import dataclass
+ 
+ import torch
++import triton
++import triton.language as tl
+ 
+ from ignition.components.collectives import PreparedAllReduce
+ from hyperflare_recipes.components.embedding import PreparedEmbedding
+@@ -17,10 +19,187 @@ from hyperflare_recipes.components.rms_norm import PreparedRMSNorm
+ from hyperflare_recipes.components.speculation import SpeculativeRngState
+ from ignition.components.state import gather_rows, save_hidden
+ from ignition.preparation.persistent import persistent_copy, persistent_zeros
++from ignition.preparation.triton import launch_triton, prepare_triton
+ 
+ from .dspark_state import context_slots, mix_features, rotary, stage_paged_tail, stage_window
+ 
+ 
++@triton.jit
++def _mix_features_kernel(
++    Feat, Alpha, Weight, Out,
++    FS0, FS1,
++    N_TAPS: tl.constexpr, HIDDEN: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr,
++):
++    row = tl.program_id(0).to(tl.int64)
++    c = tl.arange(0, BLOCK)
++    m = c < HIDDEN
++    acc = tl.zeros((BLOCK,), dtype=tl.float32)
++    for i in tl.static_range(N_TAPS):
++        a = tl.load(Alpha + i).to(tl.float32)
++        v = tl.load(Feat + row * FS0 + i * FS1 + c, mask=m, other=0.0).to(tl.float32)
++        acc = acc + v * a
++    inv = tl.rsqrt(tl.sum(acc * acc, axis=0) / HIDDEN + EPS)
++    w = tl.load(Weight + c, mask=m, other=0.0).to(tl.float32)
++    tl.store(Out + row * HIDDEN + c, (acc * inv * w).to(tl.bfloat16), mask=m)
++
++
++@triton.jit
++def _rotary_kernel(
++    Val, Pos, Inv, Out,
++    HEADS: tl.constexpr, HALF: tl.constexpr,
++):
++    t = tl.program_id(0).to(tl.int64)
++    h = tl.program_id(1).to(tl.int64)
++    d = tl.arange(0, HALF)
++    pos = tl.maximum(tl.load(Pos + t).to(tl.int64), 0).to(tl.float32)
++    angle = pos * tl.load(Inv + d)
++    cos = tl.extra.cuda.libdevice.cos(angle)
++    sin = tl.extra.cuda.libdevice.sin(angle)
++    base = (t * HEADS + h) * (2 * HALF)
++    left = tl.load(Val + base + d).to(tl.float32)
++    right = tl.load(Val + base + HALF + d).to(tl.float32)
++    tl.store(Out + base + d, (left * cos - right * sin).to(tl.bfloat16))
++    tl.store(Out + base + HALF + d, (right * cos + left * sin).to(tl.bfloat16))
++
++
++@triton.jit
++def _dspark_qkv_norm_rotary_kernel(
++    QKV, QNormW, KNormW, Pos, Inv, OutQ, OutK, OutV,
++    Q_HEADS: tl.constexpr, KV_HEADS: tl.constexpr, DIM: tl.constexpr, HALF: tl.constexpr, EPS: tl.constexpr,
++):
++    """1-launch DSpark Q/K RMSNorm + RoPE + V contiguous unpack directly from fused QKV output."""
++    t = tl.program_id(0).to(tl.int64)
++    h = tl.program_id(1).to(tl.int64)
++    total_stride = (Q_HEADS + 2 * KV_HEADS) * DIM
++    row_base = t * total_stride
++    dh = tl.arange(0, HALF)
++
++    if h < Q_HEADS:
++        qbase = row_base + h * DIM
++        left = tl.load(QKV + qbase + dh).to(tl.float32)
++        right = tl.load(QKV + qbase + HALF + dh).to(tl.float32)
++        inv_rms = tl.rsqrt((tl.sum(left * left, 0) + tl.sum(right * right, 0)) / DIM + EPS)
++        wl = tl.load(QNormW + dh).to(tl.float32)
++        wr = tl.load(QNormW + HALF + dh).to(tl.float32)
++        nl = (left * inv_rms * wl).to(tl.bfloat16).to(tl.float32)
++        nr = (right * inv_rms * wr).to(tl.bfloat16).to(tl.float32)
++        pos = tl.maximum(tl.load(Pos + t).to(tl.int64), 0).to(tl.float32)
++        angle = pos * tl.load(Inv + dh)
++        cos = tl.extra.cuda.libdevice.cos(angle)
++        sin = tl.extra.cuda.libdevice.sin(angle)
++        ob = (t * Q_HEADS + h) * DIM
++        tl.store(OutQ + ob + dh, (nl * cos - nr * sin).to(tl.bfloat16))
++        tl.store(OutQ + ob + HALF + dh, (nr * cos + nl * sin).to(tl.bfloat16))
++    elif h < Q_HEADS + KV_HEADS:
++        kh = h - Q_HEADS
++        kbase = row_base + (Q_HEADS + kh) * DIM
++        left = tl.load(QKV + kbase + dh).to(tl.float32)
++        right = tl.load(QKV + kbase + HALF + dh).to(tl.float32)
++        inv_rms = tl.rsqrt((tl.sum(left * left, 0) + tl.sum(right * right, 0)) / DIM + EPS)
++        wl = tl.load(KNormW + dh).to(tl.float32)
++        wr = tl.load(KNormW + HALF + dh).to(tl.float32)
++        nl = (left * inv_rms * wl).to(tl.bfloat16).to(tl.float32)
++        nr = (right * inv_rms * wr).to(tl.bfloat16).to(tl.float32)
++        pos = tl.maximum(tl.load(Pos + t).to(tl.int64), 0).to(tl.float32)
++        angle = pos * tl.load(Inv + dh)
++        cos = tl.extra.cuda.libdevice.cos(angle)
++        sin = tl.extra.cuda.libdevice.sin(angle)
++        ob = (t * KV_HEADS + kh) * DIM
++        tl.store(OutK + ob + dh, (nl * cos - nr * sin).to(tl.bfloat16))
++        tl.store(OutK + ob + HALF + dh, (nr * cos + nl * sin).to(tl.bfloat16))
++    else:
++        vh = h - Q_HEADS - KV_HEADS
++        vbase = row_base + (Q_HEADS + KV_HEADS + vh) * DIM
++        ob = (t * KV_HEADS + vh) * DIM
++        tl.store(OutV + ob + dh, tl.load(QKV + vbase + dh))
++        tl.store(OutV + ob + HALF + dh, tl.load(QKV + vbase + HALF + dh))
++
++
++@triton.jit
++def _stage_window_kv_kernel(
++    KeyHist, ValHist, KeyVals, ValVals,
++    StateRows, Starts, Lengths, QueryStartLoc,
++    OutKey, OutVal,
++    WINDOW: tl.constexpr, HIST_ROW_STRIDE: tl.constexpr, CAPACITY: tl.constexpr,
++    ROW_ELEMS: tl.constexpr, MAX_TOKENS: tl.constexpr, BLOCK_E: tl.constexpr,
++):
++    b = tl.program_id(0).to(tl.int64)
++    j = tl.program_id(1).to(tl.int64)
++    start = tl.load(Starts + b).to(tl.int64)
++    length = tl.load(Lengths + b).to(tl.int64)
++    prefix = tl.minimum(start, WINDOW)
++    out_off = (b * CAPACITY + j) * ROW_ELEMS
++    cols = tl.arange(0, BLOCK_E)
++    mask = cols < ROW_ELEMS
++    if length <= 0 or j >= prefix + length:
++        z = tl.zeros((BLOCK_E,), dtype=tl.bfloat16)
++        tl.store(OutKey + out_off + cols, z, mask=mask)
++        tl.store(OutVal + out_off + cols, z, mask=mask)
++    elif j < prefix:
++        srow = tl.load(StateRows + b).to(tl.int64)
++        slot = (start - prefix + j) % WINDOW
++        hoff = srow * HIST_ROW_STRIDE + slot * ROW_ELEMS
++        tl.store(OutKey + out_off + cols, tl.load(KeyHist + hoff + cols, mask=mask), mask=mask)
++        tl.store(OutVal + out_off + cols, tl.load(ValHist + hoff + cols, mask=mask), mask=mask)
++    else:
++        qstart = tl.load(QueryStartLoc + b).to(tl.int64)
++        idx = tl.minimum(tl.maximum(qstart + j - prefix, 0), MAX_TOKENS - 1)
++        voff = idx * ROW_ELEMS
++        tl.store(OutKey + out_off + cols, tl.load(KeyVals + voff + cols, mask=mask), mask=mask)
++        tl.store(OutVal + out_off + cols, tl.load(ValVals + voff + cols, mask=mask), mask=mask)
++
++
++@triton.jit
++def _stage_paged_tail_kv_kernel(
++    KeyCache, ValCache, KeyVals, ValVals,
++    PageTable, Starts, Lengths, QueryStartLoc,
++    OutKey, OutVal,
++    PAGE_TOKENS: tl.constexpr, TABLE_WIDTH: tl.constexpr, CAPACITY: tl.constexpr,
++    ROW_ELEMS: tl.constexpr, MAX_TOKENS: tl.constexpr, BLOCK_E: tl.constexpr,
++):
++    b = tl.program_id(0).to(tl.int64)
++    j = tl.program_id(1).to(tl.int64)
++    start = tl.load(Starts + b).to(tl.int64)
++    length = tl.load(Lengths + b).to(tl.int64)
++    prefix = start % PAGE_TOKENS
++    out_off = (b * CAPACITY + j) * ROW_ELEMS
++    cols = tl.arange(0, BLOCK_E)
++    mask = cols < ROW_ELEMS
++    if length <= 0 or j >= prefix + length:
++        z = tl.zeros((BLOCK_E,), dtype=tl.bfloat16)
++        tl.store(OutKey + out_off + cols, z, mask=mask)
++        tl.store(OutVal + out_off + cols, z, mask=mask)
++    elif j < prefix:
++        col_idx = tl.minimum(start // PAGE_TOKENS, TABLE_WIDTH - 1)
++        page = tl.maximum(tl.load(PageTable + b * TABLE_WIDTH + col_idx).to(tl.int64), 0)
++        poff = (page * PAGE_TOKENS + (j % PAGE_TOKENS)) * ROW_ELEMS
++        tl.store(OutKey + out_off + cols, tl.load(KeyCache + poff + cols, mask=mask), mask=mask)
++        tl.store(OutVal + out_off + cols, tl.load(ValCache + poff + cols, mask=mask), mask=mask)
++    else:
++        qstart = tl.load(QueryStartLoc + b).to(tl.int64)
++        idx = tl.minimum(tl.maximum(qstart + j - prefix, 0), MAX_TOKENS - 1)
++        voff = idx * ROW_ELEMS
++        tl.store(OutKey + out_off + cols, tl.load(KeyVals + voff + cols, mask=mask), mask=mask)
++        tl.store(OutVal + out_off + cols, tl.load(ValVals + voff + cols, mask=mask), mask=mask)
++
++
++@triton.jit
++def _draft_add_fp32_bf16_kernel(A, B, OutFP32, OutBF16, N: tl.constexpr, BLOCK: tl.constexpr):
++    offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
++    m = offs < N
++    s = tl.load(A + offs, mask=m, other=0.0).to(tl.float32) + tl.load(B + offs, mask=m, other=0.0).to(tl.float32)
++    tl.store(OutFP32 + offs, s, mask=m)
++    tl.store(OutBF16 + offs, s.to(tl.bfloat16), mask=m)
++
++
++@triton.jit
++def _draft_add_fp32_only_kernel(A, B, OutFP32, N: tl.constexpr, BLOCK: tl.constexpr):
++    offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
++    m = offs < N
++    s = tl.load(A + offs, mask=m, other=0.0).to(tl.float32) + tl.load(B + offs, mask=m, other=0.0).to(tl.float32)
++    tl.store(OutFP32 + offs, s, mask=m)
++
++
+ def inverse_frequencies(draft, device):
+     return persistent_copy(1. / (draft.theta ** (torch.arange(0, draft.head_dim, 2,
+         dtype=torch.float32, device=device) / draft.head_dim)))
+@@ -48,8 +227,8 @@ class PreparedContext:
+         slots = torch.full((tokens,), -1, dtype=torch.int64, device=auxiliary.device)
+         self.stages = []
+         for index, layer in enumerate(draft.layers):
+-            projection = UnquantizedProjection(source, layer.context_kv, kv,
+-                session=session, name=f"{name}.{index}.kv").functional(session=session)
++            projection = prepare_projection(source, layer.context_kv, kv,
++                session=session, name=f"{name}.{index}.kv", workspace=workspace, activation_mode="auto").functional(session=session)
+             key_norm = norm(key.flatten(0, 1), layer.context_key_norm, key.flatten(0, 1),
+                 eps=self.eps, session=session, name=f"{name}.{index}.key_norm")
+             local = index in d.local_layers
+@@ -58,6 +237,32 @@ class PreparedContext:
+             writer = PreparedPagedKVWriter(key, key, *caches, slots,
+                 session=session, name=f"{name}.{index}.write").functional()
+             self.stages.append((projection, key_norm, layer.context_norm, writer, local))
++        self.tokens, self.hidden, self.n_taps = tokens, hidden, auxiliary.shape[1]
++        self._mix_compiled = self._mix_tail_compiled = self._rotary_compiled = None
++        if auxiliary.device.type == "cuda" and (d.head_dim & (d.head_dim - 1)) == 0:
++            rows = metadata.lengths.numel()
++            block = triton.next_power_of_2(hidden)
++            self._mix_opts = dict(N_TAPS=self.n_taps, HIDDEN=hidden, EPS=float(self.eps), BLOCK=block, num_warps=8, enable_fp_fusion=False)
++            self._mix_grid = (tokens, 1, 1)
++            self._mix_compiled = prepare_triton(
++                _mix_features_kernel,
++                (auxiliary, draft.alpha[0], self.recurrent_norm, source, auxiliary.stride(0), auxiliary.stride(1)),
++                self._mix_grid, **self._mix_opts,
++            ).compiled
++            tail_aux = torch.empty((rows, self.n_taps, hidden), dtype=torch.bfloat16, device=auxiliary.device)
++            tail_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device=auxiliary.device)
++            self._mix_tail_grid = (rows, 1, 1)
++            self._mix_tail_compiled = prepare_triton(
++                _mix_features_kernel,
++                (tail_aux, draft.alpha[-1], self.recurrent_norm, tail_out, tail_aux.stride(0), tail_aux.stride(1)),
++                self._mix_tail_grid, **self._mix_opts,
++            ).compiled
++            self._rotary_grid = (tokens, kv_heads, 1)
++            self._rotary_opts = dict(HEADS=kv_heads, HALF=d.head_dim // 2, num_warps=2, enable_fp_fusion=False)
++            self._rotary_compiled = prepare_triton(
++                _rotary_kernel, (key, metadata.positions, self.inverse, torch.empty_like(key)),
++                self._rotary_grid, **self._rotary_opts,
++            ).compiled
+ 
+     def functional(self):
+         return self
+@@ -67,13 +272,39 @@ class PreparedContext:
+         full_slots = context_slots(m, counts)
+         local_slots = context_slots(m, counts, window=self.window)
+         for index, (projection, key_norm, context_norm, writer, local) in enumerate(self.stages):
+-            context = mix_features(auxiliary, self.alpha[index], context_norm, self.eps)
++            if self._mix_compiled is not None:
++                context = torch.empty((self.tokens, self.hidden), dtype=torch.bfloat16, device=auxiliary.device)
++                launch_triton(
++                    _mix_features_kernel, self._mix_compiled,
++                    (auxiliary, self.alpha[index], context_norm, context, auxiliary.stride(0), auxiliary.stride(1)),
++                    self._mix_grid, **self._mix_opts,
++                )
++            else:
++                context = mix_features(auxiliary, self.alpha[index], context_norm, self.eps)
+             key, value = projection(context).chunk(2, -1)
+             key = key_norm(key.contiguous().view(-1, self.key_shape[-1])).view(self.key_shape)
+-            writer(rotary(key, m.positions, self.inverse), value.contiguous().view(self.key_shape),
++            if self._rotary_compiled is not None:
++                key_rot = torch.empty_like(key)
++                launch_triton(
++                    _rotary_kernel, self._rotary_compiled,
++                    (key, m.positions, self.inverse, key_rot),
++                    self._rotary_grid, **self._rotary_opts,
++                )
++            else:
++                key_rot = rotary(key, m.positions, self.inverse)
++            writer(key_rot, value.contiguous().view(self.key_shape),
+                 local_slots if local else full_slots)
+         indices = (m.query_start_loc[:-1].long() + counts.long() - 1).clamp(0, auxiliary.shape[0] - 1)
+-        context = mix_features(auxiliary[indices], self.alpha[-1], self.recurrent_norm, self.eps)
++        tail_aux = auxiliary[indices]
++        if self._mix_tail_compiled is not None:
++            context = torch.empty((indices.numel(), self.hidden), dtype=torch.bfloat16, device=auxiliary.device)
++            launch_triton(
++                _mix_features_kernel, self._mix_tail_compiled,
++                (tail_aux, self.alpha[-1], self.recurrent_norm, context, tail_aux.stride(0), tail_aux.stride(1)),
++                self._mix_tail_grid, **self._mix_opts,
++            )
++        else:
++            context = mix_features(tail_aux, self.alpha[-1], self.recurrent_norm, self.eps)
+         save_hidden(context, self.pool.reserved_region("draft.rnn_context"), m.state_rows, counts > 0)
+ 
+     def scratch_tensors(self):
+@@ -119,8 +350,8 @@ class DraftAttention:
+         self.query_shape, self.key_shape = tuple(scratch.query.shape), tuple(scratch.key.shape)
+         self.window, self.local = d.window, index in d.local_layers
+         self.inverse = inverse_frequencies(d, scratch.hidden.device)
+-        self.qkv = UnquantizedProjection(scratch.hidden, weights.qkv, scratch.qkv,
+-            session=session, name=name + ".qkv").functional(session=session)
++        self.qkv = prepare_projection(scratch.hidden, weights.qkv, scratch.qkv,
++            session=session, name=name + ".qkv", workspace=workspace, activation_mode="auto").functional(session=session)
+         self.query_norm = norm(scratch.query.flatten(0, 1), weights.query_norm, scratch.query.flatten(0, 1),
+             eps=d.text["rms_norm_eps"], session=session, name=name + ".q_norm")
+         self.key_norm = norm(scratch.key.flatten(0, 1), weights.key_norm, scratch.key.flatten(0, 1),
+@@ -150,29 +381,111 @@ class DraftAttention:
+                 session=session, k_cache=None, v_cache=None, cache_seqlens=None, cu_seqlens_q=None,
+                 **({} if self.local else {"page_table": None, "tail_key": None, "tail_value": None}))
+         heads = scratch.attended.flatten(1)
+-        self.output = UnquantizedProjection(heads, weights.output, scratch.partial,
+-            session=session, name=name + ".output").functional(session=session)
++        self.output = prepare_projection(heads, weights.output, scratch.partial,
++            session=session, name=name + ".output", workspace=workspace, activation_mode="auto").functional(session=session)
+         self.reduce = PreparedAllReduce(scratch.partial, scratch.hidden, runtime=runtime, coordinator=coordinator,
+             session=session, name=name + ".reduce").functional(session=session)
++        self._q_rot_compiled = self._k_rot_compiled = self._qkv_nr_compiled = self._stage_compiled = None
++        self._query_norm_w, self._key_norm_w = weights.query_norm, weights.key_norm
++        device = scratch.hidden.device
++        tokens, q_heads, head_dim = self.query_shape
++        kv_heads = self.key_shape[1]
++        if device.type == "cuda" and (head_dim & (head_dim - 1)) == 0:
++            self._qkv_nr_grid = (tokens, q_heads + 2 * kv_heads, 1)
++            self._qkv_nr_opts = dict(
++                Q_HEADS=q_heads, KV_HEADS=kv_heads, DIM=head_dim, HALF=head_dim // 2,
++                EPS=float(d.text["rms_norm_eps"]), num_warps=2, enable_fp_fusion=False,
++            )
++            self._qkv_nr_compiled = prepare_triton(
++                _dspark_qkv_norm_rotary_kernel,
++                (scratch.qkv, weights.query_norm, weights.key_norm, metadata.positions, self.inverse,
++                 torch.empty_like(scratch.query), torch.empty_like(scratch.key), torch.empty_like(scratch.key)),
++                self._qkv_nr_grid, **self._qkv_nr_opts,
++            ).compiled
++            val_in_ex = torch.empty_like(scratch.key)
++            row_elems = kv_heads * head_dim
++            block_e = triton.next_power_of_2(row_elems)
++            if self.local:
++                cap = self.pages_per_row * 128
++                self._stage_shape = (rows * self.pages_per_row, 128, *self.key_shape[1:])
++                self._stage_grid = (rows, cap, 1)
++                self._stage_opts = dict(
++                    WINDOW=self.window, HIST_ROW_STRIDE=self.key_cache.stride(0), CAPACITY=cap,
++                    ROW_ELEMS=row_elems, MAX_TOKENS=tokens, BLOCK_E=block_e, num_warps=4,
++                )
++                self._stage_compiled = prepare_triton(
++                    _stage_window_kv_kernel,
++                    (self.key_cache, self.value_cache, scratch.key, val_in_ex,
++                     metadata.state_rows, metadata.starts, metadata.lengths, metadata.query_start_loc,
++                     key, value),
++                    self._stage_grid, **self._stage_opts,
++                ).compiled
++            else:
++                page_tokens = self.key_cache.shape[1]
++                cap = self.tail_pages * page_tokens
++                self._stage_shape = (rows * self.tail_pages, page_tokens, *self.key_shape[1:])
++                self._stage_grid = (rows, cap, 1)
++                self._stage_opts = dict(
++                    PAGE_TOKENS=page_tokens, TABLE_WIDTH=metadata.page_table.shape[1], CAPACITY=cap,
++                    ROW_ELEMS=row_elems, MAX_TOKENS=tokens, BLOCK_E=block_e, num_warps=4,
++                )
++                self._stage_compiled = prepare_triton(
++                    _stage_paged_tail_kv_kernel,
++                    (self.key_cache, self.value_cache, scratch.key, val_in_ex,
++                     metadata.page_table, metadata.starts, metadata.lengths, metadata.query_start_loc,
++                     tail["tail_key"], tail["tail_value"]),
++                    self._stage_grid, **self._stage_opts,
++                ).compiled
+ 
+     def __call__(self, hidden, metadata):
+         m = metadata
+-        q_width = self.query_shape[1] * self.query_shape[2]
+-        kv_width = self.key_shape[1] * self.key_shape[2]
+-        q, k, v = self.qkv(hidden).split((q_width, kv_width, kv_width), -1)
+-        q = self.query_norm(q.contiguous().view(-1, self.query_shape[-1])).view(self.query_shape)
+-        k = self.key_norm(k.contiguous().view(-1, self.key_shape[-1])).view(self.key_shape)
+-        q, k = rotary(q, m.positions, self.inverse), rotary(k, m.positions, self.inverse)
+-        v = v.contiguous().view(self.key_shape)
++        qkv_out = self.qkv(hidden)
++        if self._qkv_nr_compiled is not None:
++            q = torch.empty(self.query_shape, dtype=torch.bfloat16, device=qkv_out.device)
++            k = torch.empty(self.key_shape, dtype=torch.bfloat16, device=qkv_out.device)
++            v = torch.empty(self.key_shape, dtype=torch.bfloat16, device=qkv_out.device)
++            launch_triton(
++                _dspark_qkv_norm_rotary_kernel, self._qkv_nr_compiled,
++                (qkv_out, self._query_norm_w, self._key_norm_w, m.positions, self.inverse, q, k, v),
++                self._qkv_nr_grid, **self._qkv_nr_opts,
++            )
++        else:
++            q_width = self.query_shape[1] * self.query_shape[2]
++            kv_width = self.key_shape[1] * self.key_shape[2]
++            q, k, v = qkv_out.split((q_width, kv_width, kv_width), -1)
++            q = self.query_norm(q.contiguous().view(-1, self.query_shape[-1])).view(self.query_shape)
++            k = self.key_norm(k.contiguous().view(-1, self.key_shape[-1])).view(self.key_shape)
++            q, k = rotary(q, m.positions, self.inverse), rotary(k, m.positions, self.inverse)
++            v = v.contiguous().view(self.key_shape)
+         if self.local:
+-            key = stage_window(self.key_cache, k, m, self.pages_per_row)
+-            value = stage_window(self.value_cache, v, m, self.pages_per_row)
++            if self._stage_compiled is not None:
++                key = torch.empty(self._stage_shape, dtype=torch.bfloat16, device=k.device)
++                value = torch.empty(self._stage_shape, dtype=torch.bfloat16, device=k.device)
++                launch_triton(
++                    _stage_window_kv_kernel, self._stage_compiled,
++                    (self.key_cache, self.value_cache, k, v,
++                     m.state_rows, m.starts, m.lengths, m.query_start_loc, key, value),
++                    self._stage_grid, **self._stage_opts,
++                )
++            else:
++                key = stage_window(self.key_cache, k, m, self.pages_per_row)
++                value = stage_window(self.value_cache, v, m, self.pages_per_row)
+             lengths = torch.where(m.lengths > 0, m.starts.clamp(max=self.window).int() + m.lengths, 0)
+             tail = {}
+         else:
+             key, value = self.key_cache, self.value_cache
+-            tail = dict(tail_key=stage_paged_tail(key, k, m, self.tail_pages),
+-                        tail_value=stage_paged_tail(value, v, m, self.tail_pages))
++            if self._stage_compiled is not None:
++                tk = torch.empty(self._stage_shape, dtype=key.dtype, device=key.device)
++                tv = torch.empty(self._stage_shape, dtype=value.dtype, device=value.device)
++                launch_triton(
++                    _stage_paged_tail_kv_kernel, self._stage_compiled,
++                    (key, value, k, v, m.page_table, m.starts, m.lengths, m.query_start_loc, tk, tv),
++                    self._stage_grid, **self._stage_opts,
++                )
++                tail = dict(tail_key=tk, tail_value=tv)
++            else:
++                tail = dict(tail_key=stage_paged_tail(key, k, m, self.tail_pages),
++                            tail_value=stage_paged_tail(value, v, m, self.tail_pages))
+             lengths = torch.where(m.lengths > 0, m.starts.int() + m.lengths, 0)
+         attended = self.attention(q, k_cache=key, v_cache=value, cache_seqlens=lengths,
+             cu_seqlens_q=m.query_start_loc, **tail, **({} if self.local else {"page_table": m.page_table}))
+@@ -180,7 +493,7 @@ class DraftAttention:
+ 
+ 
+ class DraftLayer:
+-    def __init__(self, index, weights, owner, scratch, metadata, pool, *, session, name, workspace, runtime, coordinator):
++    def __init__(self, index, weights, owner, scratch, metadata, pool, *, session, name, workspace, runtime, coordinator, add_compiled=None, add_grid=None, add_opts=None):
+         eps = owner.config.draft.text["rms_norm_eps"]
+         source = scratch.hidden if index == 0 else scratch.accumulator
+         self.input_norm = norm(source, weights.input_norm, scratch.hidden, eps=eps, session=session, name=name + ".input_norm")
+@@ -194,16 +507,28 @@ class DraftLayer:
+             round_silu=False).functional(session=session)
+         self.reduce = PreparedAllReduce(s.output, scratch.hidden, runtime=runtime, coordinator=coordinator,
+             session=session, name=name + ".mlp.reduce").functional(session=session)
++        self._add_compiled, self._add_grid, self._add_opts = add_compiled, add_grid, add_opts
+ 
+     def __call__(self, hidden, residual, metadata):
+         if residual is None:
+             residual = hidden
++        elif self._add_compiled is not None:
++            summed = torch.empty(hidden.shape, dtype=torch.float32, device=hidden.device)
++            res_bf = torch.empty_like(hidden)
++            launch_triton(_draft_add_fp32_bf16_kernel, self._add_compiled, (hidden, residual, summed, res_bf), self._add_grid, **self._add_opts)
++            hidden, residual = summed, res_bf
+         else:
+             hidden = hidden.float() + residual.float()
+             residual = hidden.bfloat16()
+         attended = self.attention(self.input_norm(hidden), metadata)
+-        summed = attended.float() + residual.float()
+-        residual = summed.bfloat16()
++        if self._add_compiled is not None:
++            summed = torch.empty(attended.shape, dtype=torch.float32, device=attended.device)
++            res_bf = torch.empty_like(attended)
++            launch_triton(_draft_add_fp32_bf16_kernel, self._add_compiled, (attended, residual, summed, res_bf), self._add_grid, **self._add_opts)
++            residual = res_bf
++        else:
++            summed = attended.float() + residual.float()
++            residual = summed.bfloat16()
+         return self.reduce(self.mlp(self.post_norm(summed))), residual
+ 
+ 
+@@ -228,8 +553,26 @@ class PreparedDraft:
+             coordinator=coordinator, session=session, name=name + ".embed.reduce").functional(session=session)
+         self.embed_norm = norm(scratch.hidden, weights.embedding_norm, scratch.hidden,
+             eps=d.text["rms_norm_eps"], session=session, name=name + ".embed.norm")
++        self._add_compiled = self._add_final_compiled = None
++        self._add_grid = self._add_opts = None
++        if device.type == "cuda":
++            n = scratch.hidden.numel()
++            block = 256 if scratch.hidden.shape[0] <= 64 else 1024
++            self._add_grid = (triton.cdiv(n, block), 1, 1)
++            self._add_opts = dict(N=n, BLOCK=block, num_warps=4 if block == 256 else 8, enable_fp_fusion=False)
++            self._add_compiled = prepare_triton(
++                _draft_add_fp32_bf16_kernel,
++                (scratch.hidden, torch.empty_like(scratch.hidden), scratch.accumulator, torch.empty_like(scratch.hidden)),
++                self._add_grid, **self._add_opts,
++            ).compiled
++            self._add_final_compiled = prepare_triton(
++                _draft_add_fp32_only_kernel,
++                (scratch.hidden, torch.empty_like(scratch.hidden), scratch.accumulator),
++                self._add_grid, **self._add_opts,
++            ).compiled
+         self.layers = [DraftLayer(i, layer, weights, scratch, metadata, pool,
+-            runtime=runtime, coordinator=coordinator, session=session, name=f"{name}.{i}", workspace=workspace)
++            runtime=runtime, coordinator=coordinator, session=session, name=f"{name}.{i}", workspace=workspace,
++            add_compiled=self._add_compiled, add_grid=self._add_grid, add_opts=self._add_opts)
+             for i, layer in enumerate(weights.draft.layers)]
+         self.norm = norm(scratch.accumulator, weights.draft.norm, scratch.hidden,
+             eps=d.text["rms_norm_eps"], session=session, name=name + ".norm")
+@@ -254,7 +597,12 @@ class PreparedDraft:
+         residual = None
+         for layer in self.layers:
+             hidden, residual = layer(hidden, residual, metadata)
+-        hidden = self.norm(hidden.float() + residual.float())[metadata.sample_indices]
++        if self._add_final_compiled is not None:
++            final_sum = torch.empty(hidden.shape, dtype=torch.float32, device=hidden.device)
++            launch_triton(_draft_add_fp32_only_kernel, self._add_final_compiled, (hidden, residual, final_sum), self._add_grid, **self._add_opts)
++        else:
++            final_sum = hidden.float() + residual.float()
++        hidden = self.norm(final_sum)[metadata.sample_indices]
+         logits = self.head(hidden)
+         context = torch.empty((metadata.state_rows.numel(), self.recurrent_context.shape[1]),
+             dtype=self.recurrent_context.dtype, device=hidden.device)
+diff --git i/hyperflare_recipes/recipes/inkling2/loop.py w/hyperflare_recipes/recipes/inkling2/loop.py
+index c6c8ed5..ceea302 100644
+--- i/hyperflare_recipes/recipes/inkling2/loop.py
++++ w/hyperflare_recipes/recipes/inkling2/loop.py
+@@ -196,8 +196,8 @@ def _fused_fg_mix_to_buf(
+     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+ ):
+     """2D Tensor-Core tiled fusion of `Z @ [ForgetT, GainT]`, tanh gating, cross-pass mix, and sum-of-squares."""
+-    pid_m = tl.program_id(0)
+-    pid_n = tl.program_id(1)
++    pid_m = tl.program_id(0).to(tl.int64)
++    pid_n = tl.program_id(1).to(tl.int64)
+     rows = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+     cols = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+     rmask = rows < T
+@@ -236,6 +236,22 @@ def _scale_rmsnorm(
+     tl.store(Out + row * HIDDEN + cols, (x * inv * gamma).to(tl.bfloat16), valid)
+ 
+ 
++@triton.jit
++def _scale_rmsnorm_2304(Mixed, RowSumSq, NormW, Out, EPS: tl.constexpr):
++    row = tl.program_id(0).to(tl.int64)
++    c0 = tl.arange(0, 2048)
++    c1 = tl.arange(0, 256)
++    base = row * 2304
++    ss = tl.load(RowSumSq + row).to(tl.float32)
++    inv = tl.rsqrt(ss * (1.0 / 2304.0) + EPS)
++    x0 = tl.load(Mixed + base + c0).to(tl.float32)
++    x1 = tl.load(Mixed + base + 2048 + c1).to(tl.float32)
++    g0 = tl.load(NormW + c0).to(tl.float32)
++    g1 = tl.load(NormW + 2048 + c1).to(tl.float32)
++    tl.store(Out + base + c0, (x0 * inv * g0).to(tl.bfloat16))
++    tl.store(Out + base + 2048 + c1, (x1 * inv * g1).to(tl.bfloat16))
++
++
+ @weight_container(("down", "forget_gain", "forget_t", "gain_t"))
+ @dataclass(frozen=True)
+ class GateWeights:
+@@ -355,16 +371,21 @@ class PreparedMessageGate:
+             self._tiled_opts = dict(
+                 STREAM_IDX=stream_idx, NUM_STREAMS=num_streams,
+                 T=tokens, HIDDEN=hidden, RANK=rank,
+-                BLOCK_M=bm, BLOCK_N=bn, num_warps=4, num_stages=2,
++                BLOCK_M=bm, BLOCK_N=bn, num_warps=8, num_stages=3,
+             )
+             self._tiled_compiled = prepare_triton(
+                 _fused_fg_mix_to_buf,
+                 (fp32_h, bf16_n0, bf16_n1, probs, z_bf16, self.forget_t, self.gain_t, mixed_bf16, row_ss),
+                 self._tiled_grid, **self._tiled_opts,
+             ).compiled
+-            self._scale_opts = dict(HIDDEN=hidden, EPS=eps, BLOCK=block, num_warps=8, enable_fp_fusion=False)
++            if hidden == 2304:
++                self._scale_fn = _scale_rmsnorm_2304
++                self._scale_opts = dict(EPS=eps, num_warps=8, enable_fp_fusion=False)
++            else:
++                self._scale_fn = _scale_rmsnorm
++                self._scale_opts = dict(HIDDEN=hidden, EPS=eps, BLOCK=block, num_warps=8, enable_fp_fusion=False)
+             self._scale_compiled = prepare_triton(
+-                _scale_rmsnorm, (mixed_bf16, row_ss, norm_weight, out_bf16),
++                self._scale_fn, (mixed_bf16, row_ss, norm_weight, out_bf16),
+                 (tokens, 1, 1), **self._scale_opts,
+             ).compiled
+             self._mix_norm_compiled = None
+@@ -385,10 +406,9 @@ class PreparedMessageGate:
+     def compute_fg(self, cat_bf16: torch.Tensor) -> torch.Tensor:
+         return F.linear(F.linear(cat_bf16, self.down_w), self.fg_w)
+ 
+-    def apply_with_cat(self, hidden: torch.Tensor, cat_bf16: torch.Tensor,
+-                       n0: torch.Tensor, n1: torch.Tensor, probs: torch.Tensor) -> torch.Tensor:
++    def apply_with_z(self, hidden: torch.Tensor, z: torch.Tensor,
++                     n0: torch.Tensor, n1: torch.Tensor, probs: torch.Tensor) -> torch.Tensor:
+         device = hidden.device
+-        z = F.linear(cat_bf16, self.down_w)
+         out = torch.empty((self.tokens, self.hidden), dtype=torch.bfloat16, device=device)
+         if self.use_tiled_fg:
+             mixed = torch.empty((self.tokens, self.hidden), dtype=torch.bfloat16, device=device)
+@@ -399,7 +419,7 @@ class PreparedMessageGate:
+                 self._tiled_grid, **self._tiled_opts,
+             )
+             launch_triton(
+-                _scale_rmsnorm, self._scale_compiled,
++                self._scale_fn, self._scale_compiled,
+                 (mixed, row_ss, self.norm_weight, out),
+                 (self.tokens, 1, 1), **self._scale_opts,
+             )
+@@ -412,6 +432,10 @@ class PreparedMessageGate:
+         )
+         return out
+ 
++    def apply_with_cat(self, hidden: torch.Tensor, cat_bf16: torch.Tensor,
++                       n0: torch.Tensor, n1: torch.Tensor, probs: torch.Tensor) -> torch.Tensor:
++        return self.apply_with_z(hidden, F.linear(cat_bf16, self.down_w), n0, n1, probs)
++
+     def __call__(self, hidden: torch.Tensor, n0: torch.Tensor, n1: torch.Tensor, probs: torch.Tensor) -> torch.Tensor:
+         cat_bf16 = torch.empty((self.tokens, 2 * self.hidden), dtype=torch.bfloat16, device=hidden.device)
+         launch_triton(
+@@ -422,11 +446,11 @@ class PreparedMessageGate:
+ 
+ 
+ class PreparedSharedQKVNormCat:
+-    """Computes Q, K, and V `[nh, nm]` inputs and fused decode gate-mix in minimal Triton launches."""
++    """Computes Q, K, and V `[nh, nm]` inputs and fused decode/prefill gate-mix in minimal Triton launches."""
+ 
+     def __init__(self, norm_weight: torch.Tensor, *, base_stream: int, num_streams: int,
+                  tokens: int, hidden: int, eps: float, device, examples=None):
+-        self.tokens, self.hidden = tokens, hidden
++        self.tokens, self.hidden, self.eps = tokens, hidden, eps
+         self.norm_weight = norm_weight
+         self.use_fused_mix = tokens < _PREFILL_FUSE_MIN_TOKENS
+         declarations = {} if examples is None else examples
+@@ -468,9 +492,8 @@ class PreparedSharedQKVNormCat:
+ 
+     def __call__(self, hidden: torch.Tensor, n0: torch.Tensor, n1: torch.Tensor, probs: torch.Tensor):
+         device = hidden.device
+-        out_q = torch.empty((self.tokens, 2 * self.hidden), dtype=torch.bfloat16, device=device)
+-        out_k = torch.empty((self.tokens, 2 * self.hidden), dtype=torch.bfloat16, device=device)
+-        out_v = torch.empty((self.tokens, 2 * self.hidden), dtype=torch.bfloat16, device=device)
++        cat_all = torch.empty((3, self.tokens, 2 * self.hidden), dtype=torch.bfloat16, device=device)
++        out_q, out_k, out_v = cat_all[0], cat_all[1], cat_all[2]
+         launch_triton(
+             _norm_cat_qkv_shared_hidden, self._compiled,
+             (hidden, n0, n1, probs, out_q, out_k, out_v), (self.tokens, 1, 1), **self._opts,
+diff --git i/hyperflare_recipes/recipes/inkling2/mini_decoder.py w/hyperflare_recipes/recipes/inkling2/mini_decoder.py
+index 3559e75..c6b9b12 100644
+--- i/hyperflare_recipes/recipes/inkling2/mini_decoder.py
++++ w/hyperflare_recipes/recipes/inkling2/mini_decoder.py
+@@ -6,25 +6,178 @@
+ from types import SimpleNamespace
+ 
+ import torch
++import triton
++import triton.language as tl
+ 
+ from ignition.components.collectives import PreparedAllGather, PreparedChunkedAllReduce
+ from hyperflare_recipes.components.rms_norm import PreparedTorchRMSNorm
+ from hyperflare_recipes.components.situ_experts import PreparedSiTUExperts
+ from ignition.preparation.examples import declaration_tensor
++from ignition.preparation.triton import launch_triton, prepare_triton
+ 
++from .attention import _page_slots
++from .pool import KV_DTYPE
+ from .decoder import PreparedDecoder, PreparedLayer, ResidualState, reduction_dtype
+ from .loop import PreparedCrossPassRouter, PreparedMessageGate, PreparedSharedQKVNormCat
+ from .residual import PreparedResidualMix
+ from .vocabulary import PreparedLogits, embedding_rows
+ 
+ 
++@triton.jit
++def _residual_add2_kernel(A, B, Out, N: tl.constexpr, BLOCK: tl.constexpr):
++    offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
++    mask = offs < N
++    a = tl.load(A + offs, mask=mask, other=0.0).to(tl.float32)
++    b = tl.load(B + offs, mask=mask, other=0.0).to(tl.float32)
++    tl.store(Out + offs, (a + b).to(tl.bfloat16), mask=mask)
++
++
++@triton.jit
++def _residual_add3_kernel(A, B, C, Out, N: tl.constexpr, BLOCK: tl.constexpr):
++    offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
++    mask = offs < N
++    a = tl.load(A + offs, mask=mask, other=0.0).to(tl.float32)
++    b = tl.load(B + offs, mask=mask, other=0.0).to(tl.float32)
++    c = tl.load(C + offs, mask=mask, other=0.0).to(tl.float32)
++    tl.store(Out + offs, ((a + b) + c).to(tl.bfloat16), mask=mask)
++
++
++@triton.jit
++def _fused_layer_commit_kernel(
++    PK, XK, HK,
++    PV, XV, HV,
++    PA, XA, HA,
++    PM, XM, HM,
++    KeyRings, ValRings, KeyClipped, ValNormed,
++    Starts, QueryStarts, Slots, Counts,
++    TOKENS: tl.constexpr, KV_CH: tl.constexpr, H_CH: tl.constexpr,
++    XKS: tl.constexpr, XVS: tl.constexpr, XAS: tl.constexpr, XMS: tl.constexpr,
++    HKS0: tl.constexpr, HKS1: tl.constexpr, HVS0: tl.constexpr, HVS1: tl.constexpr,
++    HAS0: tl.constexpr, HAS1: tl.constexpr, HMS0: tl.constexpr, HMS1: tl.constexpr,
++    IS_LOCAL: tl.constexpr, RING_LEN: tl.constexpr, RING_ROW_STRIDE: tl.constexpr, RETAIN_W: tl.constexpr,
++    BLOCK: tl.constexpr,
++):
++    """1-launch layer verify commit: K/V/Attn/MLP conv commits (+ local KV ring retain)."""
++    req = tl.program_id(0).to(tl.int64)
++    kind = tl.program_id(1)
++    blk = tl.program_id(2).to(tl.int64)
++
++    count = tl.load(Counts + req).to(tl.int64)
++    slot = tl.load(Slots + req).to(tl.int64)
++    if count <= 0 or slot < 0:
++        return
++    start = tl.load(Starts + req).to(tl.int64)
++    begin = tl.load(QueryStarts + req).to(tl.int64)
++
++    if kind < 4:
++        ch_base = blk * BLOCK + tl.arange(0, BLOCK)
++        if kind == 0:
++            if blk * BLOCK >= KV_CH:
++                return
++            mask = ch_base < KV_CH
++            for lag in tl.static_range(3):
++                rel = count - 3 + lag
++                tok = begin + rel
++                fb = rel >= 0
++                val = tl.load(XK + tok * XKS + ch_base, mask & fb & (tok < TOKENS), other=0)
++                old = tl.load(PK + (req * 3 + 3 + rel) * KV_CH + ch_base, mask & ~fb, other=0)
++                out = tl.where(start + rel >= 0, tl.where(fb, val, old), 0.)
++                tl.store(HK + slot * HKS0 + lag * HKS1 + ch_base, out, mask)
++        elif kind == 1:
++            if blk * BLOCK >= KV_CH:
++                return
++            mask = ch_base < KV_CH
++            for lag in tl.static_range(3):
++                rel = count - 3 + lag
++                tok = begin + rel
++                fb = rel >= 0
++                val = tl.load(XV + tok * XVS + ch_base, mask & fb & (tok < TOKENS), other=0)
++                old = tl.load(PV + (req * 3 + 3 + rel) * KV_CH + ch_base, mask & ~fb, other=0)
++                out = tl.where(start + rel >= 0, tl.where(fb, val, old), 0.)
++                tl.store(HV + slot * HVS0 + lag * HVS1 + ch_base, out, mask)
++        elif kind == 2:
++            if blk * BLOCK >= H_CH:
++                return
++            mask = ch_base < H_CH
++            for lag in tl.static_range(3):
++                rel = count - 3 + lag
++                tok = begin + rel
++                fb = rel >= 0
++                val = tl.load(XA + tok * XAS + ch_base, mask & fb & (tok < TOKENS), other=0)
++                old = tl.load(PA + (req * 3 + 3 + rel) * H_CH + ch_base, mask & ~fb, other=0)
++                out = tl.where(start + rel >= 0, tl.where(fb, val, old), 0.)
++                tl.store(HA + slot * HAS0 + lag * HAS1 + ch_base, out, mask)
++        else:
++            if blk * BLOCK >= H_CH:
++                return
++            mask = ch_base < H_CH
++            for lag in tl.static_range(3):
++                rel = count - 3 + lag
++                tok = begin + rel
++                fb = rel >= 0
++                val = tl.load(XM + tok * XMS + ch_base, mask & fb & (tok < TOKENS), other=0)
++                old = tl.load(PM + (req * 3 + 3 + rel) * H_CH + ch_base, mask & ~fb, other=0)
++                out = tl.where(start + rel >= 0, tl.where(fb, val, old), 0.)
++                tl.store(HM + slot * HMS0 + lag * HMS1 + ch_base, out, mask)
++    elif IS_LOCAL:
++        if blk >= RETAIN_W:
++            return
++        offset = tl.maximum(count - RING_LEN, 0)
++        k_idx = offset + blk
++        if k_idx >= count:
++            return
++        pos = start + k_idx
++        rslot = pos % RING_LEN
++        tok_idx = tl.minimum(tl.maximum(begin + k_idx, 0), TOKENS - 1)
++        ring_base = slot * RING_ROW_STRIDE + rslot * KV_CH
++        for c_off in tl.static_range(0, KV_CH, BLOCK):
++            cols = c_off + tl.arange(0, BLOCK)
++            m = cols < KV_CH
++            k_bf = tl.load(KeyClipped + tok_idx * KV_CH + cols, mask=m, other=0.0).to(tl.float32)
++            v_bf = tl.load(ValNormed + tok_idx * KV_CH + cols, mask=m, other=0.0).to(tl.float32)
++            tl.store(KeyRings + ring_base + cols, tl.minimum(tl.maximum(k_bf, -448.0), 448.0).to(tl.float8e4nv), mask=m)
++            tl.store(ValRings + ring_base + cols, tl.minimum(tl.maximum(v_bf, -448.0), 448.0).to(tl.float8e4nv), mask=m)
++
++
++class _PreparedResidualAdd:
++    """Bit-exact FP32-accumulated BF16 2-way and 3-way residual sum in a single Triton launch."""
++
++    def __init__(self, tokens: int, hidden: int, device, examples=None):
++        self.tokens, self.hidden = tokens, hidden
++        n = tokens * hidden
++        block = 256 if tokens <= 64 else 1024
++        warps = 4 if tokens <= 64 else 8
++        self._grid = (triton.cdiv(n, block), 1, 1)
++        self._opts = dict(N=n, BLOCK=block, num_warps=warps, enable_fp_fusion=False)
++        decls = {} if examples is None else examples
++        a = declaration_tensor(decls, "inkling.mini.res_a", (tokens, hidden), torch.bfloat16, device)
++        b = declaration_tensor(decls, "inkling.mini.res_b", (tokens, hidden), torch.bfloat16, device)
++        c = declaration_tensor(decls, "inkling.mini.res_c", (tokens, hidden), torch.bfloat16, device)
++        out = declaration_tensor(decls, "inkling.mini.res_out", (tokens, hidden), torch.bfloat16, device)
++        self._add2 = prepare_triton(_residual_add2_kernel, (a, b, out), self._grid, **self._opts).compiled
++        self._add3 = prepare_triton(_residual_add3_kernel, (a, b, c, out), self._grid, **self._opts).compiled
++
++    def add2(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
++        out = torch.empty((self.tokens, self.hidden), dtype=torch.bfloat16, device=a.device)
++        launch_triton(_residual_add2_kernel, self._add2, (a, b, out), self._grid, **self._opts)
++        return out
++
++    def add3(self, a: torch.Tensor, b: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
++        out = torch.empty((self.tokens, self.hidden), dtype=torch.bfloat16, device=a.device)
++        launch_triton(_residual_add3_kernel, self._add3, (a, b, c, out), self._grid, **self._opts)
++        return out
++
++
+ class PreparedLoopLayer(PreparedLayer):
+     def __init__(self, layer, weights, text, pool, metadata, reduction, reduction_dtype, *, mode, tokens,
+                  session, workspace, name, examples=None, cache_layer=None, messages=False,
+-                 core_offset=0, num_cross_pass_streams=0):
++                 core_offset=0, num_cross_pass_streams=0, single_rank=False, residual_add=None):
++        self.single_rank = single_rank
++        self.residual_add = residual_add
+         super().__init__(layer, weights, text, pool, metadata, reduction, reduction_dtype,
+             mode=mode, tokens=tokens, session=session, workspace=workspace, name=name,
+-            examples=examples, cache_layer=cache_layer)
++            examples=examples, cache_layer=cache_layer,
++            attention_output_dtype=torch.bfloat16 if single_rank else torch.float32)
+         self.gates = None
+         self.shared_qkv_cat = None
+         if messages:
+@@ -39,12 +192,70 @@ class PreparedLoopLayer(PreparedLayer):
+                 self.shared_qkv_cat = PreparedSharedQKVNormCat(weights.input_norms[0],
+                     base_stream=base, num_streams=num_cross_pass_streams, tokens=tokens,
+                     hidden=text.hidden, eps=text.eps, device=weights.router.device, examples=examples)
++        self._commit_compiled = None
++        device = weights.router.device
++        if (mode == "verify" and device.type == "cuda"
++                and self.attention.key_convolution.width == 4
++                and self.attention.value_convolution.width == 4
++                and self.attention_convolution.width == 4
++                and self.mlp_convolution.width == 4):
++            decls = {} if examples is None else examples
++            reqs = metadata.lengths.numel()
++            kv_ch = self.attention.kv_heads * self.attention.dim
++            h_ch = text.hidden
++            is_local = self.attention.local
++            retain_w = min(metadata.max_query_tokens, self.attention.ring) if is_local else 1
++            num_kinds = 5 if is_local else 4
++            n_blks = max(triton.cdiv(h_ch, 128), retain_w)
++            self._commit_grid = (reqs, num_kinds, n_blks)
++            xks, xvs = self.attention._kv_strides
++            hk = self.attention.key_convolution.history
++            hv = self.attention.value_convolution.history
++            ha = self.attention_convolution.history
++            hm = self.mlp_convolution.history
++            kr = self.attention.cache.key_rings.view(KV_DTYPE) if is_local else self.attention.cache.key
++            vr = self.attention.cache.value_rings.view(KV_DTYPE) if is_local else self.attention.cache.value
++            self._commit_opts = dict(
++                TOKENS=tokens, KV_CH=kv_ch, H_CH=h_ch,
++                XKS=xks, XVS=xvs, XAS=h_ch, XMS=h_ch,
++                HKS0=hk.stride(0), HKS1=hk.stride(1),
++                HVS0=hv.stride(0), HVS1=hv.stride(1),
++                HAS0=ha.stride(0), HAS1=ha.stride(1),
++                HMS0=hm.stride(0), HMS1=hm.stride(1),
++                IS_LOCAL=is_local,
++                RING_LEN=self.attention.ring if is_local else 1,
++                RING_ROW_STRIDE=self.attention.cache.key_rings.stride(0) if is_local else 1,
++                RETAIN_W=retain_w,
++                BLOCK=128, num_warps=4, enable_fp_fusion=False,
++            )
++            pk_ex = declaration_tensor(decls, "inkling.mini.commit_pk", (reqs, 3, kv_ch), torch.bfloat16, device)
++            pv_ex = declaration_tensor(decls, "inkling.mini.commit_pv", (reqs, 3, kv_ch), torch.bfloat16, device)
++            pa_ex = declaration_tensor(decls, "inkling.mini.commit_pa", (reqs, 3, h_ch), torch.bfloat16, device)
++            pm_ex = declaration_tensor(decls, "inkling.mini.commit_pm", (reqs, 3, h_ch), torch.bfloat16, device)
++            proj_exs = [declaration_tensor(decls, f"inkling.attention.projection{i}", (tokens, w), torch.bfloat16, device)
++                        for i, w in enumerate(self.attention.columns.widths())]
++            p_ex = self.attention.columns.split(proj_exs)
++            xa_ex = declaration_tensor(decls, "inkling.mini.commit_xa", (tokens, h_ch), torch.bfloat16, device)
++            xm_ex = declaration_tensor(decls, "inkling.mini.commit_xm", (tokens, h_ch), torch.bfloat16, device)
++            kc_ex = declaration_tensor(decls, "inkling.mini.commit_kc", (tokens, self.attention.kv_heads, self.attention.dim), torch.bfloat16, device)
++            vn_ex = declaration_tensor(decls, "inkling.mini.commit_vn", (tokens, self.attention.kv_heads, self.attention.dim), torch.bfloat16, device)
++            cnt_ex = declaration_tensor(decls, "inkling.mini.commit_cnt", (reqs,), torch.int32, device)
++            self._commit_rings = (kr, vr)
++            self._commit_hists = (hk, hv, ha, hm)
++            self._commit_compiled = prepare_triton(
++                _fused_layer_commit_kernel,
++                (pk_ex, p_ex["key"], hk, pv_ex, p_ex["value"], hv,
++                 pa_ex, xa_ex, ha, pm_ex, xm_ex, hm,
++                 kr, vr, kc_ex, vn_ex,
++                 metadata.starts, metadata.query_start_loc, metadata.state_rows, cnt_ex),
++                self._commit_grid, **self._commit_opts,
++            ).compiled
+ 
+     def _build_experts(self, source, weights, routes, *, tokens, mode, session, workspace, name, example):
+         del source, routes, mode, session, workspace, name, example
+         return PreparedSiTUExperts(weights.experts, tokens=tokens, top_k=self.text.experts_per_token)
+ 
+-    def forward(self, state, metadata, cross_pass=None):
++    def forward(self, state, metadata, cross_pass=None, *, global_cache=None):
+         t, m = self.text, metadata
+         if cross_pass is None:
+             streams = (tuple(norm(state.partial) for norm in self.input_norms) if self.input_mix is None
+@@ -71,9 +282,12 @@ class PreparedLoopLayer(PreparedLayer):
+             else:
+                 streams = tuple(gate(dest, n0, n1, probs)
+                                 for gate, dest in zip(self.gates[:3], dests, strict=True))
+-        _, attention_partial, attention_values = self.attention.attend(streams, m)
+-        attention_raw = self.reduction(attention_partial.to(self.reduction_dtype)).to(torch.bfloat16)
+-        attention, attention_previous = self.attention_convolution(attention_raw, m)
++        _, attention_partial, attention_values = self.attention.attend(streams, m, global_cache=global_cache)
++        if self.single_rank:
++            attention_raw = attention_partial if attention_partial.dtype == torch.bfloat16 else attention_partial.to(torch.bfloat16)
++        else:
++            attention_raw = self.reduction(attention_partial.to(self.reduction_dtype)).to(torch.bfloat16)
++        attention, attention_previous = self.attention_convolution(attention_raw, m, commit=self.mode != "verify")
+         sources = (*state.blocks, state.partial, attention) if self.layer % t.residual_block == 0 else (*state.blocks, state.partial)
+         options = {} if self.layer % t.residual_block == 0 else dict(addend=attention)
+         if cross_pass is None:
+@@ -83,18 +297,41 @@ class PreparedLoopLayer(PreparedLayer):
+             mlp_input = self.gates[3](self.mlp_mix.mix(sources, **options)[0], n0, n1, probs)
+         routes = self.router(self.router_projection(mlp_input.to(self.router_dtype)), num_valid_tokens=m.live_counts[:1])
+         expert_partial = self.experts(mlp_input, routes.ids, routes.weights)
+-        mlp_raw = self.reduction(expert_partial.to(self.reduction_dtype)).to(torch.bfloat16)
+-        mlp, mlp_previous = self.mlp_convolution(mlp_raw, m)
+-        if self.mode != "verify":
+-            self.attention_convolution.commit(attention_previous, attention_raw, m)
+-            self.mlp_convolution.commit(mlp_previous, mlp_raw, m)
++        if self.single_rank:
++            mlp_raw = expert_partial if expert_partial.dtype == torch.bfloat16 else expert_partial.to(torch.bfloat16)
++        else:
++            mlp_raw = self.reduction(expert_partial.to(self.reduction_dtype)).to(torch.bfloat16)
++        mlp, mlp_previous = self.mlp_convolution(mlp_raw, m, commit=self.mode != "verify")
+         records = (attention_values, attention_previous, attention_raw, mlp_previous, mlp_raw)
+         if self.layer % t.residual_block == 0:
+-            state = ResidualState((*state.blocks, state.partial), (attention.float() + mlp.float()).to(torch.bfloat16))
++            next_partial = (self.residual_add.add2(attention, mlp) if self.residual_add is not None
++                            else (attention.float() + mlp.float()).to(torch.bfloat16))
++            state = ResidualState((*state.blocks, state.partial), next_partial)
+         else:
+-            state = ResidualState(state.blocks, (state.partial.float() + attention.float() + mlp.float()).to(torch.bfloat16))
++            next_partial = (self.residual_add.add3(state.partial, attention, mlp) if self.residual_add is not None
++                            else (state.partial.float() + attention.float() + mlp.float()).to(torch.bfloat16))
++            state = ResidualState(state.blocks, next_partial)
+         return state, records
+ 
++    def commit(self, records, counts, metadata):
++        if self._commit_compiled is not None:
++            v, attention_previous, attention_raw, mlp_previous, mlp_raw = records
++            hk, hv, ha, hm = self._commit_hists
++            kr, vr = self._commit_rings
++            cnt = counts if counts.dtype == torch.int32 else counts.int()
++            launch_triton(
++                _fused_layer_commit_kernel, self._commit_compiled,
++                (v["key_previous"], v["key_raw"], hk,
++                 v["value_previous"], v["value_raw"], hv,
++                 attention_previous, attention_raw, ha,
++                 mlp_previous, mlp_raw, hm,
++                 kr, vr, v["key"], v["value"],
++                 metadata.starts, metadata.query_start_loc, metadata.state_rows, cnt),
++                self._commit_grid, **self._commit_opts,
++            )
++            return
++        super().commit(records, counts, metadata)
++
+ 
+ class PreparedLoopDecoder(PreparedDecoder):
+     def __init__(self, weights, tables, scratch, metadata, pool, *, mode, session, name, workspace,
+@@ -127,16 +364,20 @@ class PreparedLoopDecoder(PreparedDecoder):
+             self.cross_pass_router = PreparedCrossPassRouter(
+                 queries_all, tokens=tokens, hidden=text.hidden, eps=text.eps, examples=examples)
+         num_streams = self.cross_pass_router.num_streams
++        self.single_rank = weights.world == 1
++        self._residual_add = _PreparedResidualAdd(tokens, text.hidden, device, examples=examples) if device.type == "cuda" else None
+         self.layers = [PreparedLoopLayer(index, weights.layers[index], text, pool, metadata, self.reduce,
+             self.reduction_dtype, mode=mode, tokens=tokens, session=session, workspace=workspace,
+             name=f"{name}.visit{visit}", examples=examples, cache_layer=visit, messages=pass_index > 0,
+             core_offset=index - core_start if pass_index > 0 else 0,
+-            num_cross_pass_streams=num_streams if pass_index > 0 else 0)
++            num_cross_pass_streams=num_streams if pass_index > 0 else 0,
++            single_rank=self.single_rank, residual_add=self._residual_add)
+             for visit, (index, pass_index) in enumerate(self.visits)]
+         self.logits = PreparedLogits(weights.head, text, weights.rank, tokens=samples,
+-                                     session=session, name=name + ".logits", examples=examples)
+-        local = example("local_logits", (samples, weights.head.shape[0]), torch.float32)
+-        gathered = example("gathered_logits", (samples, weights.head.shape[0] * weights.world), torch.float32)
++                                     session=session, name=name + ".logits", examples=examples, workspace=workspace)
++        head_rows = weights.head.shape[0] if isinstance(weights.head, torch.Tensor) else weights.head.out_features
++        local = example("local_logits", (samples, head_rows), torch.float32)
++        gathered = example("gathered_logits", (samples, head_rows * weights.world), torch.float32)
+         self.gather = PreparedAllGather(local.view(torch.bfloat16), gathered.view(torch.bfloat16),
+             runtime=vocabulary_runtime, coordinator=coordinator, session=session,
+             name=name + ".logit_gather").functional(session=session)
+@@ -155,12 +396,13 @@ class PreparedLoopDecoder(PreparedDecoder):
+     def __call__(self, metadata):
+         w, t, m = self.weights, self.weights.config.text, metadata
+         embedded = embedding_rows(w.embedding, m.token_ids, self.first_token)
+-        hidden = self.reduce(embedded.to(self.reduction_dtype)).to(torch.bfloat16)
++        hidden = embedded if self.single_rank else self.reduce(embedded.to(self.reduction_dtype)).to(torch.bfloat16)
+         hidden = self.embedding_norm(hidden)
+         if self.vision_state is not None and self.mode == "prefill":
+             self.vision_state.inject(m, hidden)
+         hidden = torch.where((m.positions >= 0)[:, None], hidden, 0)
+         state, records, taps = ResidualState((), hidden), [], []
++        global_cache = (_page_slots(m), torch.where(m.lengths > 0, m.starts + m.lengths, 0).int())
+         prelude = cross_pass = None
+         for visit, (layer, (index, pass_index)) in enumerate(zip(self.layers, self.visits, strict=True)):
+             if t.loop is not None and index == t.loop.core_start:
+@@ -172,7 +414,7 @@ class PreparedLoopDecoder(PreparedDecoder):
+                     state = prelude
+             if w.draft is not None and visit in w.config.draft.taps:
+                 taps.append(state.partial)
+-            state, record = layer(state, m, cross_pass if pass_index > 0 else None)
++            state, record = layer(state, m, cross_pass if pass_index > 0 else None, global_cache=global_cache)
+             if self.mode == "verify":
+                 records.append(record)
+             del record
+@@ -184,3 +426,8 @@ class PreparedLoopDecoder(PreparedDecoder):
+         logits = local if self.vocabulary_parallel else self.gather(local.view(torch.bfloat16)).view(torch.float32)[:, :t.valid_vocabulary].contiguous()
+         auxiliary = torch.stack(taps, dim=1) if taps else None
+         return sampled_hidden, logits, auxiliary, tuple(records)
++
++    def commit(self, counts, records, metadata):
++        cnt = counts if counts.dtype == torch.int32 else counts.int()
++        for layer, record in zip(self.layers, records, strict=True):
++            layer.commit(record, cnt, metadata)
+diff --git i/hyperflare_recipes/recipes/inkling2/residual.py w/hyperflare_recipes/recipes/inkling2/residual.py
+index 1a8ce47..d26554f 100644
+--- i/hyperflare_recipes/recipes/inkling2/residual.py
++++ w/hyperflare_recipes/recipes/inkling2/residual.py
+@@ -76,6 +76,188 @@ def _mixture_norm(Source0, Source1, Source2, Source3, Source4, Source5, Source6,
+         tl.store(Outputs[stream] + row * HIDDEN + columns, (mixed * out_inv * gamma).to(tl.bfloat16), valid)
+ 
+ 
++@triton.jit
++def _mixture_multi_2304(
++    Source0, Source1, Source2, Source3, Source4, Source5, Source6, Source7, Source8,
++    Queries, Output0, Output1, Output2, Addend,
++    SOURCES: tl.constexpr, STREAMS: tl.constexpr, ADD: tl.constexpr, EPS: tl.constexpr,
++):
++    """Single-pass 2048+256 exact-width multi-stream attention-residual mix (loads each source once)."""
++    Sources = (Source0, Source1, Source2, Source3, Source4, Source5, Source6, Source7, Source8)
++    row = tl.program_id(0).to(tl.int64)
++    c0 = tl.arange(0, 2048)
++    c1 = tl.arange(0, 256)
++    base = row * 2304
++
++    q0_lo = tl.load(Queries + c0)
++    q0_hi = tl.load(Queries + 2048 + c1)
++    m0 = tl.full((), -float('inf'), tl.float32)
++    d0 = tl.full((), 0., tl.float32)
++    a0_lo = tl.zeros((2048,), dtype=tl.float32)
++    a0_hi = tl.zeros((256,), dtype=tl.float32)
++
++    if STREAMS >= 2:
++        q1_lo = tl.load(Queries + 2304 + c0)
++        q1_hi = tl.load(Queries + 2304 + 2048 + c1)
++        m1 = tl.full((), -float('inf'), tl.float32)
++        d1 = tl.full((), 0., tl.float32)
++        a1_lo = tl.zeros((2048,), dtype=tl.float32)
++        a1_hi = tl.zeros((256,), dtype=tl.float32)
++    if STREAMS >= 3:
++        q2_lo = tl.load(Queries + 4608 + c0)
++        q2_hi = tl.load(Queries + 4608 + 2048 + c1)
++        m2 = tl.full((), -float('inf'), tl.float32)
++        d2 = tl.full((), 0., tl.float32)
++        a2_lo = tl.zeros((2048,), dtype=tl.float32)
++        a2_hi = tl.zeros((256,), dtype=tl.float32)
++
++    for s in tl.static_range(SOURCES):
++        v_lo = tl.load(Sources[s] + base + c0).to(tl.float32)
++        v_hi = tl.load(Sources[s] + base + 2048 + c1).to(tl.float32)
++        if ADD and s == SOURCES - 1:
++            v_lo += tl.load(Addend + base + c0).to(tl.float32)
++            v_hi += tl.load(Addend + base + 2048 + c1).to(tl.float32)
++        ss = tl.sum(v_lo * v_lo, 0) + tl.sum(v_hi * v_hi, 0)
++        inv = tl.rsqrt(ss * (1.0 / 2304.0) + EPS)
++
++        sc0 = (tl.sum(v_lo * q0_lo, 0) + tl.sum(v_hi * q0_hi, 0)) * inv
++        pk0 = tl.maximum(m0, sc0)
++        rs0 = tl.exp(m0 - pk0)
++        pr0 = tl.exp(sc0 - pk0)
++        d0 = d0 * rs0 + pr0
++        w0 = inv * pr0
++        a0_lo = a0_lo * rs0 + v_lo * w0
++        a0_hi = a0_hi * rs0 + v_hi * w0
++        m0 = pk0
++
++        if STREAMS >= 2:
++            sc1 = (tl.sum(v_lo * q1_lo, 0) + tl.sum(v_hi * q1_hi, 0)) * inv
++            pk1 = tl.maximum(m1, sc1)
++            rs1 = tl.exp(m1 - pk1)
++            pr1 = tl.exp(sc1 - pk1)
++            d1 = d1 * rs1 + pr1
++            w1 = inv * pr1
++            a1_lo = a1_lo * rs1 + v_lo * w1
++            a1_hi = a1_hi * rs1 + v_hi * w1
++            m1 = pk1
++        if STREAMS >= 3:
++            sc2 = (tl.sum(v_lo * q2_lo, 0) + tl.sum(v_hi * q2_hi, 0)) * inv
++            pk2 = tl.maximum(m2, sc2)
++            rs2 = tl.exp(m2 - pk2)
++            pr2 = tl.exp(sc2 - pk2)
++            d2 = d2 * rs2 + pr2
++            w2 = inv * pr2
++            a2_lo = a2_lo * rs2 + v_lo * w2
++            a2_hi = a2_hi * rs2 + v_hi * w2
++            m2 = pk2
++
++    inv_d0 = 1.0 / d0
++    tl.store(Output0 + base + c0, a0_lo * inv_d0)
++    tl.store(Output0 + base + 2048 + c1, a0_hi * inv_d0)
++    if STREAMS >= 2:
++        inv_d1 = 1.0 / d1
++        tl.store(Output1 + base + c0, a1_lo * inv_d1)
++        tl.store(Output1 + base + 2048 + c1, a1_hi * inv_d1)
++    if STREAMS >= 3:
++        inv_d2 = 1.0 / d2
++        tl.store(Output2 + base + c0, a2_lo * inv_d2)
++        tl.store(Output2 + base + 2048 + c1, a2_hi * inv_d2)
++
++
++@triton.jit
++def _mixture_norm_multi_2304(
++    Source0, Source1, Source2, Source3, Source4, Source5, Source6, Source7, Source8,
++    Queries, Norm0, Norm1, Norm2, Output0, Output1, Output2, Addend,
++    SOURCES: tl.constexpr, STREAMS: tl.constexpr, ADD: tl.constexpr, EPS: tl.constexpr,
++):
++    """Single-pass 2048+256 exact-width multi-stream attention-residual mix + RMSNorm."""
++    Sources = (Source0, Source1, Source2, Source3, Source4, Source5, Source6, Source7, Source8)
++    row = tl.program_id(0).to(tl.int64)
++    c0 = tl.arange(0, 2048)
++    c1 = tl.arange(0, 256)
++    base = row * 2304
++
++    q0_lo = tl.load(Queries + c0)
++    q0_hi = tl.load(Queries + 2048 + c1)
++    m0 = tl.full((), -float('inf'), tl.float32)
++    d0 = tl.full((), 0., tl.float32)
++    a0_lo = tl.zeros((2048,), dtype=tl.float32)
++    a0_hi = tl.zeros((256,), dtype=tl.float32)
++
++    if STREAMS >= 2:
++        q1_lo = tl.load(Queries + 2304 + c0)
++        q1_hi = tl.load(Queries + 2304 + 2048 + c1)
++        m1 = tl.full((), -float('inf'), tl.float32)
++        d1 = tl.full((), 0., tl.float32)
++        a1_lo = tl.zeros((2048,), dtype=tl.float32)
++        a1_hi = tl.zeros((256,), dtype=tl.float32)
++    if STREAMS >= 3:
++        q2_lo = tl.load(Queries + 4608 + c0)
++        q2_hi = tl.load(Queries + 4608 + 2048 + c1)
++        m2 = tl.full((), -float('inf'), tl.float32)
++        d2 = tl.full((), 0., tl.float32)
++        a2_lo = tl.zeros((2048,), dtype=tl.float32)
++        a2_hi = tl.zeros((256,), dtype=tl.float32)
++
++    for s in tl.static_range(SOURCES):
++        v_lo = tl.load(Sources[s] + base + c0).to(tl.float32)
++        v_hi = tl.load(Sources[s] + base + 2048 + c1).to(tl.float32)
++        if ADD and s == SOURCES - 1:
++            v_lo += tl.load(Addend + base + c0).to(tl.float32)
++            v_hi += tl.load(Addend + base + 2048 + c1).to(tl.float32)
++        ss = tl.sum(v_lo * v_lo, 0) + tl.sum(v_hi * v_hi, 0)
++        inv = tl.rsqrt(ss * (1.0 / 2304.0) + EPS)
++
++        sc0 = (tl.sum(v_lo * q0_lo, 0) + tl.sum(v_hi * q0_hi, 0)) * inv
++        pk0 = tl.maximum(m0, sc0)
++        rs0 = tl.exp(m0 - pk0)
++        pr0 = tl.exp(sc0 - pk0)
++        d0 = d0 * rs0 + pr0
++        w0 = inv * pr0
++        a0_lo = a0_lo * rs0 + v_lo * w0
++        a0_hi = a0_hi * rs0 + v_hi * w0
++        m0 = pk0
++
++        if STREAMS >= 2:
++            sc1 = (tl.sum(v_lo * q1_lo, 0) + tl.sum(v_hi * q1_hi, 0)) * inv
++            pk1 = tl.maximum(m1, sc1)
++            rs1 = tl.exp(m1 - pk1)
++            pr1 = tl.exp(sc1 - pk1)
++            d1 = d1 * rs1 + pr1
++            w1 = inv * pr1
++            a1_lo = a1_lo * rs1 + v_lo * w1
++            a1_hi = a1_hi * rs1 + v_hi * w1
++            m1 = pk1
++        if STREAMS >= 3:
++            sc2 = (tl.sum(v_lo * q2_lo, 0) + tl.sum(v_hi * q2_hi, 0)) * inv
++            pk2 = tl.maximum(m2, sc2)
++            rs2 = tl.exp(m2 - pk2)
++            pr2 = tl.exp(sc2 - pk2)
++            d2 = d2 * rs2 + pr2
++            w2 = inv * pr2
++            a2_lo = a2_lo * rs2 + v_lo * w2
++            a2_hi = a2_hi * rs2 + v_hi * w2
++            m2 = pk2
++
++    inv_d0 = 1.0 / d0
++    x0_lo, x0_hi = a0_lo * inv_d0, a0_hi * inv_d0
++    o_inv0 = tl.rsqrt((tl.sum(x0_lo * x0_lo, 0) + tl.sum(x0_hi * x0_hi, 0)) * (1.0 / 2304.0) + EPS)
++    tl.store(Output0 + base + c0, (x0_lo * o_inv0 * tl.load(Norm0 + c0).to(tl.float32)).to(tl.bfloat16))
++    tl.store(Output0 + base + 2048 + c1, (x0_hi * o_inv0 * tl.load(Norm0 + 2048 + c1).to(tl.float32)).to(tl.bfloat16))
++    if STREAMS >= 2:
++        inv_d1 = 1.0 / d1
++        x1_lo, x1_hi = a1_lo * inv_d1, a1_hi * inv_d1
++        o_inv1 = tl.rsqrt((tl.sum(x1_lo * x1_lo, 0) + tl.sum(x1_hi * x1_hi, 0)) * (1.0 / 2304.0) + EPS)
++        tl.store(Output1 + base + c0, (x1_lo * o_inv1 * tl.load(Norm1 + c0).to(tl.float32)).to(tl.bfloat16))
++        tl.store(Output1 + base + 2048 + c1, (x1_hi * o_inv1 * tl.load(Norm1 + 2048 + c1).to(tl.float32)).to(tl.bfloat16))
++    if STREAMS >= 3:
++        inv_d2 = 1.0 / d2
++        x2_lo, x2_hi = a2_lo * inv_d2, a2_hi * inv_d2
++        o_inv2 = tl.rsqrt((tl.sum(x2_lo * x2_lo, 0) + tl.sum(x2_hi * x2_hi, 0)) * (1.0 / 2304.0) + EPS)
++        tl.store(Output2 + base + c0, (x2_lo * o_inv2 * tl.load(Norm2 + c0).to(tl.float32)).to(tl.bfloat16))
++        tl.store(Output2 + base + 2048 + c1, (x2_hi * o_inv2 * tl.load(Norm2 + 2048 + c1).to(tl.float32)).to(tl.bfloat16))
++
++
+ class PreparedResidualMix:
+     def __init__(self, source, queries, norms, *, sources, eps, session, name, addend=False, examples=None):
+         del session, name
+@@ -86,9 +268,7 @@ class PreparedResidualMix:
+         self.queries, self.norms, self.sources = queries, tuple(norms), sources
+         self.eps, self.streams, self.addend = eps, len(norms), addend
+         self.tokens, self.hidden = source.shape
+-        self.options = dict(HIDDEN=self.hidden, SOURCES=sources, STREAMS=self.streams, ADD=addend,
+-            ADD_STRIDE=source.stride(0), EPS=eps, BLOCK=triton.next_power_of_2(self.hidden),
+-            STRIDES=(source.stride(0),) * sources, num_warps=8, enable_fp_fusion=False)
++        self._fast_2304 = (self.hidden == 2304 and self.streams > 1 and source.stride(0) == 2304 and source.is_cuda)
+         declarations = {} if examples is None else examples
+         mixtures = tuple(declaration_tensor(declarations, f"inkling.residual.mixture{index}",
+             tuple(source.shape), torch.float32, source.device) for index in range(self.streams))
+@@ -96,12 +276,21 @@ class PreparedResidualMix:
+             tuple(source.shape), torch.bfloat16, source.device) for index in range(self.streams))
+         arguments = ((source,) * 9 + (queries,) + mixtures
+                      + (mixtures[0],) * (3 - self.streams) + (source,))
+-        self.compiled = prepare_triton(_mixture, arguments, (self.tokens, 1, 1), **self.options).compiled
+         norm_args = self.norms + (self.norms[0],) * (3 - self.streams)
+         out_args = outputs + (outputs[0],) * (3 - self.streams)
+         fused_args = (source,) * 9 + (queries,) + norm_args + out_args + (source,)
++        if self._fast_2304:
++            self.options = dict(SOURCES=sources, STREAMS=self.streams, ADD=addend, EPS=eps,
++                                num_warps=8, enable_fp_fusion=False)
++            self._mix_fn, self._fused_fn = _mixture_multi_2304, _mixture_norm_multi_2304
++        else:
++            self.options = dict(HIDDEN=self.hidden, SOURCES=sources, STREAMS=self.streams, ADD=addend,
++                ADD_STRIDE=source.stride(0), EPS=eps, BLOCK=triton.next_power_of_2(self.hidden),
++                STRIDES=(source.stride(0),) * sources, num_warps=8, enable_fp_fusion=False)
++            self._mix_fn, self._fused_fn = _mixture, _mixture_norm
++        self.compiled = prepare_triton(self._mix_fn, arguments, (self.tokens, 1, 1), **self.options).compiled
+         self.fused_compiled = prepare_triton(
+-            _mixture_norm, fused_args, (self.tokens, 1, 1), **self.options
++            self._fused_fn, fused_args, (self.tokens, 1, 1), **self.options
+         ).compiled
+ 
+     def mix(self, sources, *, addend=None):
+@@ -113,7 +302,7 @@ class PreparedResidualMix:
+             device=sources[0].device) for _ in range(self.streams))
+         arguments = (sources + (sources[0],) * (9 - self.sources) + (self.queries,) + output
+                      + (output[0],) * (3 - self.streams) + (sources[0] if addend is None else addend,))
+-        launch_triton(_mixture, self.compiled,
++        launch_triton(self._mix_fn, self.compiled,
+             arguments, (self.tokens, 1, 1), **self.options)
+         return output
+ 
+@@ -128,5 +317,5 @@ class PreparedResidualMix:
+         out_args = outputs + (outputs[0],) * (3 - self.streams)
+         arguments = (sources + (sources[0],) * (9 - self.sources) + (self.queries,)
+                      + norm_args + out_args + (sources[0] if addend is None else addend,))
+-        launch_triton(_mixture_norm, self.fused_compiled, arguments, (self.tokens, 1, 1), **self.options)
++        launch_triton(self._fused_fn, self.fused_compiled, arguments, (self.tokens, 1, 1), **self.options)
+         return outputs
+diff --git i/hyperflare_recipes/recipes/inkling2/vocabulary.py w/hyperflare_recipes/recipes/inkling2/vocabulary.py
+index 690ace8..fcfb2b1 100644
+--- i/hyperflare_recipes/recipes/inkling2/vocabulary.py
++++ w/hyperflare_recipes/recipes/inkling2/vocabulary.py
+@@ -14,8 +14,26 @@ normalized hidden state in FP32, apply `softcap * tanh(x / softcap)` and are
+ from __future__ import annotations
+ 
+ import torch
++import triton
++import triton.language as tl
+ 
+-from hyperflare_recipes.components.linear import UnquantizedProjection
++from hyperflare_recipes.components.linear import UnquantizedProjection, prepare_projection
++from ignition.preparation.triton import launch_triton, prepare_triton
++
++
++@triton.jit
++def _softcap_mask_kernel(
++    In, ValidCols, Out,
++    WIDTH: tl.constexpr, SOFTCAP: tl.constexpr, BLOCK: tl.constexpr,
++):
++    row = tl.program_id(0).to(tl.int64)
++    col = tl.program_id(1).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
++    in_bounds = col < WIDTH
++    off = row * WIDTH + col
++    x = tl.load(In + off, mask=in_bounds, other=0.0).to(tl.float32)
++    capped = SOFTCAP * tl.extra.cuda.libdevice.tanh(x / SOFTCAP)
++    valid = tl.load(ValidCols + col, mask=in_bounds, other=False)
++    tl.store(Out + off, tl.where(valid, capped, -float("inf")), mask=in_bounds)
+ 
+ 
+ def embedding_rows(table, ids, first):
+@@ -33,20 +51,52 @@ def embedding_rows(table, ids, first):
+ class PreparedLogits:
+     """FP32 logits of this rank's vocabulary columns with the softcap and the valid-vocabulary mask."""
+ 
+-    def __init__(self, weight, text, rank, *, tokens, session, name, examples=None):
++    def __init__(self, weight, text, rank, *, tokens, session, name, examples=None, workspace=None):
+         from ignition.preparation.examples import declaration_tensor
+ 
+         examples = {} if examples is None else examples
+-        device = weight.device
++        is_tensor = isinstance(weight, torch.Tensor)
++        if is_tensor:
++            device = weight.device
++            width = weight.shape[0]
++        else:
++            from b12x.gemm.blockscaled._a16 import _weight_parts
++            device = _weight_parts(weight)[0].device
++            width = weight.out_features
+         source = declaration_tensor(examples, "inkling.logits.source", (tokens, text.hidden), torch.bfloat16, device)
+-        output = declaration_tensor(examples, "inkling.logits.local", (tokens, weight.shape[0]), torch.float32, device)
+-        self.projection = UnquantizedProjection(source, weight, output, session=session,
+-                                                name=f"{name}.projection").functional(session=session)
++        if is_tensor:
++            raw_output = declaration_tensor(examples, "inkling.logits.local", (tokens, width), torch.float32, device)
++            self.projection = UnquantizedProjection(source, weight, raw_output, session=session,
++                                                    name=f"{name}.projection").functional(session=session)
++        else:
++            raw_output = declaration_tensor(examples, "inkling.logits.local_bf16", (tokens, width), torch.bfloat16, device)
++            self.projection = prepare_projection(source, weight, raw_output, session=session,
++                                                 name=f"{name}.projection", workspace=workspace,
++                                                 activation_mode="auto").functional(session=session)
+         self.softcap = text.softcap
+         # Rank-dependent values are device data, so every rank binds the same compiled code.
+-        self.valid_columns = rank * weight.shape[0] + torch.arange(weight.shape[0], device=device) < text.valid_vocabulary
++        self.valid_columns = rank * width + torch.arange(width, device=device) < text.valid_vocabulary
++        self.tokens, self.width = tokens, width
++        self._softcap_compiled = None
++        if device.type == "cuda":
++            block = 1024
++            self._softcap_grid = (tokens, triton.cdiv(self.width, block), 1)
++            self._softcap_opts = dict(WIDTH=self.width, SOFTCAP=float(self.softcap), BLOCK=block, num_warps=8, enable_fp_fusion=False)
++            out_ex = declaration_tensor(examples, "inkling.logits.capped", (tokens, self.width), torch.float32, device)
++            self._softcap_compiled = prepare_triton(
++                _softcap_mask_kernel, (raw_output, self.valid_columns, out_ex),
++                self._softcap_grid, **self._softcap_opts,
++            ).compiled
+ 
+     def __call__(self, hidden):
+         logits = self.projection(hidden)
+-        capped = self.softcap * torch.tanh(logits / self.softcap)
++        if self._softcap_compiled is not None:
++            out = torch.empty((self.tokens, self.width), dtype=torch.float32, device=logits.device)
++            launch_triton(
++                _softcap_mask_kernel, self._softcap_compiled,
++                (logits, self.valid_columns, out),
++                self._softcap_grid, **self._softcap_opts,
++            )
++            return out
++        capped = self.softcap * torch.tanh(logits.float() / self.softcap)
+         return torch.where(self.valid_columns, capped, float("-inf"))
+diff --git i/tests/components/test_causal_convolution_cuda.py w/tests/components/test_causal_convolution_cuda.py
+index c8f2865..440328b 100644
+--- i/tests/components/test_causal_convolution_cuda.py
++++ w/tests/components/test_causal_convolution_cuda.py
+@@ -150,3 +150,59 @@ def test_verification_history_snapshot_survives_until_separate_commit(heads):
+     assert torch.equal(output.cpu(), expected)
+     assert torch.equal(previous.cpu(), snapshot)
+     assert torch.equal(history.cpu(), updated)
++
++
++@pytest.mark.parametrize('decode', [False, True])
++@pytest.mark.parametrize('heads', [0, 2])
++@torch.no_grad()
++def test_full_commit_matches_snapshot_and_commit_across_replay(decode, heads):
++    from ignition import runtime_patches
++    from hyperflare_recipes.components.causal_convolution import PreparedCausalConvolution
++
++    runtime_patches.apply()
++    device = torch.device('cuda:0')
++    tokens, requests = (8, 8) if decode else (129, 1)
++    channels = 258
++    torch.manual_seed(342)
++    source = torch.randn(tokens, channels + 7, device=device, dtype=torch.bfloat16)[:, :channels]
++    backing = torch.randn(12, 3 * channels + 13, device=device, dtype=torch.bfloat16)
++    original = backing.clone()
++    history = backing[:, :3 * channels].view(12, 3, channels)
++    weight = torch.randn((4, channels) if heads else (channels, 1, 4), device=device, dtype=torch.float32)
++    dynamic = torch.randn(tokens, heads, 6, device=device, dtype=torch.bfloat16)[:, :, :4] if heads else None
++    operation = PreparedCausalConvolution(weight, history, dynamic_heads=heads)
++    m = SimpleNamespace(max_query_tokens=1 if decode else tokens,
++        lengths=torch.zeros(requests, device=device, dtype=torch.int32),
++        starts=torch.arange(requests, device=device, dtype=torch.int64),
++        state_rows=torch.ones(requests, device=device, dtype=torch.int64),
++        query_start_loc=torch.zeros(requests + 1, device=device, dtype=torch.int32),
++        requests=torch.zeros(tokens, device=device, dtype=torch.int64),
++        positions=torch.full((tokens,), -1, device=device, dtype=torch.int64))
++    operation(source, m, dynamic=dynamic, commit=True)
++    graph = torch.cuda.CUDAGraph(keep_graph=True)
++    with torch.cuda.graph(graph):
++        output, snapshot = operation(source, m, dynamic=dynamic, commit=True)
++    graph.instantiate()
++    assert snapshot is None
++    assert _nodes(graph) == (1 if torch.cuda.get_device_capability(device) == (12, 0) else 2)
++    for length in (0, 1, 2, 3, 6, tokens - 1, tokens):
++        if decode:
++            # Holes between live requests; trailing padded tokens can still name a live request.
++            m.lengths.copy_(torch.tensor([int(i < length) for i in (5, 2, 7, 3, 6, 1, 4, 0)], device=device))
++        else:
++            m.lengths.fill_(length)
++            m.starts.fill_(0 if length % 2 else 17)
++        m.state_rows.copy_(torch.where(m.lengths > 0, 9 - torch.arange(requests, device=device), 9))
++        m.query_start_loc[1:].copy_(m.lengths.cumsum(0))
++        rows = torch.arange(tokens, device=device)
++        ids = (rows[:, None] >= m.query_start_loc[1:]).sum(1).clamp(max=requests - 1)
++        m.requests.copy_(ids)
++        m.positions.copy_(torch.where(rows < length, m.starts[ids] + rows - m.query_start_loc[ids], -1))
++        backing.copy_(original)
++        output.fill_(float('nan'))
++        graph.replay()
++        expected, _, updated = _reference(source, weight, original[:, :3 * channels].view_as(history),
++                                           m, dynamic, m.lengths)
++        assert torch.equal(output.cpu(), expected)
++        assert torch.equal(history.cpu(), updated)
++        assert torch.equal(backing[:, 3 * channels:], original[:, 3 * channels:])

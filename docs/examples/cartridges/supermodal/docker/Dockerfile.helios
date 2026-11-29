@@ -1,0 +1,54 @@
+# Multi-stage lean Serve & Eval image (Image B):
+# Native Rust `flare` (Helios) + Linux x86_64 `angelX` binary.
+# ZERO PyTorch, ZERO CUDA-devel, ZERO Triton, ZERO Rust toolchain in final image.
+# Bare Python 3.12 stdlib is present strictly for Modal's @app.function worker harness.
+
+FROM rust:1.94.1-slim-trixie AS flare-build
+
+ARG ENGINE_REV=84ac035cf381c831fa5a4c93e8b34010845c551e
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git ca-certificates build-essential cmake nasm pkg-config protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git init -q /src \
+    && git fetch -q --depth=1 https://github.com/NVIDIA/hyperflare-inference.git "${ENGINE_REV}" \
+    && git checkout -q --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${ENGINE_REV}"
+
+RUN cargo build --locked --release --manifest-path flare-cli/Cargo.toml --bin flare \
+    && install -Dm755 flare-cli/target/release/flare /out/flare \
+    && strip /out/flare \
+    && /out/flare --version
+
+FROM python:3.12-slim-trixie
+
+ARG ANGELX_URL=https://github.com/newjordan/angelX/releases/download/v0.2.87-pre.6/angelX-linux-x86_64.tar.gz
+ARG ANGELX_TARBALL_SHA256=0128786018a70b3a3d7c30771f7493497a72d2241135ec779ee328b453b97d43
+ARG ANGELX_BIN_SHA256=ba64c03913501ee5342125018fc2a6c92ddcfb8b1d807dd4fee7fddf6e2b6c2b
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Helios requires only libgcc-s1 beyond host-injected libcuda.so.1.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libgcc-s1 ca-certificates curl git ripgrep jq procps tar gzip \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=flare-build /out/flare /usr/local/bin/flare
+
+RUN set -eu; \
+    curl -fL --retry 3 -o /tmp/angelx.tar.gz "${ANGELX_URL}"; \
+    echo "${ANGELX_TARBALL_SHA256}  /tmp/angelx.tar.gz" | sha256sum -c -; \
+    mkdir -p /tmp/angelx-extract; \
+    tar -xzf /tmp/angelx.tar.gz -C /tmp/angelx-extract --strip-components=1; \
+    install -Dm755 /tmp/angelx-extract/cockpit/target/release/angel /usr/local/bin/angel; \
+    install -Dm755 /tmp/angelx-extract/cockpit/target/release/angel-sandbox /usr/local/bin/angel-sandbox; \
+    echo "${ANGELX_BIN_SHA256}  /usr/local/bin/angel" | sha256sum -c -; \
+    rm -rf /tmp/angelx.tar.gz /tmp/angelx-extract; \
+    /usr/local/bin/flare --version; \
+    /usr/local/bin/angel --version
+
+ENV FLARE_BIN=/usr/local/bin/flare
+ENV ANGEL_BIN=/usr/local/bin/angel
+ENV ANGEL_SANDBOX_HELPER=/usr/local/bin/angel-sandbox

@@ -1,0 +1,99 @@
+# Controlled $5/Harness Study Arm — BF16 LoRA SFT + GRPO Fine-Tuning (Gemma-4-E2B-it)
+schema_version = 1
+name = "study-gemma4-finetune-5usd"
+mode = "finetune"
+
+[experiment]
+study_id = "sm120-finetune-5usd-v1"
+arm_id = "supermodal-lora-gemma4"
+control_arm_id = "control"
+harness_budget_usd = 5.00
+frozen_suite_sha256 = ""
+
+[goal]
+objective = "Maximize executable Pass@1 per dollar via Tinker-style LoRA SFT + Hyperflare SM120 serving"
+primary_metric = "pass_at_1"
+direction = "higher"
+target_score = 0.85
+min_tok_per_s = 100.0
+require_zero_loss_parity = false
+
+[modal]
+gpu = "RTX-PRO-6000"
+volume_name = "angelx-flare-cache"
+volume_version = 2
+app_prefix = "angelx-supermodal"
+scaledown_window_s = 2
+train_cpu = 16
+train_memory_gib = 128
+eval_cpu = 8
+eval_memory_gib = 64
+stage_cpu = 8
+stage_memory_gib = 32
+base_image_a_id = ""  # Optional: set to a prebuilt Modal Image ID in your workspace to skip first build
+
+[budget]
+max_budget_usd = 5.00
+max_burst_usd = 2.00
+harden_reserve_ratio = 0.25
+max_rounds = 8
+
+[model]
+base_id = "google/gemma-4-E2B-it"
+revision = "3e22461f65e89153144f8adb70e3b8c2cc9845a7"
+recipe = "gemma4"
+served_name = "gemma-4-e2b"
+weight_format = "bf16"
+
+[training]
+enabled = true
+method = "sft_lora"
+train_data = "data/sft_train.jsonl"
+eval_data = "data/sft_eval.jsonl"
+lora_rank = 32
+lora_alpha = 64
+lora_dropout = 0.05
+target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+learning_rate = 1e-4
+lr_schedule = "cosine"
+warmup_ratio = 0.03
+epochs = 2
+batch_size = 4
+grad_accum = 4
+max_seq_len = 4096
+assistant_loss_only = true
+merge_before_export = true
+
+[hyperflare]
+engine_rev = "84ac035cf381c831fa5a4c93e8b34010845c551e"
+recipes_rev = "c79199b126302051e21cbe1467f73af2ebb805c1"
+recipe_patch = ""
+sweep_autotune_effort = "off"
+final_autotune_effort = "default"
+max_concurrency = 4
+prefill_chunk_size = 4096
+speculative_graph_budget = 0
+compile_workers = 4
+reuse_weights_on_inference_sweep = false
+language_model_only = false
+mtp_only = false
+no_compile = true
+mtp_draft_tokens = 0
+fixed_drafts = false
+kv_memory_limit = "24G"
+extra_export_args = ""
+extra_serve_args = ""
+
+[eval]
+dev_command = ""
+heldout_command = ""
+heldout_sha256 = ""
+run_angelx_tasks = true
+angelx_task_limit = 4
+run_throughput_probe = true
+concurrency_levels = [1, 4]
+capture_logits = true
+server_ready_timeout_s = 120
+eval_timeout_s = 420
+max_tokens = 2048
+temperature = 0.0

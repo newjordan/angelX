@@ -181,6 +181,35 @@ adapter also exposes stdio MCP (`bin/vfx mcp`) and a loopback HTTP API
 (`bin/vfx serve`). The cartridge's README documents the recipe format, pinned
 toolchain, output limits and interface examples.
 
+### SuperModal RTX Hypertuner
+
+[`examples/cartridges/supermodal`](examples/cartridges/supermodal/) turns
+serverless Modal `RTX-PRO-6000` (96 GB Blackwell SM120) GPUs and **NVIDIA
+Hyperflare** (`ignition` + native Rust `flare`/Helios) into a zero-idle-burn
+fine-tuning and inference-tuning loop driven directly from `angelX`.
+
+```sh
+angelX plugin link docs/examples/cartridges/supermodal
+angelX plugin check docs/examples/cartridges/supermodal
+```
+
+Then inside `angelX`:
+
+```text
+/supermodal $5 optimize Inkling-2-Mini on SM120 with zero logit loss and verified angelX Pass@1
+```
+
+It separates local `$0` orchestration (`hypertuner.toml`, reservation-locked
+USD ledger, zero-loss logit parity and anti-forgetting Pareto gates, and 8
+deferred `supermodal_*` tools) from a shared Modal Volume v2 cache and two
+serverless `@app.function` images: **Image A** (PyTorch/PEFT/Ignition) for
+LoRA/GRPO training and SM120 export, and **Image B** (zero-PyTorch
+`debian:trixie-slim` carrying only native Rust `flare` and `angel`) for
+`$0.04`–`$0.05` cold-boot verification bursts. See
+[`examples/cartridges/supermodal/RESULTS.md`](examples/cartridges/supermodal/RESULTS.md)
+for the controlled SGLang DSpark head-to-head study and reconciled Modal
+billing receipts.
+
 ## A config-only cartridge
 
 A folder holding one `cartridge.toml` is a whole cartridge. It is read at

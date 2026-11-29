@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.pyo
+runs/
+calibration/
+calibration_gemma4/
+.DS_Store

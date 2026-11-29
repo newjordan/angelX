@@ -1,0 +1,51 @@
+diff --git a/heliopause/src/export/io.rs b/heliopause/src/export/io.rs
+index f39d25f..4979948 100644
+--- a/heliopause/src/export/io.rs
++++ b/heliopause/src/export/io.rs
+@@ -806,7 +806,45 @@ fn direct_reopen(file: &File, write: bool) -> Result<File> {
+ fn transfer_batch(file: &File, jobs: &[(*mut u8, usize, u64, usize)], write: bool) -> Result<()> {
+     use io_uring::{IoUring, opcode, types};
+     use std::os::fd::AsRawFd;
+-    let mut ring = IoUring::new(jobs.len().next_power_of_two() as u32)?;
++    let mut ring = match IoUring::new(jobs.len().next_power_of_two() as u32) {
++        Ok(ring) => ring,
++        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {
++            // Same O_DIRECT descriptor and aligned jobs; accept a short padded read only
++            // after the required bytes. No submitted operation is replayed on error.
++            for &(pointer, length, offset, required) in jobs {
++                let mut done = 0;
++                while done < required {
++                    let pos = libc::off_t::try_from(
++                        offset
++                            .checked_add(done as u64)
++                            .ok_or("export offset overflow")?,
++                    )?;
++                    // Buffers are owned by the caller for the whole transfer, as for the SQEs below.
++                    let n = unsafe {
++                        let p = pointer.add(done).cast();
++                        if write {
++                            libc::pwrite(file.as_raw_fd(), p, length - done, pos)
++                        } else {
++                            libc::pread(file.as_raw_fd(), p, length - done, pos)
++                        }
++                    };
++                    if n < 0 {
++                        let err = std::io::Error::last_os_error();
++                        if err.kind() == std::io::ErrorKind::Interrupted {
++                            continue;
++                        }
++                        return Err(err.into());
++                    }
++                    done += n as usize;
++                    if n == 0 || done > length || (done < required && done % ALIGNMENT != 0) {
++                        return Err("short direct export transfer".into());
++                    }
++                }
++            }
++            return Ok(());
++        }
++        Err(e) => return Err(e.into()),
++    };
+     let mut done = vec![0usize; jobs.len()];
+     for (i, &(pointer, length, offset, _)) in jobs.iter().enumerate() {
+         let entry = if write {
