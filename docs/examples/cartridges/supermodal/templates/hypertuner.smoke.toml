@@ -1,0 +1,78 @@
+# Milestone 1 + Calibration Config (`$10.00` hard cap, Inkling-2-Mini SM120)
+schema_version = 1
+name = "supermodal-sm120-calibration"
+mode = "inference"
+
+[goal]
+objective = "Prove & calibrate zero-loss SM120 Hyperflare+Modal+angelX hypertuning pipeline within $10"
+primary_metric = "pareto"
+direction = "higher"
+target_score = 0.75
+min_tok_per_s = 120.0
+require_zero_loss_parity = true
+max_logit_kl = 0.02
+min_top1_match = 0.85
+
+[modal]
+gpu = "RTX-PRO-6000"
+volume_name = "angelx-flare-cache"
+volume_version = 2
+app_prefix = "angelx-supermodal"
+scaledown_window_s = 2
+train_cpu = 24
+train_memory_gib = 256
+eval_cpu = 8
+eval_memory_gib = 64
+stage_cpu = 8
+stage_memory_gib = 32
+base_image_a_id = ""  # Optional: set to a prebuilt Modal Image ID in your workspace to skip first build
+
+[budget]
+max_budget_usd = 10.00
+max_burst_usd = 3.50
+harden_reserve_ratio = 0.25
+max_rounds = 10
+
+[model]
+base_id = "thinkingmachines/Inkling-2-Mini"
+revision = "ed40e7da625f594fc9c4990f5f66be24873c22d7"
+recipe = "inkling2_mini"
+served_name = "inkling-2-mini"
+weight_format = "nvfp4_mxfp8"
+
+[training]
+enabled = false
+method = "sft_lora"
+
+[hyperflare]
+engine_rev = "84ac035cf381c831fa5a4c93e8b34010845c551e"
+recipes_rev = "c79199b126302051e21cbe1467f73af2ebb805c1"
+recipe_patch = ""
+sweep_autotune_effort = "off"
+final_autotune_effort = "default"
+max_concurrency = 8
+prefill_chunk_size = 8192
+speculative_graph_budget = 16
+compile_workers = 6
+reuse_weights_on_inference_sweep = true
+language_model_only = true
+mtp_only = true
+no_compile = true
+mtp_draft_tokens = 7
+fixed_drafts = false
+extra_export_args = ""
+extra_serve_args = ""
+
+[eval]
+dev_command = ""
+heldout_command = ""
+heldout_sha256 = ""
+run_angelx_tasks = true
+angelx_task_limit = 4
+run_throughput_probe = true
+concurrency_levels = [1, 4]
+capture_logits = true
+server_ready_timeout_s = 120
+eval_timeout_s = 420
+max_tokens = 2048
+temperature = 0.0

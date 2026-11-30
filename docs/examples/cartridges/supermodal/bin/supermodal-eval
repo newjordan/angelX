@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+CARTRIDGE_DIR="${ANGEL_CARTRIDGE_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+PYTHONPATH="$CARTRIDGE_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m supermodal.cli --tool "eval"

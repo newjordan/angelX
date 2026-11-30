@@ -1,0 +1,217 @@
+id = "supermodal"
+label = "SuperModal RTX Hypertuner"
+
+[plugin]
+version = "0.1.0"
+description = "Serverless Modal RTX-PRO-6000 + NVIDIA Hyperflare fine-tuning and inference hypertuner for angelX."
+authors = ["OmniSpace / angelX contributors"]
+license = "Apache-2.0"
+repository = "https://github.com/newjordan/angelX"
+keywords = ["modal", "hyperflare", "helios", "hypertuner", "fine-tuning", "lora", "grpo", "sm120", "blackwell"]
+setup = "setup.sh"
+
+[[commands]]
+name = "supermodal"
+usage = "<budget_usd> <model_goal> [--config hypertuner.toml]"
+skills = ["supermodal"]
+
+[[tools]]
+name = "supermodal_init"
+description = "Initialize or validate a hypertuner.toml workspace for /supermodal (budget, GPU tier, base model, training/LoRA/GRPO settings, Hyperflare export flags, paired eval command). Zero GPU cost."
+run = "bin/supermodal-init"
+
+[tools.params]
+type = "object"
+additionalProperties = false
+[tools.params.properties.config]
+type = "string"
+description = "Path to hypertuner.toml (default: hypertuner.toml in workspace)"
+[tools.params.properties.budget_usd]
+type = "number"
+minimum = 0.5
+description = "Hard total USD budget cap across all Modal bursts"
+[tools.params.properties.goal]
+type = "string"
+description = "Human objective for the fine-tuning / inference-tuning run"
+[tools.params.properties.base_model]
+type = "string"
+description = "Hugging Face model ID or preset alias (e.g. thinkingmachines/Inkling-2-Mini, google/gemma-4-E2B-it)"
+[tools.params.properties.mode]
+type = "string"
+enum = ["finetune", "inference", "joint"]
+description = "Hypertuner mode: finetune (LoRA/GRPO), inference (kernel/recipe/MTP sweep), or joint"
+[tools.params.properties.gpu]
+type = "string"
+description = "Modal GPU string (default: RTX-PRO-6000)"
+[tools.params.properties.overwrite]
+type = "boolean"
+description = "Overwrite existing hypertuner.toml if present"
+
+[[tools]]
+name = "supermodal_status"
+description = "Inspect budget ledger, live Modal billing report, Pareto frontier, active Volume v2 cache, and remaining USD headroom. Zero GPU cost."
+run = "bin/supermodal-status"
+
+[tools.params]
+type = "object"
+additionalProperties = false
+[tools.params.properties.config]
+type = "string"
+description = "Path to hypertuner.toml (default: hypertuner.toml)"
+[tools.params.properties.reconcile]
+type = "boolean"
+description = "Reconcile unsettled reservations against live modal billing report"
+[tools.params.properties.audit]
+type = "boolean"
+description = "Run strict zero-waste Modal workspace resource audit"
+
+[[tools]]
+name = "supermodal_provision"
+description = "Provision shared Modal Volume v2, build/verify Image A (train+ignition) and Image B (lean Helios+angelX), and stage base HF weights on CPU."
+run = "bin/supermodal-provision"
+
+[tools.params]
+type = "object"
+additionalProperties = false
+[tools.params.properties.config]
+type = "string"
+description = "Path to hypertuner.toml (default: hypertuner.toml)"
+[tools.params.properties.stage_weights]
+type = "boolean"
+description = "Stage base Hugging Face weights into Volume v2 on CPU (default: true)"
+[tools.params.properties.rebuild_images]
+type = "boolean"
+description = "Force rebuild of Modal images (default: false)"
+[tools.params.properties.execute]
+type = "boolean"
+description = "Must be true to dispatch paid Modal actions; false runs a $0 dry-run cost estimate"
+
+[[tools]]
+name = "supermodal_train_export"
+description = "Dispatch an isolated Image A GPU burst on Modal: optional LoRA SFT / GRPO fine-tune + merge, recipe patch apply, and Hyperflare ignition export to Volume v2. Enforces hard budget guardrails and scales to zero."
+run = "bin/supermodal-train-export"
+
+[tools.params]
+type = "object"
+additionalProperties = false
+[tools.params.properties.config]
+type = "string"
+description = "Path to hypertuner.toml (default: hypertuner.toml)"
+[tools.params.properties.tag]
+type = "string"
+description = "Unique candidate tag (e.g. baseline, r01-lora-r32, r02-fused-v6)"
+[tools.params.properties.train]
+type = "boolean"
+description = "Run LoRA/GRPO training before export (defaults to config.training.enabled)"
+[tools.params.properties.train_data]
+type = "string"
+description = "Override local JSONL training data path to upload for this burst"
+[tools.params.properties.recipe_patch]
+type = "string"
+description = "Optional path to a git diff patch applied cleanly to hyperflare-recipes"
+[tools.params.properties.autotune_effort]
+type = "string"
+enum = ["off", "default", "audit"]
+description = "Hyperflare autotune effort (use off during sweeps; default/audit only for final promotion)"
+[tools.params.properties.reuse_weights]
+type = "boolean"
+description = "Reuse static weight blobs on Volume v2 (--no-weights / --reuse-weights) when weights are unchanged"
+[tools.params.properties.extra_export_args]
+type = "string"
+description = "Extra safe ignition export arguments (--lock-gpu-clocks is forbidden)"
+[tools.params.properties.execute]
+type = "boolean"
+description = "Must be true to dispatch GPU burst; false returns exact projected cost and dry-run plan"
+
+[[tools]]
+name = "supermodal_eval"
+description = "Dispatch an isolated Image B lean Helios+angelX GPU burst on Modal: reload Volume v2, cold-boot precompiled SM120 core on 127.0.0.1:8000, run paired angelX/verifier eval + Helios /metrics + zero-loss parity check, SIGTERM teardown, and update Pareto frontier."
+run = "bin/supermodal-eval"
+
+[tools.params]
+type = "object"
+additionalProperties = false
+[tools.params.properties.config]
+type = "string"
+description = "Path to hypertuner.toml (default: hypertuner.toml)"
+[tools.params.properties.tag]
+type = "string"
+description = "Candidate core tag exported by supermodal_train_export"
+[tools.params.properties.baseline_tag]
+type = "string"
+description = "Optional baseline tag to compare logits/parity/Pareto deltas against"
+[tools.params.properties.suite]
+type = "string"
+enum = ["smoke", "dev", "heldout"]
+description = "Evaluation suite split (default: dev)"
+[tools.params.properties.draft_tokens]
+type = "integer"
+minimum = 0
+maximum = 16
+description = "Override --mtp-draft-tokens at flare run serving time (no re-export required)"
+[tools.params.properties.fixed_drafts]
+type = "boolean"
+description = "Pass --no-mtp-adaptive-verification for fixed draft depth"
+[tools.params.properties.run_angelx]
+type = "boolean"
+description = "Run real angel --task-json coding tasks against 127.0.0.1:8000 (default: true)"
+[tools.params.properties.capture_logits]
+type = "boolean"
+description = "Capture fixed-prefix top-20 logprobs for zero-loss parity verification (default: true)"
+[tools.params.properties.execute]
+type = "boolean"
+description = "Must be true to dispatch GPU burst; false returns exact projected cost and dry-run plan"
+
+[[tools]]
+name = "supermodal_promote"
+description = "Run final hardening on the winning Pareto candidate: export with --autotune-effort default (or audit), run untouched held-out eval + zero-loss parity audit, and emit reproducible Modal receipt."
+run = "bin/supermodal-promote"
+
+[tools.params]
+type = "object"
+additionalProperties = false
+[tools.params.properties.config]
+type = "string"
+description = "Path to hypertuner.toml (default: hypertuner.toml)"
+[tools.params.properties.tag]
+type = "string"
+description = "Winning candidate tag to harden and promote (default: current Pareto leader)"
+[tools.params.properties.autotune_effort]
+type = "string"
+enum = ["default", "audit"]
+description = "Final export autotune effort (default: default)"
+[tools.params.properties.execute]
+type = "boolean"
+description = "Must be true to dispatch hardening bursts"
+
+[[tools]]
+name = "supermodal_teardown"
+description = "Reconcile final Modal billing report, optionally delete ephemeral Volume v2 after syncing artifacts locally, and verify zero lingering Modal apps/containers/endpoints."
+run = "bin/supermodal-teardown"
+
+[tools.params]
+type = "object"
+additionalProperties = false
+[tools.params.properties.config]
+type = "string"
+description = "Path to hypertuner.toml (default: hypertuner.toml)"
+[tools.params.properties.delete_volume]
+type = "boolean"
+description = "Delete the Modal Volume v2 after pulling receipts locally (default: false)"
+[tools.params.properties.sync_receipts]
+type = "boolean"
+description = "Download receipts from Volume v2 to local runs/ before teardown (default: true)"
+
+[[tools]]
+name = "supermodal_compare"
+description = "Compare controlled multi-harness experiment arms (e.g. $5/harness) by Improvement per Dollar (delta Pass@1/$, % tok/s speedup/$, $/+1% gain, zero-loss parity). Zero GPU cost."
+run = "bin/supermodal-compare"
+
+[tools.params]
+type = "object"
+additionalProperties = false
+required = ["arm_dirs"]
+[tools.params.properties.arm_dirs]
+type = "array"
+items = { type = "string" }
+description = "List of harness arm workspace directories to rank apples-to-apples"
