@@ -243,6 +243,7 @@ def run_ignition_export(
         "speculative_graph_budget": speculative_graph_budget,
         "language_model_only": language_model_only,
         "mtp_only": mtp_only,
+        "mtp_draft_tokens": mtp_draft_tokens,
         "no_compile": no_compile,
         "extra_export_args": extra_export_args.strip(),
         "gpu_smi": smi,
@@ -336,7 +337,7 @@ def run_ignition_export(
     ]
     if language_model_only and "--language-model-only" in help_text:
         cmd.append("--language-model-only")
-    if speculative_graph_budget > 0 and "--speculative-graph-budget" in help_text:
+    if speculative_graph_budget > 0 and mtp_draft_tokens > 0 and "--speculative-graph-budget" in help_text:
         cmd.extend(["--speculative-graph-budget", str(speculative_graph_budget)])
     if mtp_only and "--mtp-only" in help_text:
         cmd.append("--mtp-only")

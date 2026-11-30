@@ -9,7 +9,10 @@ Give `angelX` a hard USD budget and a model goal:
 /supermodal $5 fine-tune google/gemma-4-E2B-it with LoRA SFT on my domain verifier without forgetting general coding
 ```
 
-See [RESULTS.md](RESULTS.md) for the full empirical receipts, controlled head-to-head benchmark against official SGLang DSpark (`lmsysorg/sglang:inkling-2-mini`), and BF16 LoRA SFT trajectory on `google/gemma-4-E2B-it`.
+See [RESULTS.md](RESULTS.md) for the full empirical receipts, including:
+- **Controlled 3-Engine Pure-Inference Speedup Study (`google/gemma-4-E2B-it` on SM120, `$3.95 / $5.00`):** `432.5 tok/s` C=1 (`4.75×` Stock Hyperflare, `1.96×` Official vLLM `cu130`, `2.09×` Official SGLang `latest-cu130`), `6.35s–10.45s` cold boot (`16.2×–26.6×` faster than vLLM), `$0.072/burst` (`69.5` vs `22.3` bursts/`$5`), and `3.08×` smaller serialized CUDA graphs via [`gemma4-sm120-v2.patch`](supermodal/patches/gemma4-sm120-v2.patch).
+- **Controlled Head-to-Head (`Inkling-2-Mini` vs Official SGLang DSpark):** `15.2×` faster cold boot (`11.95s` vs `182.08s`), `7.35×` cheaper bursts (`$0.0403` vs `$0.2964`), `+56.9%` C=1 decode via [`inkling2-sm120-v6-exact.patch`](supermodal/patches/inkling2-sm120-v6-exact.patch), `99.46%` Volume v2 hardlink dedup, and closer logit parity (`mean_kl = 0.0168`).
+- **End-to-End BF16 LoRA SFT + Anti-Forgetting Loop (`google/gemma-4-E2B-it`):** `0/16 → 16/16` unseen Pass@1 + `100%` `angelX` coding retention for `$0.2941` (`340 pts/$`).
 
 ## Install into `angelX`
 

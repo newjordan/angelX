@@ -391,12 +391,18 @@ def _stream_chat(base_url: str, model: str, row: dict[str, Any], *, timeout_s: f
 def _run_throughput_probe(base_url: str, model: str, concurrencies: list[int]) -> dict[str, Any]:
     results: dict[str, Any] = {}
     for c in concurrencies:
+        # Tile prompts to at least `c` requests so C=8 / C=16 truly saturate concurrency
+        n_reqs = max(len(SMOKE_PROMPTS), int(c))
+        batch_prompts = [
+            dict(SMOKE_PROMPTS[i % len(SMOKE_PROMPTS)], id=f"{SMOKE_PROMPTS[i % len(SMOKE_PROMPTS)]['id']}_r{i}")
+            for i in range(n_reqs)
+        ]
         t0 = time.perf_counter()
         if c == 1:
-            rows = [_stream_chat(base_url, model, p) for p in SMOKE_PROMPTS]
+            rows = [_stream_chat(base_url, model, p) for p in batch_prompts]
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=c) as ex:
-                rows = list(ex.map(lambda p: _stream_chat(base_url, model, p), SMOKE_PROMPTS))
+                rows = list(ex.map(lambda p: _stream_chat(base_url, model, p), batch_prompts))
         wall_s = max(1e-6, time.perf_counter() - t0)
         ok_rows = [r for r in rows if r["error"] is None]
         tot_toks = sum(r["tokens"] for r in ok_rows)
@@ -606,6 +612,15 @@ def _run_custom_eval_command(
         parsed = None
         if out_file.is_file():
             parsed = json.loads(out_file.read_text(encoding="utf-8"))
+        else:
+            for line in reversed((proc.stdout or "").splitlines()):
+                s = line.strip()
+                if s.startswith("{") and s.endswith("}"):
+                    try:
+                        parsed = json.loads(s)
+                        break
+                    except json.JSONDecodeError:
+                        pass
         return {
             "command": cmd_str,
             "returncode": proc.returncode,
@@ -689,7 +704,22 @@ def run_serve_and_eval(
         "--embedding-table-storage",
         "ram",
     ]
-    if draft_tokens > 0 or (draft_tokens == 0 and manifest.get("settings", {}).get("mtp_only")):
+    def _core_supports_mtp(entry_dir: Path, m_settings: dict[str, Any]) -> bool:
+        if m_settings.get("mtp_only"):
+            return True
+        if "mtp_draft_tokens" in m_settings:
+            return int(m_settings["mtp_draft_tokens"]) > 0
+        # Inspect exported core metadata for speculative/draft graphs when manifest predates mtp_draft_tokens
+        for meta_file in entry_dir.rglob("*.json"):
+            try:
+                txt = meta_file.read_text(encoding="utf-8", errors="ignore")
+                if '"draft"' in txt or '"speculative"' in txt or "draft_tokens" in txt:
+                    return True
+            except OSError:
+                continue
+        return False
+
+    if draft_tokens > 0 or (draft_tokens == 0 and _core_supports_mtp(Path(core["core_dir"]), manifest.get("settings", {}))):
         cmd.extend(["--mtp-draft-tokens", str(draft_tokens)])
     if fixed_drafts and draft_tokens > 0:
         cmd.append("--no-mtp-adaptive-verification")
@@ -698,7 +728,12 @@ def run_serve_and_eval(
     if extra_serve_args.strip():
         cmd.extend(shlex.split(extra_serve_args))
 
-    print(f"[supermodal-eval] Booting Helios ({core['mode']}): tag={tag}, draft={draft_tokens}, fixed={fixed_drafts}", flush=True)
+    mtp_args = [a for a in cmd if "mtp" in a] or (
+        cmd[cmd.index("--mtp-draft-tokens") : cmd.index("--mtp-draft-tokens") + 2]
+        if "--mtp-draft-tokens" in cmd
+        else []
+    )
+    print(f"[supermodal-eval] Booting Helios ({core['mode']}): tag={tag}, draft={draft_tokens}, fixed={fixed_drafts}, mtp_cmd={mtp_args}", flush=True)
 
     probe_res: dict[str, Any] = {}
     logits_res: list[dict[str, Any]] = []
