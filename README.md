@@ -5,8 +5,7 @@
 <h1 align="center">angelX</h1>
 
 <p align="center">
-  A terminal coding agent that runs on the models you already have,<br>
-  asks before it acts, and checks its work before it says done.
+  A terminal coding agent to execute your will
 </p>
 
 <p align="center">
