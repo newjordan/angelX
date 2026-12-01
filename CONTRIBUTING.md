@@ -6,6 +6,12 @@ A place for magic folk, wizards, and knights of the round sphere to come
 together, expand the microcosm together and cast the spell of light and truth
 upon the macrocosms.
 
+
+
+AngelX is very new to public release, has tons of rough edges, and things to be refined. At its core, it is something for YOU to own, control and make your own, I never want to lose that. Understanding what the best format to hand this dream to the public is something that will always be up for discussion, collaboration and innovation. It exists from the love of the game and one another. Lets make the future incredible! Cheers
+
+
+
 ## Operable models, not confined ones
 
 angelX exists to make models operable: long, deep research and competition
