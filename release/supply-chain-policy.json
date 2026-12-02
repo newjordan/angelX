@@ -58,7 +58,7 @@
       {
         "path": "cockpit/Cargo.lock",
         "ecosystem": "crates.io",
-        "sha256": "49b984a2bf7e83dde91740af5a0282bc38496c2b03263032f282c75e0e004677",
+        "sha256": "d9da5d1095ed77f9727cc45f417be2fc4fb095a48a81f9794f6d713dbaa461bc",
         "package_count": 530
       },
       {
@@ -70,7 +70,7 @@
       {
         "path": "package-lock.json",
         "ecosystem": "npm",
-        "sha256": "a55aa946219895f843dad525975ca744ea1f498e15f874c54ef5561cd3a14c1a",
+        "sha256": "bb9fd3f3e9a1cf57ebb31990ed2c95990947c5c5735fa1289a8205bd9edea9f6",
         "package_count": 79
       }
     ],

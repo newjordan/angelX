@@ -159,7 +159,7 @@ use angelX; it is there for when the work is done. [The Delve](docs/DELVE.md).
 [Model setup](docs/MODELS.md) · [Commands](docs/COMMANDS.md) ·
 [glass](docs/GLASS_TERM.md) · [Hands](docs/HANDS.md) ·
 [Cartridges](docs/CARTRIDGES.md) · [Plugins](docs/PLUGINS.md) ·
-[Release notes](docs/RELEASE_0.2.86.md) ·
+[Release notes](docs/RELEASE_0.2.88.md) ·
 [Attributions](THIRD_PARTY_NOTICES.md) · [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md) · [MIT](LICENSE)
 

@@ -1133,6 +1133,7 @@ const PUBLIC_RELEASE_DOCS = Object.freeze([
   'docs/RELEASE_0.2.4.md',
   'docs/images/release-0.2.4.png',
   'docs/RELEASE_0.2.7.md',
+  'docs/RELEASE_0.2.88.md',
   'docs/RELEASE_0.2.87.md',
   'docs/RELEASE_0.2.86.md',
   'docs/RELEASE_0.2.85.md',

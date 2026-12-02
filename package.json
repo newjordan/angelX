@@ -1,6 +1,6 @@
 {
   "name": "angelX",
-  "version": "0.2.87",
+  "version": "0.2.88",
   "description": "Terminal-first research and coding cockpit with verifiable agent workflows.",
   "private": true,
   "type": "module",
