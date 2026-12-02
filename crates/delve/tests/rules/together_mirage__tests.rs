@@ -771,7 +771,7 @@ fn the_hall_sends_each_image_at_the_nearest_foe_to_strike_at_seventy_percent() {
 fn the_knights_thrusts_during_the_hall_make_no_juxtapose_images_and_the_cap_holds() {
     let mut r = arena("mirageduelist", (20.0, 18.0), (1.0, 0.0));
     hall(&mut r);
-    let grid = Grid { room: &r.dungeon.rooms[r.at], barred: false };
+    let grid = Grid { surface: &r.dungeon.rooms[r.at], barred: false, bog: true };
     let mut hero = r.players[&1].clone();
     hero.champ.juxta = 100;
     let mut phantoms = r.phantoms.clone();

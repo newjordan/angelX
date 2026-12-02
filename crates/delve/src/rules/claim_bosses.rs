@@ -187,10 +187,7 @@ impl Run {
             return;
         }
         let definition = kind.definition();
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let spot = (2..self.room().rows as i32 - 2)
             .flat_map(|y| (2..self.room().cols as i32 - 2).map(move |x| (x, y)))
             .map(|(x, y)| ((x as f32 + 0.5) * TILE_UNITS, (y as f32 + 0.5) * TILE_UNITS))

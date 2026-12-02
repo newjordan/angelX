@@ -679,6 +679,7 @@ impl LoopState {
         self.deadline_secs = 0;
         self.token_budget = 0;
         self.operator_caps = true;
+        crate::drive::deli::set_active_loop_runway(None);
     }
 
     pub(crate) fn cap_summary(&self) -> String {
@@ -3340,7 +3341,16 @@ impl crate::App {
             EscalationTier::Swarm => Arc::new(SwarmClub::from_env("swarm", local)),
             EscalationTier::Sota => self.loop_sota_club().unwrap_or(local),
         };
-        if self.loop_ctl.deli {
+        let snap = crate::drive::deli::LoopRunwaySnapshot {
+            started_ms: self.loop_ctl.started_ms,
+            deadline_secs: self.loop_ctl.deadline_secs,
+            token_budget: self.loop_ctl.token_budget,
+            tokens_spent: self.loop_ctl.tokens_spent,
+            max_iters: self.loop_ctl.max_iters,
+            iteration: self.loop_ctl.iteration,
+        };
+        crate::drive::deli::set_active_loop_runway(Some(snap));
+        if self.loop_ctl.deli && crate::drive::deli::check_deli_runway(None).is_ok() {
             Arc::new(DeliClub::from_env("deli", base))
         } else {
             base

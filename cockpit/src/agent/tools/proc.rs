@@ -47,6 +47,7 @@ struct ProcEntry {
     log_warning: Arc<Mutex<Option<String>>>,
     receipt: Option<PathBuf>,
     confinement: String,
+    last_read_offset: Option<u64>,
 }
 
 enum JobChild {
@@ -700,6 +701,36 @@ fn read_log_tail(path: &PathBuf, n: usize) -> String {
     read_log_output(path, n, None)
 }
 
+fn current_log_len(path: &PathBuf) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|m| m.len())
+}
+
+fn read_log_delta(path: &PathBuf, offset: u64, n: usize) -> Option<(String, u64)> {
+    use std::io::{Seek, SeekFrom};
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let directory = open_log_directory(parent, false).ok()?;
+    let name = path.file_name()?;
+    let mut f = open_log_file(&directory, name, false).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len < offset {
+        // Log rotated or truncated; let caller fall back to full tail.
+        return None;
+    }
+    if len == offset {
+        return Some((String::new(), len));
+    }
+    const WINDOW: u64 = 64 * 1024;
+    let delta = len - offset;
+    let start = if delta > WINDOW { len - WINDOW } else { offset };
+    let _ = f.seek(SeekFrom::Start(start));
+    let mut buf = Vec::new();
+    let _ = (&mut f).take(WINDOW).read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.len().saturating_sub(n);
+    Some((lines[from..].join("\n"), len))
+}
+
 fn read_log_output(path: &PathBuf, n: usize, contains: Option<&str>) -> String {
     let window: u64 = if contains.is_some() {
         8 * 1024 * 1024
@@ -1299,11 +1330,21 @@ fn run_persistent_service(command: &str, name: &str, cwd: &Path) -> Result<Strin
         persistent_shell_quote(command),
         persistent_shell_quote(&log.to_string_lossy())
     );
-    let out = std::process::Command::new("sh")
-        .arg("-c")
+    #[cfg(target_os = "linux")]
+    let before_children = sandbox::process_owner::direct_children();
+    #[cfg(target_os = "linux")]
+    sandbox::process_owner::mark_persistent_used();
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c")
         .arg(&script)
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    #[cfg(target_os = "linux")]
+    {
+        let (marker_key, marker_val) = sandbox::process_owner::persistent_env_marker();
+        cmd.env(marker_key, marker_val);
+    }
+    let out = cmd
         .output()
         .map_err(|e| format!("persistent launch failed: {e}"))?;
     if !out.status.success() {
@@ -1318,6 +1359,19 @@ fn run_persistent_service(command: &str, name: &str, cwd: &Path) -> Result<Strin
         .and_then(|line| line.trim().parse().ok())
         .unwrap_or(0);
     std::thread::sleep(Duration::from_millis(150));
+    #[cfg(target_os = "linux")]
+    let daemon_pids: Vec<u32> = {
+        let mut adopted = Vec::new();
+        for (child_pid, start) in sandbox::process_owner::direct_children() {
+            if !before_children.contains(&(child_pid, start)) && child_pid as u32 != pid {
+                sandbox::process_owner::spare_persistent(child_pid as u32);
+                adopted.push(child_pid as u32);
+            }
+        }
+        adopted
+    };
+    #[cfg(not(target_os = "linux"))]
+    let daemon_pids: Vec<u32> = Vec::new();
     let alive = pid > 0 && unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
     if alive {
         #[cfg(target_os = "linux")]
@@ -1325,6 +1379,17 @@ fn run_persistent_service(command: &str, name: &str, cwd: &Path) -> Result<Strin
         Ok(format!(
             "started persistent [{name}] pid {pid} (own session; survives Angel exit; \
              untracked by proc_status/proc_stop — stop via shell kill {pid}); log: {}",
+            log.display()
+        ))
+    } else if !daemon_pids.is_empty() {
+        let pids = daemon_pids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok(format!(
+            "started persistent [{name}] (self-daemonized pid(s): {pids}; survives Angel exit; \
+             untracked by proc_status/proc_stop); log: {}",
             log.display()
         ))
     } else {
@@ -1520,6 +1585,7 @@ impl Tool for ProcRunTool {
                 log_warning,
                 receipt,
                 confinement: proc_confinement_label(),
+                last_read_offset: None,
             },
         );
         let monitor_note = ensure_completion_reaper()
@@ -1608,6 +1674,7 @@ pub(crate) fn hand_off(
             log_warning: Arc::clone(&log_warning),
             receipt,
             confinement: proc_confinement_label(),
+            last_read_offset: None,
         },
     );
     let _ = ensure_completion_reaper();
@@ -1657,7 +1724,32 @@ impl Tool for ProcStatusTool {
         };
         if let Some(id) = args["id"].as_u64() {
             let requested_wait_ms = args["wait_ms"].as_u64().unwrap_or(0);
+            let honored_wait = crate::platform::yolo::enabled() && requested_wait_ms > 0;
+            if honored_wait {
+                let wait_deadline = Duration::from_millis(requested_wait_ms.min(60_000));
+                let started = Instant::now();
+                loop {
+                    let still_running = {
+                        let mut procs = table().lock().unwrap();
+                        procs
+                            .get_mut(&id)
+                            .filter(|entry| {
+                                entry.project_root == identity.root
+                                    && entry.project_key == identity.key
+                            })
+                            .is_some_and(|entry| entry.poll().is_none())
+                    };
+                    if !still_running || started.elapsed() >= wait_deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            let explicit_tail = args.get("tail_lines").is_some();
             let n = args["tail_lines"].as_u64().unwrap_or(40).clamp(1, 400) as usize;
+            let incremental = env_flag("ANGEL_PROC_STATUS_INCREMENTAL", false)
+                && contains.is_none()
+                && !explicit_tail;
             let found = {
                 let mut procs = table().lock().unwrap();
                 procs
@@ -1681,15 +1773,47 @@ impl Tool for ProcStatusTool {
                                 .and_then(|warning| warning.clone()),
                             entry.exit.is_none(),
                             entry.exit.as_ref().is_none_or(JobExit::is_clean),
+                            entry.last_read_offset,
                         )
                     })
             };
             let Some(snapshot) = found else {
                 return adopted_status(id, &identity, n, requested_wait_ms, contains);
             };
-            let mut tail = match contains {
-                Some(_) => read_log_output(&snapshot.5, n, contains),
-                None => read_log_tail(&snapshot.5, n),
+            let mut is_delta_poll = false;
+            let mut tail = if incremental && let Some(prev_off) = snapshot.9 {
+                match read_log_delta(&snapshot.5, prev_off, n) {
+                    Some((delta, new_len)) => {
+                        is_delta_poll = true;
+                        if let Ok(mut procs) = table().lock()
+                            && let Some(entry) = procs.get_mut(&id)
+                        {
+                            entry.last_read_offset = Some(new_len);
+                        }
+                        delta
+                    }
+                    None => {
+                        if let Some(new_len) = current_log_len(&snapshot.5)
+                            && let Ok(mut procs) = table().lock()
+                            && let Some(entry) = procs.get_mut(&id)
+                        {
+                            entry.last_read_offset = Some(new_len);
+                        }
+                        read_log_tail(&snapshot.5, n)
+                    }
+                }
+            } else {
+                if incremental
+                    && let Some(new_len) = current_log_len(&snapshot.5)
+                    && let Ok(mut procs) = table().lock()
+                    && let Some(entry) = procs.get_mut(&id)
+                {
+                    entry.last_read_offset = Some(new_len);
+                }
+                match contains {
+                    Some(_) => read_log_output(&snapshot.5, n, contains),
+                    None => read_log_tail(&snapshot.5, n),
+                }
             };
             const MAX: usize = 16_000;
             if tail.len() > MAX {
@@ -1705,20 +1829,40 @@ impl Tool for ProcStatusTool {
                 .unwrap_or_default();
             let (running, reads_ok) = (snapshot.7, snapshot.8);
             let running_note = if running {
-                snapshot_running_trailer(requested_wait_ms)
+                snapshot_running_trailer(if honored_wait { 0 } else { requested_wait_ms })
             } else {
                 String::new()
             };
-            let captured = crate::agent::harness::book::d46_recovery::CAPTURED_OUTPUT.cells();
-            let text = format!(
-                "[{id}] {} — {}, up {} (pid {})\ncmd: {}\n{captured} id={id}\n--- captured log ---\n{tail}",
-                snapshot.0,
-                snapshot.1,
-                fmt_uptime(snapshot.2),
-                snapshot.3,
-                snapshot.4,
-            ) + &log_warning
-                + &running_note;
+            let text = if is_delta_poll {
+                if tail.trim().is_empty() {
+                    format!(
+                        "[{id}] {} — {}, up {} (pid {}) · no new output since last check",
+                        snapshot.0,
+                        snapshot.1,
+                        fmt_uptime(snapshot.2),
+                        snapshot.3,
+                    ) + &log_warning
+                } else {
+                    format!(
+                        "[{id}] {} — {}, up {} (pid {})\n--- new log output ---\n{tail}",
+                        snapshot.0,
+                        snapshot.1,
+                        fmt_uptime(snapshot.2),
+                        snapshot.3,
+                    ) + &log_warning
+                }
+            } else {
+                let captured = crate::agent::harness::book::d46_recovery::CAPTURED_OUTPUT.cells();
+                format!(
+                    "[{id}] {} — {}, up {} (pid {})\ncmd: {}\n{captured} id={id}\n--- captured log ---\n{tail}",
+                    snapshot.0,
+                    snapshot.1,
+                    fmt_uptime(snapshot.2),
+                    snapshot.3,
+                    snapshot.4,
+                ) + &log_warning
+                    + &running_note
+            };
             return if reads_ok { Ok(text) } else { Err(text) };
         }
         let mut procs = table().lock().unwrap();
@@ -2029,6 +2173,31 @@ impl Tool for ProcWaitTool {
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<String, String> {
         let id = args["id"].as_u64().ok_or("missing or invalid 'id'")?;
+        let default_secs: u64 = std::env::var("ANGEL_PROC_WAIT_DEFAULT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&s| s > 0)
+            .unwrap_or_else(|| {
+                if crate::platform::yolo::enabled() {
+                    180
+                } else {
+                    30
+                }
+            });
+        let max_secs: u64 = std::env::var("ANGEL_PROC_WAIT_MAX_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&s| s > 0)
+            .unwrap_or(600);
+        let max_ms = max_secs.saturating_mul(1_000).max(1_000);
+        let requested_ms = args["wait_ms"]
+            .as_u64()
+            .or_else(|| args["timeout_secs"].as_u64().map(|s| s.saturating_mul(1000)))
+            .or_else(|| args["wait_secs"].as_u64().map(|s| s.saturating_mul(1000)));
+        let max_wait = match requested_ms {
+            Some(ms) => Duration::from_millis(ms.clamp(1_000, max_ms)),
+            None => Duration::from_secs(default_secs.min(max_secs)),
+        };
         let identity = crate::platform::workspace_store::repo_identity(&self.workspace);
         let started = Instant::now();
         let mut adopted = None;
@@ -2054,12 +2223,16 @@ impl Tool for ProcWaitTool {
                     adopted.as_ref().is_some_and(receipt_alive)
                 }
             };
-            if !running || started.elapsed() >= Duration::from_secs(30) {
+            if !running || started.elapsed() >= max_wait {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        ProcStatusTool::new(self.workspace.clone()).call(args)
+        let mut status_args = args.clone();
+        if let Some(obj) = status_args.as_object_mut() {
+            obj.remove("wait_ms");
+        }
+        ProcStatusTool::new(self.workspace.clone()).call(&status_args)
     }
 }
 

@@ -399,7 +399,9 @@ impl WireCall {
                 .create(true)
                 .append(true)
                 .open(&path)?;
-            writeln!(file, "{record}")
+            let mut line = record.to_string();
+            line.push('\n');
+            file.write_all(line.as_bytes())
         });
         if let Err(error) = written {
             eprintln!("[wire] cannot append {}: {error}", path.display());

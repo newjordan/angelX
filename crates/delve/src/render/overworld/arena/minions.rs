@@ -15,7 +15,10 @@ use super::paintings::{self, Painting};
 use super::{UNIT, at, stand};
 use crate::rules::hireling::{AllyKind, Hireling, ROAR_TICKS};
 use crate::rules::looks::{Body, Sprite};
-use crate::rules::minions::{AURA_REACH, AURA_SHOWN, CAST_SHOWN, Order, RIP_REACH, RISE, Rite, TOMB_HEALTH, TOMB_TICKS, Tombstone};
+use crate::rules::minions::{
+    AURA_REACH, AURA_SHOWN, CAST_SHOWN, CRUMBLE_SHOWN, Order, RIP_REACH, RISE, Rite, SLAM_SHOWN, SOAK_SHOWN, TOMB_HEALTH,
+    TOMB_TICKS, Tombstone,
+};
 use crate::rules::{Run, dead_wishes};
 
 pub(super) const GHOUL: [&str; 14] = [
@@ -475,6 +478,42 @@ pub(super) fn under(cv: &mut Img, run: &Run) {
             ring(cv, centre, (r - 2.0).max(1.0), (r * 0.6 - 1.0).max(1.0), 'C', 2);
         }
     }
+    for grave in run.minions.graves.values() {
+        if let Some(slam) = grave.slam.as_ref().filter(|p| tick.saturating_sub(p.tick) < u64::from(SLAM_SHOWN)) {
+            let age = tick.saturating_sub(slam.tick) as f32;
+            let (x, y) = at(slam.x, slam.y);
+            let r = 6.0 + age * 2.4;
+            ring(cv, (x, y + 1), r, r * 0.45, if age < 5.0 { 'i' } else { 'J' }, 1);
+            ring(cv, (x, y + 1), r + 2.0, r * 0.45 + 1.0, 'h', 3);
+            if age < 6.0 {
+                for k in 0..6 {
+                    let a = k as f32 * 1.05 + slam.tick as f32;
+                    for d in 2..(4 + age as i32) {
+                        cv.put(x + (a.cos() * d as f32 * 1.6) as i32, y + 1 + (a.sin() * d as f32 * 0.6) as i32, 'C');
+                    }
+                }
+            }
+        }
+        if let Some(fall) = grave.crumbled.as_ref().filter(|p| tick.saturating_sub(p.tick) < u64::from(CRUMBLE_SHOWN)) {
+            let age = tick.saturating_sub(fall.tick) as i32;
+            let (x, y) = at(fall.x, fall.y);
+            for k in 0..9 {
+                let dx = (k * 7 % 11) - 5;
+                cv.rect(x + dx, y - 1 - (k % 3), 2, 2, ['b', 'i', 'n'][(k % 3) as usize]);
+            }
+            if age >= 18 {
+                continue;
+            }
+            for k in 0..12 {
+                let side = if k % 2 == 0 { 1 } else { -1 };
+                let dx = side * (2 + (k * 5 % 7) + age * (1 + k % 3) / 3);
+                let dy = -((age * (7 - k % 4)) / 3) + age * age / 9;
+                cv.rect(x + dx, y - 8 + dy, 2, 2, ['b', 'i', 'n', 'H'][(k % 4) as usize]);
+            }
+            let r = 8.0 + age as f32;
+            ring(cv, (x, y), r, r * 0.4, 'J', 2);
+        }
+    }
     for minion in run.minions.raised.iter().filter(|m| !m.down()) {
         let (x, y) = at(minion.x, minion.y);
         if minion.rising > 0 {
@@ -578,6 +617,9 @@ pub(super) fn over(cv: &mut Img, run: &Run) {
             }
             continue;
         }
+        if minion.kind.golem() {
+            golem_marks(cv, run, minion, (x, y));
+        }
         if minion.kind == AllyKind::Warden && minion.taunt > 0 {
             let gone = ROAR_TICKS - minion.taunt;
             if gone < 14 {
@@ -650,6 +692,47 @@ pub(super) fn over(cv: &mut Img, run: &Run) {
         cv.rect(x - 10, y + 7, 20, 2, 'x');
         cv.rect(x - 10, y + 7, w, 2, '2');
     }
+}
+
+fn golem_marks(cv: &mut Img, run: &Run, golem: &Hireling, (x, y): (i32, i32)) {
+    let tick = run.tick;
+    let (_, h) = golem_size(golem.kind);
+    let grave = golem.summoner.and_then(|id| run.minions.graves.get(&id));
+    let flare = grave
+        .and_then(|g| g.soaked)
+        .map(|s| tick.saturating_sub(s.tick))
+        .filter(|&age| age < u64::from(SOAK_SHOWN));
+    if let Some(caller) = golem.summoner.and_then(|id| run.players.get(&id)).filter(|h| h.hp > 0) {
+        let (hx, hy) = at(caller.x, caller.y);
+        let from = (x, y - h / 2);
+        let to = (hx, hy - 12);
+        let (dx, dy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
+        let steps = dx.abs().max(dy.abs()) as i32;
+        for k in 1..steps {
+            let t = k as f32 / steps as f32;
+            let sag = (t * std::f32::consts::PI).sin() * 3.0;
+            let (px, py) = (from.0 + (dx * t) as i32, from.1 + (dy * t + sag) as i32);
+            match flare {
+                Some(age) => {
+                    let ink = if (k as u64 + age) % 3 == 0 { 'W' } else { 'Y' };
+                    cv.put(px, py, ink);
+                }
+                None if (k + (tick / 3) as i32) % 5 == 0 => cv.put(px, py, 'e'),
+                None => {}
+            }
+        }
+    }
+    let w = 18 + (h - 20) / 2;
+    let top = y - h - 5;
+    let filled = (w as u64 * u64::from(golem.hp) / u64::from(golem.max_hp.max(1))) as i32;
+    cv.rect(x - w / 2 - 1, top - 1, w + 2, 4, 'K');
+    cv.rect(x - w / 2, top, w, 2, 'x');
+    let ink = match flare {
+        Some(age) if age % 4 < 2 => 'W',
+        _ if golem.hp * 4 <= golem.max_hp => '7',
+        _ => 'C',
+    };
+    cv.rect(x - w / 2, top, filled.max(1), 2, ink);
 }
 
 fn ring(cv: &mut Img, (cx, cy): (i32, i32), rx: f32, ry: f32, ink: char, every: i32) {

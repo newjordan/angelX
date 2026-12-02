@@ -285,11 +285,12 @@ fn the_peddler_sells_for_the_treasury_and_never_the_same_coin_twice() {
     let mut r = kingdom();
     treasure(&mut r, POTION + BOMB + 5);
     open(&mut r, Kind::Merchant);
+    r.players.get_mut(&1).unwrap().flask = 0;
     let hand = r.players[&1].hand.len();
     let belt = r.players[&1].bombs;
     say(&mut r, 1);
-    assert_eq!(r.players[&1].hand.len(), hand + 1);
-    assert_eq!(r.players[&1].hand.last().map(String::as_str), Some("potion"));
+    assert_eq!(r.players[&1].hand.len(), hand);
+    assert!(r.players[&1].flask >= crate::rules::flask::POUR);
     assert_eq!(r.marks[PAID], POTION, "the save charges the treasury");
     assert_eq!(r.gold_spare(), BOMB + 5, "and the road counts it spent");
     say(&mut r, 2);
@@ -311,7 +312,7 @@ fn the_peddler_runs_out_of_cart() {
     treasure(&mut r, 1000);
     open(&mut r, Kind::Merchant);
     for _ in 0..STOCK {
-        r.players.get_mut(&1).unwrap().hand.clear();
+        r.players.get_mut(&1).unwrap().flask = 0;
         say(&mut r, 1);
     }
     assert_eq!(r.marks[PAID], POTION * u32::from(STOCK));
@@ -325,9 +326,13 @@ fn a_full_hand_is_not_charged() {
     treasure(&mut r, 100);
     open(&mut r, Kind::Merchant);
     r.players.get_mut(&1).unwrap().hand = vec!["potion".into(); cards::HAND];
-    say(&mut r, 1);
+    say(&mut r, 3);
     assert!(!r.marks.contains_key(PAID));
     assert!(r.found.as_ref().unwrap().2.contains("HAND IS FULL"));
+    r.players.get_mut(&1).unwrap().flask = crate::rules::flask::FULL;
+    say(&mut r, 1);
+    assert!(!r.marks.contains_key(PAID));
+    assert!(r.found.as_ref().unwrap().2.contains("FLASK IS FULL"));
 }
 
 #[test]
@@ -595,6 +600,7 @@ fn walking_away_ends_the_talk_and_a_held_key_answers_once() {
     let mut r = kingdom();
     treasure(&mut r, 500);
     open(&mut r, Kind::Merchant);
+    r.players.get_mut(&1).unwrap().flask = 0;
     for _ in 0..20 {
         r.step(&BTreeMap::from([(1, Input { cast: 1, ..Default::default() })]));
     }

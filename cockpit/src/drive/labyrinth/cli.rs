@@ -29,7 +29,7 @@ pub(crate) fn cli(args: impl Iterator<Item = OsString>) -> std::io::Result<()> {
     }
     if args.get(at).is_some_and(|arg| arg == "--help") {
         println!(
-            "angel --labyrinth [--workspace DIR] <init|status|check|frontier|plan|route FROM TO [established]>\nangel --labyrinth [--workspace DIR] run --task TASK --idea IDEA --score-file RELATIVE_PATH [--direction lower|higher] -- PROGRAM [ARGS]\nangel --labyrinth [--workspace DIR] campaign start SPEC.json\nangel --labyrinth [--workspace DIR] campaign run ID [--driver DRIVER [--model MODEL] [--effort EFFORT]]\nangel --labyrinth [--workspace DIR] campaign <status [ID]|cancel ID|recheck ID|check [BUNDLE.json]|recover>\nBenchmark runs require a fresh score and unchanged Git source. Campaigns use native Legend routes, isolated roles and checked integration. See docs/LABYRINTH.md."
+            "angel --labyrinth [--workspace DIR] <init|status|check|frontier|plan|hunt [opts]|route FROM TO [established]>\nangel --labyrinth [--workspace DIR] run --task TASK --idea IDEA --score-file RELATIVE_PATH [--direction lower|higher] -- PROGRAM [ARGS]\nangel --labyrinth [--workspace DIR] campaign start SPEC.json\nangel --labyrinth [--workspace DIR] campaign run ID [--driver DRIVER [--model MODEL] [--effort EFFORT]]\nangel --labyrinth [--workspace DIR] campaign <status [ID]|cancel ID|recheck ID|check [BUNDLE.json]|recover>\nBenchmark runs require a fresh score and unchanged Git source. Campaigns use native Legend routes, isolated roles and checked integration. See docs/LABYRINTH.md."
         );
         return Ok(());
     }

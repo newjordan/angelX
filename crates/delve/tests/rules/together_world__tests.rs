@@ -179,10 +179,7 @@ fn the_world_rises_once_on_the_home_floor_and_never_below() {
                 "{kind:?}: unreachable objective {x},{y}"
             );
             assert!(
-                Grid {
-                    room,
-                    barred: false
-                }
+                Grid { surface: room, barred: false, bog: true }
                 .clear(x * TILE_UNITS, y * TILE_UNITS, HERO_RADIUS, Mover::Hero)
             );
         }
@@ -198,10 +195,7 @@ fn the_world_rises_once_on_the_home_floor_and_never_below() {
                     _ => (3.3, room.height() / 2.0 + offset),
                 };
                 assert!(
-                    Grid {
-                        room,
-                        barred: false
-                    }
+                    Grid { surface: room, barred: false, bog: true }
                     .clear(x, y, HERO_RADIUS, Mover::Hero),
                     "{kind:?} dir {dir} arrival {x},{y}"
                 );

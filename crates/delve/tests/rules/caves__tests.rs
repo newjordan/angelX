@@ -14,8 +14,7 @@ fn seat_at(host: &Run, who: u32) -> (i32, i32) {
 
 fn place(host: &mut Run, who: u32, at: (i32, i32)) {
     let seat = host.caves.seats.get_mut(&who).expect("seat");
-    seat.x = at.0 as i16;
-    seat.y = at.1 as i16;
+    seat.place(at.0 as i32, at.1 as i32);
     seat.cool = 0;
     seat.coast = 0;
     seat.step_dx = 0;
@@ -88,7 +87,7 @@ fn walk(host: &mut Run, who: u32, to: (i32, i32), each: &mut dyn FnMut(&Run)) {
     for next in path(host, seat_at(host, who), to) {
         let at = seat_at(host, who);
         let step = Input { move_x: (next.0 - at.0) as i8, move_y: (next.1 - at.1) as i8, ..Input::default() };
-        for _ in 0..=MOVE_EVERY {
+        for _ in 0..=(MOVE_EVERY + 2) {
             host.step(&BTreeMap::from([(who, step)]));
             each(host);
             if !host.caves.inside(who) || seat_at(host, who) == next {
@@ -332,26 +331,89 @@ fn a_knight_in_the_cave_takes_no_delve_damage() {
 }
 
 #[test]
-fn a_knight_crosses_a_cell_a_pixel_a_tick() {
+fn a_knight_slides_smoothly_at_primary_game_speed_and_can_dodge_roll() {
     let mut host = Run::new(11, 1, Some("Ash"));
     host.enter_cave(false);
     let from = seat_at(&host, 1);
+    let fx0 = host.caves.seats[&1].fx;
     let east = Input { move_x: 1, ..Input::default() };
-    host.step(&BTreeMap::from([(1, east)]));
-    let seat = host.caves.seats[&1];
-    assert_eq!(seat_at(&host, 1), (from.0 + 1, from.1));
-    assert_eq!(seat.stride(), (-i32::from(MOVE_EVERY), 0), "the step starts a whole cell back");
-    assert!(seat.stepping() && !seat.gliding());
-    let mut last = seat.stride().0;
-    for _ in 1..MOVE_EVERY {
-        host.step(&BTreeMap::new());
-        let now = host.caves.seats[&1].stride().0;
-        assert_eq!(now, last + 1, "a pixel a tick");
-        last = now;
+    // Below ground a knight walks smoothly with continuous float feet at the
+    // primary game's 104 px/sec pace (`CAVE_SPEED`), never snapping back on
+    // cell crossings.
+    let mut prev_fx = fx0;
+    for t in 1..=9 {
+        host.step(&BTreeMap::from([(1, east)]));
+        let s = host.caves.seats[&1];
+        assert!(s.fx > prev_fx + 0.5, "tick {t}: smooth forward advance ({prev_fx} -> {})", s.fx);
+        assert!((s.fx - prev_fx - CAVE_SPEED * crate::rules::DT).abs() < 0.05, "tick {t}: no half-cell snap");
+        prev_fx = s.fx;
+        assert!(s.stepping() && !s.gliding());
     }
-    host.step(&BTreeMap::new());
-    assert_eq!(host.caves.seats[&1].stride(), (0, 0));
+    assert!(seat_at(&host, 1).0 >= from.0 + 3, "crossed at least 3 cells in 9 ticks");
+    // Stopping clears stepping cleanly.
+    for _ in 0..3 {
+        host.step(&BTreeMap::new());
+    }
     assert!(!host.caves.seats[&1].stepping());
+    // SPACE triggers a fast dodge roll matching the primary game.
+    let before_roll = host.caves.seats[&1].fx;
+    let roll = Input { move_x: 1, dash: true, ..Input::default() };
+    host.step(&BTreeMap::from([(1, roll)]));
+    assert!(host.caves.seats[&1].rolling().is_some(), "SPACE starts a cave dodge roll");
+    let step_roll = (host.caves.seats[&1].fx - before_roll).abs();
+    assert!(step_roll > CAVE_SPEED * crate::rules::DT * 1.5, "roll moves faster than walk ({step_roll})");
+    for _ in 0..CAVE_ROLL_TICKS {
+        host.step(&BTreeMap::new());
+    }
+    assert!(host.caves.seats[&1].rolling().is_none(), "roll ends cleanly");
+    // Q (swing) digs loose rock just like F.
+    let (stand, aim, wall) = stand_beside(&host, seat_at(&host, 1), |c| c.wall() && c.loose()).expect("loose rock");
+    place(&mut host, 1, stand);
+    let swing = Input { swing: true, aim_x: aim.0 as i8, aim_y: aim.1 as i8, ..Input::default() };
+    let before = host.caves.bursts.len();
+    host.step(&BTreeMap::from([(1, swing)]));
+    assert!(host.caves.bursts.len() > before, "Q swing digs in caves");
+    assert!(host.caves.cell(wall.0, wall.1).is_some_and(|c| c.swings < world::SHOVEL_SWINGS || !c.wall()));
+}
+
+#[test]
+fn a_haul_slot_past_the_goods_unloads_nothing_and_hurts_nobody() {
+    // The haul has thirty-two slots and there are twenty-six goods: a seat
+    // read back from a save may count in any slot.
+    assert!(strata::HAUL_SLOTS > strata::GOODS.len());
+    let mut laden = Seat::at(0, 0.0, 0.0, false);
+    laden.haul[strata::GOODS.len()] = 3;
+    laden.haul[strata::HAUL_SLOTS - 1] = 2;
+    laden.haul[0] = 1;
+    let iron = strata::good_index("iron-ore").expect("iron is a good");
+    laden.haul[iron] = 2;
+    // The same haul without the slots past the goods.
+    let mut plain = laden;
+    for past in plain.haul[strata::GOODS.len()..].iter_mut() {
+        *past = 0;
+    }
+    let (mut host, mut control) = (Run::new(11, 1, None), Run::new(11, 1, None));
+    host.unload_haul(1, &laden);
+    control.unload_haul(1, &plain);
+    assert_eq!(host.home.strata, control.home.strata, "the goods unload as they would, and the slots past them are nothing");
+    assert_eq!(host.seat_notices, control.seat_notices);
+    assert_ne!(control.home.strata, Run::new(11, 1, None).home.strata, "and something was carried");
+    assert!(control.seat_notices.iter().any(|(id, line)| *id == 1 && line == "2 ORE TO THE PITHEAD"), "{:?}", control.seat_notices);
+}
+
+#[test]
+fn what_a_layer_leaves_pending_is_carried_to_the_root() {
+    let mut root = Field::default();
+    let mut layer = Field::default();
+    root.moves.push((7, 1));
+    layer.moves.push((1, 3));
+    layer.descents.push((3, 1, 5));
+    layer.feet.push((3, 1, 2));
+    layer.lifts_to.push((1, 2, (3, 4)));
+    root.carry_over(&mut layer);
+    assert_eq!(root.moves, vec![(7, 1), (1, 3)], "what the root had waits first");
+    assert_eq!((root.descents.len(), root.feet.len(), root.lifts_to.len()), (1, 1, 1));
+    assert!(layer.moves.is_empty() && layer.descents.is_empty() && layer.feet.is_empty() && layer.lifts_to.is_empty(), "the layer keeps none of it");
 }
 
 #[test]
@@ -708,7 +770,7 @@ fn play(out: Option<&Path>) {
     for n in 0..7 * u32::from(MOVE_EVERY) {
         host.step(&BTreeMap::new());
         reel.shot(&host);
-        if n == 12 {
+        if n == u32::from(MOVE_EVERY) * 2 {
             assert!(host.caves.seats[&1].gliding(), "not sliding a moment after letting go");
             if let Some(dir) = out {
                 save(dir, "ice.png", &screen(&host, 1));
@@ -1157,4 +1219,159 @@ fn stitch(dir: &Path, name: &str, parts: &[&str]) {
         x0 += im.width();
     }
     out.save(dir.join(name)).expect("stitched still");
+}
+
+#[test]
+fn the_realms_own_cave_mouth_by_the_gate_takes_a_knight_down_from_the_map() {
+    use std::collections::BTreeMap;
+    let mut run = crate::render::overworld::arena::testing::kingdom();
+    let m = super::sites::home_mouth_tile();
+    assert!(crate::world::kingdom::step_cost(i32::from(m.0), i32::from(m.1)).is_some(), "the mouth is on open ground: {m:?}");
+    {
+        let h = run.players.get_mut(&1).unwrap();
+        h.x = (f32::from(m.0) + 0.5) * crate::rules::TILE_UNITS;
+        h.y = (f32::from(m.1) + 0.5) * crate::rules::TILE_UNITS;
+        h.stone = false;
+    }
+    let before = (run.players[&1].x, run.players[&1].y);
+    for _ in 0..(crate::rules::HZ * 3) {
+        run.step(&BTreeMap::from([(1, crate::rules::Input::default())]));
+        if run.caves.inside(1) {
+            break;
+        }
+    }
+    assert!(run.caves.inside(1), "standing still on the mouth by the gate goes down: {:?}", run.notices);
+    assert_eq!((run.players[&1].x, run.players[&1].y), before, "the knight's place on the map is kept");
+}
+
+#[test]
+fn the_home_mouth_stands_on_open_ground_clear_of_the_gate() {
+    let m = super::sites::home_mouth_tile();
+    let (x, y) = (i32::from(m.0), i32::from(m.1));
+    let g = crate::world::wishes::delve_gate();
+    eprintln!("MOUTH {m:?} gate {:?} stand {:?}", (g.tx, g.ty, g.tw, g.th), crate::world::wishes::delve_stand());
+    assert!((-1..=1).all(|dx| crate::world::kingdom::step_cost(x + dx, y).is_some()), "walkable: {m:?}");
+    assert!(!(x >= g.tx && x < g.tx + g.tw && y >= g.ty && y < g.ty + g.th), "not in the gate's rock");
+}
+
+#[test]
+fn after_the_first_delve_the_goal_is_the_caves_until_someone_goes_below() {
+    let mut run = crate::render::overworld::arena::testing::kingdom();
+    run.home.deepest = 1;
+    run.home.countryside.race_won = true;
+    let goal = run.kingdom_goal(1).expect("a goal");
+    let m = super::sites::home_mouth_tile();
+    assert_eq!(goal.name, "THE CAVES");
+    assert_eq!(goal.stand, (i32::from(m.0), i32::from(m.1)));
+    run.home.strata.deepest = 1;
+    assert_ne!(run.kingdom_goal(1).map(|g| g.name), Some("THE CAVES".into()));
+}
+
+#[test]
+fn the_cave_painters_never_read_the_systems_clock_directly() {
+    let paint = include_str!("../../src/render/overworld/cave_paint.rs");
+    let veins = include_str!("../../src/render/overworld/cave_veins.rs");
+    assert_eq!(paint.matches("Instant::now").count(), 0);
+    assert_eq!(veins.matches("Instant::now").count(), 1, "only inside clock_us, behind the wasm cfg");
+}
+
+#[test]
+fn every_goods_vein_prompt_fits_on_the_screen() {
+    for good in strata::GOODS {
+        let name = good_name(good);
+        for word in [format!("HOLD E: OPEN A MINE HEAD ON THIS {name}"), format!("{name}: WALK THE VEIN IN YOUR LAMP · 99 OF 99 SEEN")] {
+            assert!(crate::ink::text_width(&word) <= world::NATIVE_W - 4, "{word}");
+        }
+    }
+}
+
+#[test]
+fn a_seat_in_the_caves_is_drawn_the_cave_on_the_layered_path_too() {
+    use crate::render::overworld::arena::{party, scene_for};
+    let mut host = Run::new(7, 1, None);
+    host.enter_cave(false);
+    for _ in 0..5 {
+        host.step(&std::collections::BTreeMap::new());
+    }
+    let (w, h) = party::seat_size();
+    let scene = scene_for(&host, w as i32, h as i32, Some(1));
+    assert!(scene.is_flat(), "a cave is a flat picture on the layered path");
+    let flat = crate::render::overworld::arena::frame_for(&host, w as i32, h as i32, Some(1));
+    assert_eq!(scene.screen.rgb_bytes(), flat.rgb_bytes(), "the layered scene is the very cave frame");
+}
+
+#[test]
+fn below_the_band_says_the_caves_keys_and_the_hand_is_not_draggable() {
+    use crate::render::overworld::arena::{seat_hand_plates as hand_plates, hud_band, seat_size};
+    let mut host = Run::new(7, 1, None);
+    host.enter_cave(false);
+    host.step(&std::collections::BTreeMap::new());
+    let band = hud_band(&host, Some(1));
+    assert_eq!(band.w, world::NATIVE_W);
+    let lit = band.rgb_bytes().chunks(3).filter(|p| p.iter().any(|&c| c > 40)).count();
+    assert!(lit > 200, "the keys are drawn: {lit}");
+    let (w, h) = seat_size();
+    assert!(hand_plates(&host, Some(1), w as i32, h as i32).is_empty(), "no cards to drag under the keys");
+}
+
+#[test]
+fn from_the_map_down_the_mouth_and_back_out_onto_the_map() {
+    use std::collections::BTreeMap;
+    let mut run = Run::at_home(7, 1, None, Default::default(), Default::default());
+    let m = super::sites::home_mouth_tile();
+    run.walk_kingdom(Some((i32::from(m.0), i32::from(m.1))));
+    assert_eq!(run.room().kind, RoomKind::Kingdom);
+    let ids: Vec<u32> = run.players.keys().copied().collect();
+    for hero in run.players.values_mut() {
+        hero.stone = false;
+    }
+    let idle = |ids: &[u32]| -> BTreeMap<u32, Input> { ids.iter().map(|i| (*i, Input::default())).collect() };
+    let mut went = None;
+    for t in 0..(crate::rules::HZ * 4) {
+        run.step(&idle(&ids));
+        if run.caves.inside(1) {
+            went = Some(t);
+            break;
+        }
+    }
+    assert!(went.is_some(), "standing still on the mouth takes the knight down: {:?}", run.notices);
+    assert_eq!(run.caves.depth_of(1), Some(0), "into the living cave");
+    let (x, y) = (run.players[&1].x, run.players[&1].y);
+    let out = exit_cell(run.caves.seed);
+    {
+        let s = run.caves.seats.get_mut(&1).unwrap();
+        s.place(out.0 as i32, out.1 as i32);
+    }
+    for _ in 0..3 {
+        run.step(&idle(&ids));
+        if !run.caves.inside(1) {
+            break;
+        }
+    }
+    assert!(!run.caves.inside(1), "the way out leads out");
+    assert_eq!(run.room().kind, RoomKind::Kingdom, "onto the map again");
+    let back = (run.players[&1].x, run.players[&1].y);
+    assert!((back.0 - x).abs() < 1.0 && (back.1 - y).abs() < 1.0, "where they went in: {back:?} vs {:?}", (x, y));
+    for _ in 0..(crate::rules::HZ * 3) {
+        run.step(&idle(&ids));
+    }
+    assert!(!run.caves.inside(1), "not pulled down again for standing where they came out");
+    run.step(&BTreeMap::from([(1, Input { move_x: 1, ..Input::default() })]));
+    for _ in 0..(crate::rules::HZ * 3) {
+        run.step(&idle(&ids));
+    }
+    assert!(!run.caves.inside(1), "a nudge on the mouth is not a step off it");
+    let off = BTreeMap::from([(1, Input { move_y: 1, ..Input::default() })]);
+    for _ in 0..10 {
+        run.step(&off);
+    }
+    let h = run.players.get_mut(&1).unwrap();
+    (h.x, h.y) = (x, y);
+    for _ in 0..(crate::rules::HZ * 3) {
+        run.step(&idle(&ids));
+        if run.caves.inside(1) {
+            break;
+        }
+    }
+    assert!(run.caves.inside(1), "back on it, still, they go down again");
 }

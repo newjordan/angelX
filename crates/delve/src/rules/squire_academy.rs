@@ -198,7 +198,7 @@ impl Run {
     }
     pub(super) fn academy_squires_follow(&mut self) {
         self.squire_academy.interact.clear();
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         for (&id, c) in &mut self.squire_academy.active {
             if let Some(h) = self.players.get(&id) {
                 (c.body.x, c.body.y) = super::hireling::beside(&grid, (h.x, h.y));

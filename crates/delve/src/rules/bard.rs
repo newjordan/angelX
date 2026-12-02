@@ -36,7 +36,12 @@ pub fn is_bard_sound(name: &str) -> bool {
 
 pub fn heard_by_all() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("ANGEL_BARD_HEARD").is_ok_and(|v| v == "all"))
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("ANGEL_BARD_HEARD").as_deref(),
+            Ok("self" | "solo" | "0" | "off")
+        )
+    })
 }
 
 pub fn is_slice(name: &str) -> bool {

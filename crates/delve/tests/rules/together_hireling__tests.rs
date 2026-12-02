@@ -501,10 +501,7 @@ fn a_wisp_and_an_ash_sprite_move_foes_only_over_open_floor() {
         let mut run = fight_with(false, &[card]);
         play(&mut run, 1);
         let (x, y) = {
-            let grid = Grid {
-                room: run.room(),
-                barred: true,
-            };
+            let grid = Grid { surface: run.room(), barred: true, bog: true };
             let clear = |x: f32, y: f32| {
                 (0..=24).all(|i| grid.clear(x - 6.0 + i as f32 * 0.5, y, 0.7, Mover::Walker))
             };
@@ -552,10 +549,7 @@ fn a_wisp_and_an_ash_sprite_move_foes_only_over_open_floor() {
             ready(&mut run, minion);
             run.step(&BTreeMap::new());
             let e = foe(&run, skeleton);
-            let grid = Grid {
-                room: run.room(),
-                barred: true,
-            };
+            let grid = Grid { surface: run.room(), barred: true, bog: true };
             assert!(
                 grid.clear(e.x, e.y, e.radius(), Mover::Walker),
                 "{card}: never into the wall ({}, {})",

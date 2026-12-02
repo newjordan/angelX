@@ -17,6 +17,19 @@ fn a_wish_is_of_the_families_its_words_and_effects_name() {
 }
 
 #[test]
+fn a_word_made_of_two_family_words_is_of_both() {
+    // 11-20: "homing bullets" was granted as Houndshot, whose homing stayed locked.
+    let hound = card("wish-houndshot-5", "name Houndshot V\nkind hold\nhoming 1\nvelocity 22\n");
+    let f = families(&hound);
+    assert!(f.contains(&Family::Creature) && f.contains(&Family::Projectile), "{f:?}");
+    assert!(unlocked("homing", &f));
+    let bolts = card("wish-firebolts-1", "name Firebolts I\nkind hold\ndamage 5\n");
+    assert!(families(&bolts).contains(&Family::Fire), "a plural tail still counts");
+    let plain = card("wish-pirate-1", "name Pirate I\nkind hold\ndamage 5\n");
+    assert!(!families(&plain).contains(&Family::Swift), "a word part that is no family word lends nothing");
+}
+
+#[test]
 fn every_recipe_needs_two_families_and_names_a_held_word() {
     for r in RECIPES {
         assert_ne!(r.needs[0], r.needs[1], "{}", r.name);

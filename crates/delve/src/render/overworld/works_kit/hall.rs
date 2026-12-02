@@ -83,6 +83,32 @@ pub(super) fn depot(c: &mut Ctx) {
     let _ = w;
 }
 
+pub(super) fn store_shed(c: &mut Ctx) {
+    let (t, work, seed) = (c.t, c.work, c.seed);
+    let (w, h) = (c.w, c.h);
+    let im = &mut c.im;
+    paint::earth(im, 16.0, (h - 6) as f32, 15.5, 5.5, seed);
+    im.rect(2, h - 20, 28, 15, 'P');
+    for x in (3..30).step_by(4) {
+        im.line(x, h - 20, x, h - 6, 'B');
+    }
+    for x in [2, 15, 29] {
+        paint::post(im, x, h - 22, h - 4);
+    }
+    paint::lean_roof(im, 0, h - 28, 32, 9, ramp::THATCH, seed);
+    paint::pile(im, 8, h - 5, 10, 7, Load::Timber, seed);
+    paint::pile(im, 23, h - 5, 9, 7, Load::Flour, seed ^ 3);
+    material::barrel(im, 15, h - 4);
+    im.put(16, h - 18, if work { '6' } else { 'O' });
+    if work {
+        let x = 7 + ((paint::turn(t).sin() + 1.0) * 9.0) as i32;
+        hands::stamp(im, x, h - 1, Trade::Carter, Act::Carry(Load::Crate), t, false);
+    } else {
+        hands::stamp(im, 12, h - 1, Trade::Carter, Act::Idle, 0, false);
+    }
+    let _ = w;
+}
+
 pub(super) fn quay(c: &mut Ctx) {
     let (t, work, seed) = (c.t, c.work, c.seed);
     let (w, h) = (c.w, c.h);

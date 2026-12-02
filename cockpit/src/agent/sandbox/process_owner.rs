@@ -165,6 +165,12 @@ fn install() -> std::io::Result<()> {
 static PERSISTENT_SPARED: std::sync::Mutex<Vec<(i32, u64)>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(target_os = "linux")]
+static PERSISTENT_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+const PERSISTENT_ENV_KEY: &str = "ANGEL_PERSISTENT_OWNER_TOKEN";
+
+#[cfg(target_os = "linux")]
 fn process_starttime(pid: i32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (_, fields) = stat.rsplit_once(')')?;
@@ -175,12 +181,86 @@ fn process_starttime(pid: i32) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn mark_persistent_used() {
+    PERSISTENT_USED.store(true, Ordering::Release);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn persistent_env_marker() -> (&'static str, String) {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let value = TOKEN.get_or_init(|| {
+        let pid = std::process::id();
+        let start = process_starttime(pid as i32).unwrap_or(0);
+        format!("{pid}-{start}")
+    });
+    (PERSISTENT_ENV_KEY, value.clone())
+}
+
+#[cfg(target_os = "linux")]
+fn has_persistent_marker(pid: i32) -> bool {
+    if !PERSISTENT_USED.load(Ordering::Acquire) {
+        return false;
+    }
+    let (key, val) = persistent_env_marker();
+    let needle = format!("{key}={val}");
+    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/environ")) else {
+        return false;
+    };
+    bytes
+        .split(|&b| b == 0)
+        .any(|entry| entry == needle.as_bytes())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn direct_children() -> Vec<(i32, u64)> {
+    let me = std::process::id() as i32;
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((_, fields)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let fields: Vec<_> = fields.split_whitespace().collect();
+        if let (Some(parent), Some(start)) = (
+            fields.get(1).and_then(|s| s.parse::<i32>().ok()),
+            fields.get(19).and_then(|s| s.parse::<u64>().ok()),
+        ) && parent == me
+        {
+            out.push((pid, start));
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn spare_persistent(pid: u32) {
+    mark_persistent_used();
     if let Some(start) = process_starttime(pid as i32)
         && let Ok(mut spared) = PERSISTENT_SPARED.lock()
+        && !spared.contains(&(pid as i32, start))
     {
         spared.push((pid as i32, start));
     }
+}
+
+#[cfg(target_os = "linux")]
+fn is_spared_process(pid: i32, session: i32, start: u64, spared: &[(i32, u64)]) -> bool {
+    spared.contains(&(pid, start))
+        || spared.iter().any(|&(leader, _)| leader == session)
+        || has_persistent_marker(pid)
+        || (PERSISTENT_USED.load(Ordering::Acquire) && session != unsafe { libc::getsid(0) })
 }
 
 #[cfg(target_os = "linux")]
@@ -215,15 +295,13 @@ fn descendants() -> Vec<(i32, u64)> {
             }
         }
     }
-    let spared_sessions: Vec<i32> = spared.iter().map(|&(pid, _)| pid).collect();
-    let is_spared = |pid: i32, session: i32, start: u64| {
-        spared.contains(&(pid, start)) || spared_sessions.contains(&session)
-    };
     let mut owned = vec![std::process::id() as i32];
     loop {
         let previous = owned.len();
         for &(pid, parent, session, start) in &rows {
-            if owned.contains(&parent) && !owned.contains(&pid) && !is_spared(pid, session, start)
+            if owned.contains(&parent)
+                && !owned.contains(&pid)
+                && !is_spared_process(pid, session, start, &spared)
             {
                 owned.push(pid);
             }
@@ -239,8 +317,6 @@ fn descendants() -> Vec<(i32, u64)> {
         .collect()
 }
 
-/// Names of owned descendants that are still running. An exit nobody has collected yet is
-/// not running work.
 #[cfg(target_os = "linux")]
 fn running_descendants() -> Vec<String> {
     descendants()
@@ -259,8 +335,6 @@ fn running_descendants() -> Vec<String> {
         .collect()
 }
 
-/// What the reader of a command's result is told when work it left in the background was
-/// stopped as the command returned. `None` when nothing was left running.
 #[cfg(target_os = "linux")]
 pub(crate) fn stopped_background_notice(names: &[String]) -> Option<String> {
     if names.is_empty() {
@@ -295,17 +369,13 @@ pub(crate) fn stopped_background_notice(names: &[String]) -> Option<String> {
     Some(format!(
         "angel: {count} this command started {were} still running when it returned and {were} \
          stopped{named}. Work started with `&` ends with the command: wait for it in the same \
-         command (`wait`) or run it in the foreground.\n"
+         command (`wait`), run it in the foreground, or for a persistent daemon/server that must \
+         stay running after this call, launch it with the `proc_run` tool instead of `shell`.\n"
     ))
 }
 
-/// A command owns its processes until it returns; whatever it left running is stopped by
-/// `cleanup`. Say so on the command's own stderr first, so the result does not read as if the
-/// work were still going.
 #[cfg(target_os = "linux")]
 fn report_stopped_background() {
-    // The tail of a pipeline or a process substitution is on its way out, not background
-    // work: give it a moment to finish before counting.
     let settle = Instant::now() + Duration::from_millis(100);
     let mut running = running_descendants();
     while !running.is_empty() && Instant::now() < settle {
@@ -356,7 +426,7 @@ fn only_spared_remain() -> bool {
         .lock()
         .map(|guard| guard.clone())
         .unwrap_or_default();
-    if spared.is_empty() {
+    if spared.is_empty() && !PERSISTENT_USED.load(Ordering::Acquire) {
         return false;
     }
     let me = std::process::id() as i32;
@@ -388,9 +458,7 @@ fn only_spared_remain() -> bool {
         if parent != me {
             continue;
         }
-        let is_spared =
-            spared.contains(&(pid, start)) || spared.iter().any(|&(leader, _)| leader == session);
-        if !is_spared {
+        if !is_spared_process(pid, session, start, &spared) {
             return false;
         }
     }

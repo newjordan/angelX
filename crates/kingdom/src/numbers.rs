@@ -216,7 +216,7 @@ impl Kingdom {
         if id == 1 {
             rows.push(row("ROOM", format!("{capacity} OF EACH GOOD"), Tone::Plain));
         } else if p.storage > 0 {
-            rows.push(row("HOLDS", format!("UP TO {} A GOOD", p.storage), Tone::Plain));
+            rows.push(row("ROOM", format!("+{} OF EACH GOOD FOR THE CAMP", p.storage), Tone::Plain));
         }
         for (g, n) in held.into_iter().take(5) {
             let m = self.books.minutes(&g);

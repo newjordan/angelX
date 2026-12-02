@@ -8,7 +8,7 @@ pub fn presence_marks(img: &mut Img, run: &Run, focus: Option<u32>) {
     let (w, h) = (img.w, img.h);
     let tw = super::super::ink::text_width("AWAY") + 6;
     let mut tags: Vec<(i32, i32)> = Vec::new();
-    for hero in run.players.values().filter(|h| h.away && h.hp > 0) {
+    for (_, hero) in run.players.iter().filter(|(id, h)| h.away && h.hp > 0 && !run.caves.inside(**id)) {
         let (x, y) = frame_px(run, w, h, focus, hero.x, hero.y);
         let (bx, mut by) = (x - tw / 2, y - 30);
         while tags.iter().any(|&(tx, ty)| (tx - bx).abs() < tw && (ty - by).abs() < 12) {
@@ -77,6 +77,23 @@ pub(super) fn fellowship_arrow(cv: &mut Img, run: &Run, focus: Option<u32>, orig
     kingdom::pointer_toward(cv, (px - origin.0, py - origin.1), "FELLOWSHIP", run.tick as u32);
 }
 
+pub(super) fn boss_arrow(cv: &mut Img, run: &Run, focus: Option<u32>, origin: (i32, i32)) -> Vec<(i32, i32, i32, i32)> {
+    let Some(((x, y), name)) = run.boss_way(focus) else {
+        return Vec::new();
+    };
+    let (px, py) = at(x, y);
+    let mut avoid: Vec<(i32, i32, i32, i32)> = Vec::new();
+    for hero in run.players.iter().filter(|(id, h)| h.hp > 0 && focus.is_none_or(|f| f == **id)).map(|(_, h)| h) {
+        let (kx, ky) = at(hero.x, hero.y);
+        avoid.push((kx - origin.0 - 13, ky - origin.1 - 26, 26, 36));
+    }
+    avoid.extend(dungeon_map::reserved(run));
+    let bar = (!hud_in_band()).then(|| tray::bar_rect(run, focus, NATIVE_W, NATIVE_H)).flatten();
+    avoid.extend(bar);
+    let floor = bar.map_or(NATIVE_H as f32, |(_, top, _, _)| (top - 12) as f32);
+    kingdom::pointer_with(cv, (px - origin.0, py - origin.1), name, run.tick as u32, false, &avoid, floor)
+}
+
 pub(super) const CARRIED_SKULL_GAP: i32 = 5;
 
 fn skull_tags(img: &mut Img, run: &Run, focus: Option<u32>) {
@@ -120,3 +137,7 @@ fn skull_tags(img: &mut Img, run: &Run, focus: Option<u32>) {
         img.text(bx + 3, by + 2, &text, 'O');
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/render/arena__boss_arrow__tests.rs"]
+mod boss_arrow_tests;

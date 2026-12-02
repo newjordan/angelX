@@ -3,10 +3,16 @@
 //! its identity and the entire Run have reached the atomic checkpoint.
 use angel_delve::rules::{genie::Asked, phrasebook, Run, HZ};
 use serde_json::{Value, json};
-use std::{fs, io::Write, path::{Path, PathBuf}, sync::mpsc::{self, Receiver, SyncSender, TrySendError}, thread, time::Duration};
+use std::{fs, io::Write, path::{Path, PathBuf}, sync::mpsc::{self, Receiver, SyncSender, TrySendError}, thread, time::{Duration, Instant}};
 
 const MAX_FILE: u64 = 512 * 1024;
 const CHECKPOINT: &str = "run.json";
+/// A checkpoint at least this often by the wall clock while the host runs: the
+/// Run's own tick can stand still while the world goes on (11-20: a night lost
+/// five minutes, saved only when a wish happened to mark it dirty).
+const SAVE_EVERY: Duration = Duration::from_secs(3);
+const UNANSWERED: u64 = 300 * HZ as u64;
+const UNANSWERED_WHY: &str = "NO WISH-MAKER IS LISTENING TONIGHT: REFUNDED";
 
 #[derive(Clone)]
 struct Pending { nonce: u64, asked: Asked, name: String }
@@ -21,8 +27,11 @@ pub struct Night {
     pending: Vec<Pending>,
     next: u64,
     recovered: bool,
-    last_sent: u64,
+    sent_at: Option<Instant>,
     dirty: bool,
+    dir: PathBuf,
+    trace: bool,
+    waited: std::collections::HashMap<u64, u64>,
 }
 
 impl Night {
@@ -40,20 +49,26 @@ impl Night {
                 let pending = parse_pending(v.get("pending").ok_or("night checkpoint missing pending")?)?;
                 let next = v["next_nonce"].as_u64().ok_or("night checkpoint missing nonce")?;
                 if pending.iter().any(|p| p.nonce >= next) { return Err("night checkpoint invalid nonce".into()); }
-                Some((run, pending, next))
+                let used = outbox_most(dir).max(results_most(dir));
+                Some((run, pending, next.max(used + 1)))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("night checkpoint: {e}")),
         };
         let (tx, rx) = mpsc::sync_channel(1);
         let (reply, updates) = mpsc::sync_channel(32);
+        let floor = outbox_most(dir).max(results_most(dir));
         let dir = dir.to_path_buf();
+        let own_dir = dir.clone();
         let durable_pending = saved.as_ref().map(|(_, pending, _)| pending.clone()).unwrap_or_default();
         thread::Builder::new().name("delve-night-files".into()).spawn(move || worker(dir, rx, reply, durable_pending))
             .map_err(|e| format!("night worker: {e}"))?;
         let recovered = saved.is_some();
-        let (run, pending, next) = match saved { Some((r, p, n)) => (Some(r), p, n), None => (None, Vec::new(), 1) };
-        Ok((Self { to_worker: tx, from_worker: updates, pending, next, recovered, last_sent: 0, dirty: true }, run))
+        let (run, pending, next) = match saved {
+            Some((r, p, n)) => (Some(r), p, n),
+            None => (None, Vec::new(), floor + 1),
+        };
+        Ok((Self { to_worker: tx, from_worker: updates, pending, next, recovered, sent_at: None, dirty: true, dir: own_dir, trace: std::env::var_os("ANGEL_NIGHT_TRACE").is_some(), waited: Default::default() }, run))
     }
 
     pub fn tick(&mut self, run: &mut Run) {
@@ -80,14 +95,51 @@ impl Night {
                 Err(_) => break,
             }
         }
-        if self.dirty || run.tick.saturating_sub(self.last_sent) >= u64::from(HZ) * 3 {
+        let (keep, gone): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending).into_iter().partition(|p| run.asked.contains(&p.asked));
+        self.pending = keep;
+        for p in &gone {
+            if run.players.contains_key(&p.asked.knight) {
+                run.lamp_dropped(p.asked.knight, &p.asked.words);
+            }
+            self.dirty = true;
+        }
+        let now = run.tick;
+        let late: Vec<Pending> = self
+            .pending
+            .iter()
+            .filter(|p| now.saturating_sub(*self.waited.entry(p.nonce).or_insert(now)) >= UNANSWERED)
+            .cloned()
+            .collect();
+        for p in late {
+            let v = json!({"nonce": p.nonce, "asked": p.asked, "fail": UNANSWERED_WHY});
+            if settle(run, &p, &v) {
+                self.pending.retain(|q| q.nonce != p.nonce);
+                self.dirty = true;
+            }
+        }
+        let pending = &self.pending;
+        self.waited.retain(|n, _| pending.iter().any(|p| p.nonce == *n));
+        if self.dirty || self.sent_at.is_none_or(|at| at.elapsed() >= SAVE_EVERY) {
             let state = State { run: run.clone(), pending: self.pending.clone(), next: self.next };
             match self.to_worker.try_send(state) {
-                Ok(()) => { self.last_sent = run.tick; self.dirty = false; }
-                Err(TrySendError::Full(_)) => {},
+                Ok(()) => {
+                    if self.trace { eprintln!("night trace: sent run.tick={} phase={:?}", run.tick, run.phase); }
+                    self.sent_at = Some(Instant::now());
+                    self.dirty = false;
+                }
+                Err(TrySendError::Full(_)) => if self.trace { eprintln!("night trace: writer busy at run.tick={}", run.tick) },
                 Err(TrySendError::Disconnected(_)) => eprintln!("night writer stopped; checkpoint not saved"),
             }
         }
+    }
+
+    /// The last checkpoint, written here and now before the host goes (SIGTERM or
+    /// SIGINT): a stopped host never leaves the night older than its last tick.
+    pub fn final_save(&self, run: &Run) -> std::io::Result<()> {
+        let pending: Vec<Value> = self.pending.iter().map(|p| json!({"nonce":p.nonce,"asked":p.asked,"player":p.name})).collect();
+        let v = json!({"version":1,"run":run,"pending":pending,"next_nonce":self.next});
+        let bytes = serde_json::to_vec(&v).map_err(std::io::Error::other)?;
+        atomic_via(&self.dir.join(CHECKPOINT), &self.dir.join("run.json.final"), &bytes)
     }
 }
 
@@ -153,9 +205,41 @@ fn settle(run: &mut Run, p: &Pending, v: &Value) -> bool {
     true
 }
 
+fn compact_outbox(dir: &Path) -> std::collections::HashSet<u64> {
+    let mut published = std::collections::HashSet::new();
+    let outbox = dir.join("wishes.jsonl");
+    if let Ok(text) = fs::read_to_string(&outbox) {
+        let mut kept = String::new();
+        for line in text.lines() {
+            let nonce = serde_json::from_str::<Value>(line).ok().and_then(|v| v["nonce"].as_u64());
+            if nonce.is_none_or(|n| published.insert(n)) {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+        if kept.len() < text.len() && let Err(e) = atomic(&outbox, kept.as_bytes()) {
+            eprintln!("night outbox: {e}");
+        }
+    }
+    published
+}
+
+fn outbox_most(dir: &Path) -> u64 {
+    fs::read_to_string(dir.join("wishes.jsonl")).unwrap_or_default().lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["nonce"].as_u64()).max().unwrap_or(0)
+}
+
+fn results_most(dir: &Path) -> u64 {
+    fs::read_dir(dir.join("results")).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json")?.parse::<u64>().ok()).max().unwrap_or(0)
+}
+
 fn atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let mut f = fs::File::create(&tmp)?;
+    atomic_via(path, &path.with_extension("tmp"), bytes)
+}
+
+fn atomic_via(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = fs::File::create(tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     fs::rename(tmp, path)?;
@@ -173,7 +257,7 @@ fn bounded(path: &Path) -> Option<Vec<u8>> {
 
 fn worker(dir: PathBuf, rx: Receiver<State>, tx: SyncSender<Update>, mut durable_pending: Vec<Pending>) {
     let mut state: Option<State> = None;
-    let mut published = std::collections::HashSet::new();
+    let mut published = compact_outbox(&dir);
     let mut last_book = Vec::new();
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
@@ -221,11 +305,12 @@ mod tests {
 
     #[test]
     fn night_cosmetic_failure_does_not_refund_gameplay_wishes() {
+        angel_delve::scripted::install(angel_live::shipped::engine);
         let mut run = Run::new(7, 1, None);
         let asked = Asked {
             cosmetic: true, cosmetic_name: String::new(), knight: 1,
             words: "a look".into(), steps: 1, great: false, fills: false,
-            fairy: false, star: false, making: None, target: Default::default(),
+            fairy: false, star: false, spell: false, making: None, target: Default::default(),
         };
         run.asked.push(asked.clone());
         let before = serde_json::to_value(&run.players[&1]).unwrap();
@@ -242,7 +327,7 @@ mod tests {
         let asked = Asked {
             cosmetic: false, cosmetic_name: String::new(), knight: 1,
             words: "a wish".into(), steps: 1, great: false, fills: false,
-            fairy: false, star: false, making: None, target: Default::default(),
+            fairy: false, star: false, spell: false, making: None, target: Default::default(),
         };
         let pending = Pending { nonce: 7, asked: asked.clone(), name: "knight".into() };
         fs::write(dir.join("results/7.json"), json!({"nonce":7,"asked":asked,"fail":"no"}).to_string()).unwrap();
@@ -256,6 +341,27 @@ mod tests {
         }
         drop(send);
         handle.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_restart_does_not_publish_the_outbox_again_and_writes_its_duplicates_once() {
+        let dir = PathBuf::from("target").join(format!("night-outbox-test-{}", std::process::id()));
+        fs::create_dir_all(dir.join("results")).unwrap();
+        let asked = Asked {
+            cosmetic: false, cosmetic_name: String::new(), knight: 1,
+            words: "homing bullets".into(), steps: 1, great: false, fills: false,
+            fairy: false, star: false, spell: false, making: None, target: Default::default(),
+        };
+        let line = |n: u64| json!({"nonce": n, "asked": asked, "player": "knight"}).to_string();
+        let old: Vec<String> = [3, 3, 4, 3, 3, 4, 3].iter().map(|&n| line(n)).collect();
+        fs::write(dir.join("wishes.jsonl"), old.join("\n") + "\n").unwrap();
+        assert_eq!(outbox_most(&dir), 4, "a reset run's next nonce starts past these");
+        let published = compact_outbox(&dir);
+        assert_eq!(published, [3, 4].into_iter().collect(), "both known: a restart publishes neither again");
+        let text = fs::read_to_string(dir.join("wishes.jsonl")).unwrap();
+        let nonces: Vec<u64> = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["nonce"].as_u64().unwrap()).collect();
+        assert_eq!(nonces, vec![3, 4], "each wish once, in order");
         fs::remove_dir_all(dir).unwrap();
     }
 }

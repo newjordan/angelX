@@ -6,6 +6,7 @@ fn game(guest: Option<&str>) -> Run {
     for hero in run.players.values_mut() {
         hero.wishes = 3;
         hero.great_wishes = 0;
+        hero.spell_wish = false;
     }
     run
 }
@@ -133,10 +134,10 @@ fn an_open_plain_scroll_does_not_consume_a_later_super_wish() {
         (2, 1)
     );
     run.offer_wish(1, "unlearned super choice", None).unwrap();
-    assert!(run.players[&1].offer.as_ref().unwrap().great);
+    let super_choice = run.players[&1].offer.as_ref().unwrap().choices.iter().position(|c| c.take == crate::rules::genie::Take::Super).unwrap();
     run.players.get_mut(&1).unwrap().great_wishes = 0;
     let before = serde_json::to_value(&run.players[&1]).unwrap();
-    assert!(run.choose(1, 0).unwrap_err().contains("no longer held"));
+    assert!(run.choose(1, super_choice).unwrap_err().contains("no longer held"));
     assert_eq!(serde_json::to_value(&run.players[&1]).unwrap(), before);
 }
 

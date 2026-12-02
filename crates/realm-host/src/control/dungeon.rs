@@ -106,6 +106,16 @@ impl Session<'_> {
     pub fn collapse_dungeon(&mut self) {
         self.dungeon.exhibit_text = None;
         self.dungeon.activity_menu = None;
+        if self.dungeon.joined.is_none()
+            && self
+                .dungeon
+                .shooter
+                .as_ref()
+                .and_then(|run| run.players.get(&1))
+                .is_some_and(|h| h.wish_open && h.offer.is_none())
+        {
+            let _ = self.dungeon.shooter.command(GameCommand::DropOffer { player: 1 });
+        }
         if let Some((draft, cursor)) = self.dungeon.composer_draft.take() {
             self.cx.set_composer(draft, cursor);
         }
@@ -137,6 +147,32 @@ impl Session<'_> {
         } else {
             1
         };
+        // The typed wish line (no offer yet) rolls up on Esc too; before this
+        // its Esc fell through to the leave/collapse keys and trapped the host.
+        let wish_line_open = if let Some(joined) = &self.dungeon.joined {
+            joined
+                .with_latest(|run| {
+                    run.players
+                        .get(&me)
+                        .is_some_and(|h| h.wish_open && h.offer.is_none())
+                })
+                .unwrap_or(false)
+        } else {
+            self.dungeon
+                .shooter
+                .as_ref()
+                .and_then(|run| run.players.get(&me))
+                .is_some_and(|h| h.wish_open && h.offer.is_none())
+        };
+        if key.kind == event::KeyEventKind::Press && code == KeyCode::Esc && wish_line_open {
+            if self.dungeon.joined.is_some() {
+                self.tap_menu(me);
+            } else {
+                let _ = self.dungeon.shooter.command(GameCommand::DropOffer { player: me });
+            }
+            self.cx.redraw();
+            return true;
+        }
         if key.kind == event::KeyEventKind::Press && self.dungeon.wish_offer_open(me) {
             match code {
                 KeyCode::Esc => {
@@ -147,6 +183,30 @@ impl Session<'_> {
                     }
                     self.cx.redraw();
                     return true;
+                }
+                KeyCode::Enter if self.dungeon.joined.is_none() => {
+                    let pick = self
+                        .dungeon
+                        .shooter
+                        .as_ref()
+                        .and_then(|run| run.players.get(&me))
+                        .and_then(|h| {
+                            let len = h.offer.as_ref()?.choices.len();
+                            (len > 0).then(|| usize::from(h.wish_pick).min(len - 1))
+                        });
+                    if let Some(n) = pick {
+                        let picked = self.dungeon.shooter.command(GameCommand::ChooseOffer {
+                            player: me,
+                            index: n as u8,
+                        });
+                        self.dungeon.notice = match picked {
+                            Ok(GameReply::Chosen(name)) => format!("Granted: {name}."),
+                            Ok(_) => "Offer selection did not complete.".into(),
+                            Err(why) => why,
+                        };
+                        self.cx.redraw();
+                        return true;
+                    }
                 }
                 KeyCode::Char(c @ '1'..='3') if self.dungeon.joined.is_none() => {
                     let n = usize::from(c as u8 - b'1');
@@ -173,6 +233,10 @@ impl Session<'_> {
                 }
                 _ => {}
             }
+        }
+        // Never let hold_leave or activity_menu intercept keys while typing on the wish line.
+        if wish_line_open {
+            return false;
         }
         if let (KeyCode::Char(c), Some((picked, at))) = (code, self.dungeon.wish_picked)
             && c == picked

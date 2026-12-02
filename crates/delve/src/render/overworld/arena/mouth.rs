@@ -20,6 +20,9 @@ fn board() -> Img {
 }
 
 pub(super) fn draw(over: &mut Img, run: &Run, geo: &map::Geography, origin: (i32, i32)) -> Vec<(i32, i32, i32, i32)> {
+    if crate::world::plan::tabula() {
+        return Vec::new();
+    }
     let mut taken = Vec::new();
     for m in &MOUTHS {
         let Some(site) = geo.sites.iter().find(|s| s.room == m.room) else {

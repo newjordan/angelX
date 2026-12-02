@@ -117,7 +117,7 @@ impl Run {
             }
         }
         let room = &self.dungeon.rooms[self.at];
-        let grid = Grid { room, barred: true };
+        let grid = Grid { surface: room, barred: true, bog: true };
         let mut broken = false;
         for hole in &mut self.holes {
             let keeper = self.enemies.iter().find(|e| e.id == hole.owner && e.hp > 0);

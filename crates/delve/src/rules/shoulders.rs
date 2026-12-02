@@ -210,10 +210,7 @@ impl Run {
         for (&id, hero) in &mut self.players {
             hero.aloft = s.carried(id);
         }
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         self.shoulders.seat_riders(&grid, &mut self.players);
         let mut out = inputs.clone();
         for (&id, input) in &mut out {
@@ -271,10 +268,7 @@ impl Run {
             }
         }
         self.topple();
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         self.shoulders.seat_riders(&grid, &mut self.players);
         for t in self.shoulders.rearm.values_mut() {
             *t = t.saturating_sub(1);
@@ -346,7 +340,7 @@ impl Run {
         let Some(at) = self.players.get(&carrier).map(|h| (h.x, h.y)) else {
             return;
         };
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let mut taken: Vec<(f32, f32)> = vec![at];
         for &rider in riders {
             let Some(hero) = self.players.get_mut(&rider) else {
@@ -370,7 +364,7 @@ impl Run {
             let place = flight.place();
             if let Some(hero) = self.players.get_mut(&flight.knight) {
                 let room = &self.dungeon.rooms[at];
-                let grid = Grid { room, barred };
+                let grid = Grid { surface: room, barred, bog: true };
                 let was = (hero.x, hero.y);
                 (hero.x, hero.y) = grid.halted(was, (place.0 - was.0, place.1 - was.1));
             }
@@ -391,7 +385,7 @@ impl Run {
         let at = self.at;
         if let Some(hero) = self.players.get_mut(&id) {
             let room = &self.dungeon.rooms[at];
-            let grid = Grid { room, barred };
+            let grid = Grid { surface: room, barred, bog: true };
             let was = (hero.x, hero.y);
             (hero.x, hero.y) = grid.halted(was, (x - was.0, y - was.1));
             hero.aloft = false;
@@ -407,7 +401,7 @@ impl Run {
         let struck = aoe::strike(&mut self.enemies, (x, y), SLAM_DAMAGE, |e| {
             !e.dormant && (e.x - x).hypot(e.y - y) <= SLAM_REACH + e.radius()
         });
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let mut heavy = false;
         for (i, dealt) in struck {
             let enemy = &mut self.enemies[i];
@@ -502,7 +496,7 @@ impl Run {
         };
         let from = (carrier.x, carrier.y);
         let way = if carrier.aim_x.hypot(carrier.aim_y) < 1e-3 { (1.0, 0.0) } else { unit(carrier.aim_x, carrier.aim_y) };
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let to = landing(&grid, from, way, THROW_REACH);
         let reach = (to.0 - from.0).hypot(to.1 - from.1);
         let ticks = ((THROW_TICKS as f32 * reach / THROW_REACH).round() as u32).clamp(THROW_LEAST, THROW_TICKS);
@@ -521,7 +515,7 @@ impl Run {
 
 fn ground_at(grid: &Grid, (x, y): (f32, f32)) -> bool {
     let r = HERO_RADIUS;
-    let (w, h) = (grid.room.width(), grid.room.height());
+    let (w, h) = (grid.room().width(), grid.room().height());
     [(-r, -r), (r, -r), (-r, r), (r, r)].into_iter().all(|(dx, dy)| {
         let (px, py) = (x + dx, y + dy);
         px > 0.0 && py > 0.0 && px < w && py < h && grid.tile_at(px, py).ground()
@@ -530,7 +524,7 @@ fn ground_at(grid: &Grid, (x, y): (f32, f32)) -> bool {
 
 pub(super) fn landing(grid: &Grid, from: (f32, f32), way: (f32, f32), reach: f32) -> (f32, f32) {
     let steps = (reach / 0.25).ceil().max(1.0) as u32;
-    let (w, h) = (grid.room.width(), grid.room.height());
+    let (w, h) = (grid.room().width(), grid.room().height());
     let mut best = from;
     for i in 1..=steps {
         let d = reach * i as f32 / steps as f32;

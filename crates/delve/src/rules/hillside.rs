@@ -89,12 +89,14 @@ fn copy_name(id: &str) -> String {
 
 const DEFENCES: [&str; 4] = ["palisade", "wood-gate", "watchtower", "brazier"];
 
+const LATE: [&str; 1] = ["store-shed"];
+
 pub fn tools() -> &'static [Tool] {
     static TOOLS: std::sync::OnceLock<Vec<Tool>> = std::sync::OnceLock::new();
     TOOLS.get_or_init(|| {
         let c = catalog();
         let mut v = vec![Tool::Road];
-        v.extend(c.hillside_menu.iter().filter(|id| !DEFENCES.contains(&id.as_str())).map(|id| Tool::Plan(id.as_str())));
+        v.extend(c.hillside_menu.iter().filter(|id| !DEFENCES.contains(&id.as_str()) && !LATE.contains(&id.as_str())).map(|id| Tool::Plan(id.as_str())));
         v.extend([LineKind::Rope, LineKind::Chute, LineKind::Barge].into_iter().filter(|k| c.lines.contains_key(k.key())).map(Tool::Line));
         v.extend(Piece::ALL.into_iter().filter(|p| c.rollers.contains_key(p.key())).map(Tool::Roller));
         if c.lines.contains_key("tram") {
@@ -104,6 +106,7 @@ pub fn tools() -> &'static [Tool] {
         v.extend(crate::kingdom::ghosts::COPY_NAMES.iter().map(|n| Tool::Pattern(*n)));
         v.extend(c.hillside_menu.iter().filter(|id| DEFENCES.contains(&id.as_str())).map(|id| Tool::Plan(id.as_str())));
         v.push(Tool::Mend);
+        v.extend(c.hillside_menu.iter().filter(|id| LATE.contains(&id.as_str())).map(|id| Tool::Plan(id.as_str())));
         v
     })
 }
@@ -303,6 +306,10 @@ pub fn ghost(board: &Board, k: &Kingdom) -> Ghost {
             }
             if c.plans[*id].swape > 0 {
                 g.note += &format!("  FACING {}", facing(board).name().to_uppercase());
+            }
+            if c.plans[*id].storage > 0 && g.verdict != Verdict::Refused {
+                let joined = k.touches_camp_road(g.rect);
+                g.note += &format!("  STORES +{}{}", c.plans[*id].storage, if joined { "" } else { " ONCE A ROAD JOINS IT" });
             }
         }
         Tool::Roller(piece) => {

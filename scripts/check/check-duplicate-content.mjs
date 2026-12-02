@@ -136,6 +136,22 @@ export const DEFAULT_RULES = [
     min_members: 2,
   },
   {
+    id: 'frozen-evidence-snapshots',
+    reason:
+      'The 11-12 improvement loop and the 10-31 Mage experiments keep their evidence as frozen copies of the files they measured (control and candidate trees, receipts, exit codes) under `reports/`, which never ships. A copy there matching the live file, or another snapshot, is the record working as intended. Only these two archives are named, so a duplicate anywhere else still fails.',
+    some_match: ['reports/angelx-improvements-20261112/**', 'reports/mage-grok47-*/**'],
+    min_members: 2,
+  },
+  {
+    id: 'propbake-out-and-cave-props',
+    reason:
+      'A cave prop baked by `tools/propbake/bake.js` lands in its default output folder `tools/propbake/out/` and the same bake is copied into `crates/delve/assets/cave_props/`, which the game loads. Naming the exact pairs keeps any other duplicate between the two a hard failure.',
+    exact_paths: [
+      ['crates/delve/assets/cave_props/orechunk-tints.ink', 'tools/propbake/out/orechunk-tints.ink'],
+      ['crates/delve/assets/cave_props/windlass-turning.ink', 'tools/propbake/out/windlass-turning.ink'],
+    ],
+  },
+  {
     id: 'retained-portrait-generation',
     reason:
       'Retired portrait generations kept as original artwork (see cockpit/assets/agents/README.md). The current renderer selects the helms pose sheets, so these legacy PNGs are inert. `codex-active.png` and `codex-neutral.png` are byte-identical, which means one label of that retired generation is a copy rather than a distinct pose; art triage owns that call. Naming the exact pair keeps a future asset duplicate a hard failure.',

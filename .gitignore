@@ -44,3 +44,6 @@ delve/build/
 
 # Raw Dwarf Fortress export (tools/angelx-kingdom-export.lua); regenerated from the live fort, not committed
 expansions/bomrekedan/df-export/
+
+# test and review stills written by delve tests and tools (ANGEL_CREATOR_SHOTS, wishfx, sprite-rig)
+.we-out/

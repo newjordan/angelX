@@ -168,7 +168,8 @@ fn the_gauge_fills_by_grade_and_tier_and_a_super_wish_counts_double() {
     let volley = phrasebook::get("volley").unwrap();
     let mut run = holding(1, 1);
     run.offer_wish(1, "volley", Some(&volley)).unwrap();
-    run.choose(1, 0).unwrap();
+    assert_eq!(run.players[&1].offer.as_ref().unwrap().choices[1].take, genie::Take::Super);
+    run.choose(1, 1).unwrap();
     assert_eq!(run.genie.freedom, genie::freedom_of(None, 1, true));
     let mut run = holding(1, 0);
     run.offer_wish(1, "volley", Some(&volley)).unwrap();
@@ -195,7 +196,7 @@ fn freeing_the_genie_needs_a_full_gauge_and_a_super_wish() {
     assert!(run.genie.free());
     assert_eq!(run.players[&1].great_wishes, 0, "the super wish is spent");
     assert_eq!(run.players[&1].wishes, 1, "the plain one is kept");
-    assert_eq!(run.floor_wishes(), genie::FREED_FLOOR_WISHES, "his thanks: a wish more each floor");
+    assert_eq!(run.floor_wishes(), genie::FREED_FLOOR_WISHES, "freed, every floor still gives 3, as his screen says");
     assert!(run.cues.iter().any(|c| c == "genie_free"));
     assert!(run.offer_wish(1, genie::FREE_WORDS, None).is_err(), "free once");
 }

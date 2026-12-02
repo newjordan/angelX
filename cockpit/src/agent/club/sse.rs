@@ -385,6 +385,10 @@ impl StreamAccumulator {
         self
     }
 
+    pub(crate) fn reasoning_text(&self) -> &str {
+        &self.reasoning
+    }
+
     fn marker_gate(&mut self) -> bool {
         *self.markers_on.get_or_insert_with(marker_splitting_enabled)
     }

@@ -415,6 +415,18 @@ pub trait Club: Send + Sync {
         None
     }
 
+    /// Record token/cache usage reported by an unmodified external harness
+    /// (such as `agy acp`) onto its UI route seat.
+    fn record_external_usage(
+        &self,
+        _input: u64,
+        _output: u64,
+        _reasoning: u64,
+        _cached_read: u64,
+        _cached_write: u64,
+    ) {
+    }
+
     /// Tool-enabled chat. Default impl ignores tools and treats the latest user
     /// message as a prompt — so simple clubs (the practice swing) work inside the agent
     /// loop, they just never call tools. Real clubs override this.

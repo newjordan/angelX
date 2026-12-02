@@ -85,7 +85,7 @@
       "half_cell_coverage": 19,
       "opaque_pixels": 228,
       "piece": 1,
-      "sha256": "b1cd6e58b439565a3526e1cc9c410e011df2f2c442fccf22e7817ba07f99303a",
+      "sha256": "1a234690aa93e1f43c72cc10acdb6a8ff44d19816fcbbda2ab90081d3777196d",
       "source_scale": 0.10631229235880399,
       "state": "jackpot-0"
     },
@@ -104,7 +104,7 @@
       "half_cell_coverage": 48,
       "opaque_pixels": 596,
       "piece": 4,
-      "sha256": "3fffd5fa30f35e29093196a46af6088b28d54f5f5a74216c0e830f4e5549aecd",
+      "sha256": "821a61f0344de21fd4a9d5adc43d48ec6203a67967b500087d0d9bfe54c5758d",
       "source_scale": 0.10631229235880399,
       "state": "jackpot-1"
     },
@@ -123,7 +123,7 @@
       "half_cell_coverage": 37,
       "opaque_pixels": 431,
       "piece": 8,
-      "sha256": "d90ab0e2a91a14b23902e7481c5ee6d6c861dc1c3b257f46f897228a5e2aa2d6",
+      "sha256": "2f1153a3fca991a79bba064baf7ddbab23b93294ef5ec920a9df936704ac76d1",
       "source_scale": 0.10631229235880399,
       "state": "jackpot-2"
     },
@@ -142,7 +142,7 @@
       "half_cell_coverage": 14,
       "opaque_pixels": 135,
       "piece": 11,
-      "sha256": "74ed42ff15c32700a820f2555f06f4bdb87cffee445ab6cebb6d913e152f8324",
+      "sha256": "7fc70e08861e167e3711be56fa04129f6f1d31e3167c6c454907556c5127330d",
       "source_scale": 0.10631229235880399,
       "state": "jackpot-3"
     },
@@ -313,7 +313,7 @@
       "half_cell_coverage": 19,
       "opaque_pixels": 228,
       "piece": 1,
-      "sha256": "b1cd6e58b439565a3526e1cc9c410e011df2f2c442fccf22e7817ba07f99303a",
+      "sha256": "1a234690aa93e1f43c72cc10acdb6a8ff44d19816fcbbda2ab90081d3777196d",
       "source_scale": 0.10631229235880399,
       "state": "jackpot-0"
     },
@@ -332,7 +332,7 @@
       "half_cell_coverage": 48,
       "opaque_pixels": 596,
       "piece": 4,
-      "sha256": "3fffd5fa30f35e29093196a46af6088b28d54f5f5a74216c0e830f4e5549aecd",
+      "sha256": "821a61f0344de21fd4a9d5adc43d48ec6203a67967b500087d0d9bfe54c5758d",
       "source_scale": 0.10631229235880399,
       "state": "jackpot-1"
     },
@@ -351,7 +351,7 @@
       "half_cell_coverage": 37,
       "opaque_pixels": 431,
       "piece": 8,
-      "sha256": "d90ab0e2a91a14b23902e7481c5ee6d6c861dc1c3b257f46f897228a5e2aa2d6",
+      "sha256": "2f1153a3fca991a79bba064baf7ddbab23b93294ef5ec920a9df936704ac76d1",
       "source_scale": 0.10631229235880399,
       "state": "jackpot-2"
     },
@@ -370,7 +370,7 @@
       "half_cell_coverage": 14,
       "opaque_pixels": 135,
       "piece": 11,
-      "sha256": "74ed42ff15c32700a820f2555f06f4bdb87cffee445ab6cebb6d913e152f8324",
+      "sha256": "7fc70e08861e167e3711be56fa04129f6f1d31e3167c6c454907556c5127330d",
       "source_scale": 0.10631229235880399,
       "state": "jackpot-3"
     },

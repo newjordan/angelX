@@ -13,14 +13,18 @@ fn swinging() -> BTreeMap<u32, Input> {
     BTreeMap::from([(1, Input { swing: true, ..Default::default() })])
 }
 fn swing(run: &mut Run, n: u32) {
-    let mut seen = 0;
-    for _ in 0..n * 40 {
-        run.step(&swinging());
-        let h = &run.players[&1];
-        if h.sword && h.swing == 8 {
-            seen += 1;
-            if seen == n {
-                return;
+    for _ in 0..n {
+        if let Some(&(_, last)) = run.kingdom.woods.rhythm.get(&1) {
+            while run.tick <= last + crate::rules::timber::LOSE_AFTER + 1 {
+                release(run);
+            }
+        }
+        release(run);
+        for _ in 0..40 {
+            run.step(&swinging());
+            let h = &run.players[&1];
+            if h.sword && h.swing == 8 {
+                break;
             }
         }
     }
@@ -186,4 +190,83 @@ fn yard_stacks_never_exceed_the_tier() {
         y.stack("tufa", 1);
     }
     assert_eq!(y.held(), 16);
+}
+
+#[test]
+fn on_the_beat_a_block_parts_in_two_swings_and_a_hot_streak_may_find_a_gem() {
+    use crate::rules::timber::FELL_BEAT;
+    let (mut run, d) = won();
+    at(&mut run, 1, d.x, d.y);
+    swing(&mut run, 1);
+    let first = run.kingdom.woods.rhythm[&1].1;
+    while run.tick + 1 < first + FELL_BEAT {
+        release(&mut run);
+    }
+    for _ in 0..40 {
+        run.step(&swinging());
+        if run.players[&1].swing == 8 {
+            break;
+        }
+    }
+    assert_eq!(run.block_of(1), Some("limestone"), "a clean blow parts the block early");
+    assert_eq!(run.kingdom.stir.grade, crate::rules::timber::Cut::Clean as u8);
+    assert!(run.kingdom.stir.valid());
+}
+
+#[test]
+fn a_gem_rides_in_the_block_and_pays_at_the_stockyard_more_for_strides_flat_at_the_stair_and_is_lost_with_it() {
+    let (mut run, _) = won();
+    run.home.stockyard.stone.clear();
+    run.players.get_mut(&1).unwrap().block = Some("limestone".into());
+    run.kingdom.woods.gems.insert(1, 10);
+    let coin = run.home.stockyard.coin;
+    run.stock_block(1);
+    assert!(run.players[&1].block.is_none(), "set down");
+    assert_eq!(run.home.stockyard.coin, coin + 10);
+    assert!(run.kingdom.woods.gems.is_empty());
+    run.home.stockyard.stone.clear();
+    run.players.get_mut(&1).unwrap().block = Some("limestone".into());
+    run.kingdom.woods.gems.insert(1, 10);
+    run.kingdom.woods.relay.insert(1, (3, run.tick, (0, 0)));
+    let coin = run.home.stockyard.coin;
+    run.stock_block(1);
+    assert!(run.home.stockyard.coin >= coin + 20, "two strides: twice the gem ({} more)", run.home.stockyard.coin - coin);
+    run.home.stockyard.stone.clear();
+    run.players.get_mut(&1).unwrap().block = Some("limestone".into());
+    run.kingdom.woods.gems.insert(1, 10);
+    run.kingdom.woods.relay.insert(1, (5, run.tick, (0, 0)));
+    let coin = run.home.stockyard.coin;
+    run.stock_blocks_at_the_stair();
+    assert_eq!(run.home.stockyard.coin, coin + 10, "the stair pays the gem flat");
+    run.kingdom.woods.gems.insert(1, 10);
+    run.players.get_mut(&1).unwrap().block = None;
+    release(&mut run);
+    assert!(run.kingdom.woods.gems.is_empty(), "no block, no gem");
+    assert!(run.found_line().is_some_and(|l| l.contains("WORTH 10")), "said with its worth: {:?}", run.found_line());
+}
+
+#[test]
+fn a_gem_moves_with_the_block_when_a_friend_takes_it() {
+    let (mut run, d) = won();
+    run.join_seat(2, "Knight 2");
+    if let Some(h) = run.players.get_mut(&2) {
+        (h.stone, h.idle, h.away) = (false, false, false);
+    }
+    at(&mut run, 1, d.x, d.y);
+    at(&mut run, 2, d.x + 1.0, d.y);
+    run.players.get_mut(&1).unwrap().block = Some("limestone".into());
+    run.kingdom.woods.gems.insert(1, 9);
+    release(&mut run);
+    run.step(&BTreeMap::from([(2, Input { interact: true, ..Default::default() })]));
+    assert_eq!(run.block_of(2), Some("limestone"));
+    assert_eq!(run.kingdom.woods.gems.get(&2), Some(&9), "the gem went with it");
+    assert!(!run.kingdom.woods.gems.contains_key(&1));
+}
+
+#[test]
+fn a_cut_block_slows_its_carrier_half_as_much_as_it_did() {
+    assert!((1.0 - BLOCK_PACE - 0.19).abs() < 1e-6);
+    assert!((1.0 - crate::rules::hands::PACE_STONE - 0.19).abs() < 1e-6);
+    assert!((1.0 - crate::rules::hands::PACE_MORTAR - 0.10).abs() < 1e-6);
+    assert!(crate::rules::hands::PACE_MORTAR > crate::rules::hands::PACE_STONE);
 }

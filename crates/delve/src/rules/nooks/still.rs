@@ -80,7 +80,16 @@ impl Run {
                 }
                 (0, 1) => {
                     let hero = self.players.get_mut(&id).unwrap();
-                    if hero.hand.len() < cards::HAND {
+                    let card = special.unwrap().0;
+                    if card == super::super::flask::POTION {
+                        if hero.flask_full() {
+                            hero.hp = (hero.hp + SPLASH_MEND).min(hero.max_hp);
+                            serving_message(pair, nook.brews[&id], true)
+                        } else {
+                            hero.pour_potion();
+                            "A HEALING POTION, POURED INTO YOUR FLASK!"
+                        }
+                    } else if hero.hand.len() < cards::HAND {
                         hero.hand.push(special.unwrap().0.into());
                         serving_message(pair, nook.brews[&id], false)
                     } else {
@@ -135,6 +144,7 @@ mod tests {
             let mut nook = Nook::default();
             let hero = run.players.get_mut(&1).unwrap();
             hero.hand.clear();
+            hero.flask = 0;
             hero.carried.add(JARS[a].1, 3);
             hero.carried.add(JARS[b].1, 3);
             for j in [a, b, a, b] {
@@ -146,11 +156,14 @@ mod tests {
             assert_eq!(nook.brews[&1], BREWS);
             assert_eq!(nook.score[&1], 2);
             assert_eq!(run.players[&1].hand.last().unwrap(), reward);
-            assert_eq!(run.players[&1].hand.len(), if (a, b) == (0, 2) { 1 } else { 2 });
+            assert_eq!(run.players[&1].hand.len(), if (a, b) == (1, 2) { 2 } else { 1 });
+            if (a, b) == (0, 1) {
+                assert!(run.players[&1].flask >= super::super::flask::POUR);
+            }
             let before = run.players[&1].carried.clone();
             run.tick_still(&mut nook, 1 << 1);
             assert_eq!(run.players[&1].carried, before);
-            assert_eq!(run.players[&1].hand.len(), if (a, b) == (0, 2) { 1 } else { 2 });
+            assert_eq!(run.players[&1].hand.len(), if (a, b) == (1, 2) { 2 } else { 1 });
             assert_eq!(run.found.as_ref().unwrap().2, "SHE SAYS: ENOUGH.");
         }
     }

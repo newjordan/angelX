@@ -369,10 +369,7 @@ impl Run {
                 continue;
             };
             if c.room != self.at || c.depth != self.dungeon.depth {
-                let grid = Grid {
-                    room: &self.dungeon.rooms[self.at],
-                    barred: self.barred(),
-                };
+                let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
                 (c.body.x, c.body.y) = hireling::beside(&grid, (hero.x, hero.y));
                 c.room = self.at;
                 c.depth = self.dungeon.depth;
@@ -398,10 +395,7 @@ impl Run {
                     });
                 if let Some((x, y)) = skull {
                     let (ux, uy) = unit(x - c.body.x, y - c.body.y);
-                    let grid = Grid {
-                        room: &self.dungeon.rooms[self.at],
-                        barred: self.barred(),
-                    };
+                    let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
                     (c.body.x, c.body.y) = grid.slide(
                         (c.body.x, c.body.y),
                         (ux * HERO_SPEED * DT, uy * HERO_SPEED * DT),
@@ -686,10 +680,7 @@ pub fn valid(run: &Run) -> bool {
 
 impl Run {
     pub(super) fn countryside_squires_follow(&mut self) {
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         for c in &mut self.countryside_squires {
             if let Some(h) = self.players.get(&c.owner) {
                 (c.body.x, c.body.y) = hireling::beside(&grid, (h.x, h.y));

@@ -296,7 +296,8 @@ fn the_hod_carries_slower_for_the_weight_and_a_load_climbs_to_the_wall() {
     step(&mut run, &[(1, Input { interact: true, ..Default::default() })]);
     assert_eq!(run.hands.seats[&1].carry, Carry::Stone);
     assert_eq!(run.hands.yard.cut, 1);
-    assert!(run.hands.pace(1) < 0.7, "a stone is a weight: {}", run.hands.pace(1));
+    assert!(run.hands.pace(1) < 0.85, "a stone is a weight: {}", run.hands.pace(1));
+    assert_eq!(run.hands.pace(1), hands::PACE_STONE);
     assert_eq!(Tool::unpack(run.players[&1].tool).map(|(t, l)| (t, l)), Some((Tool::Hod, 1)), "the stone is on the hod in the figure");
     stand(&mut run, 1, hands::stone_at(castle(), start));
     let held = Input { interact: true, ..Default::default() };
@@ -967,4 +968,72 @@ fn a_knight_sets_a_stone_a_raid_knocked_out_where_it_stood_before_any_new_stone(
     assert!(site.is_true(hole), "a true set is stored, for the new stone");
     assert!(site.stands(hole) && site.valid());
     assert_eq!((run.hands.yard.course, run.hands.yard.mortar), (2, 2), "a stone and a dab spent");
+}
+
+#[test]
+fn a_block_of_granite_masoned_at_the_banker_becomes_granite_bricks_that_count_toward_the_yard() {
+    let mut run = party(2);
+    run.teach_trade(1, Trade::BankerMason, 1);
+    run.teach_trade(2, Trade::Labourer, 1);
+    let bench = life::BANKERS[0];
+    stand(&mut run, 1, [bench[0], bench[1] + 1.15]);
+    stand(&mut run, 2, FAR);
+    stock(&mut run, 0, 0, 0, 0);
+    assert_eq!(Stone::of_rock("freestone"), Some(Stone::Granite));
+    run.players.get_mut(&1).expect("a knight").block = Some("freestone".into());
+    let prompt = run.hand_prompt(1).expect("a line at the banker");
+    assert!(prompt.contains("MASON YOUR FREESTONE BLOCK INTO GRANITE"), "{prompt}");
+    run.hands.yard.acc = [0; 8];
+    for _ in 0..400 {
+        let input = striker(&run, 1);
+        step(&mut run, &[(1, input)]);
+        if run.hands.yard.cut > 0 {
+            break;
+        }
+    }
+    assert!(run.players[&1].block.is_none(), "the block left the knight's back for the banker");
+    assert_eq!(run.hands.yard.cut, 1, "it counts toward the yard's cut stone");
+    assert_eq!(run.hands.yard.bricks_of(Stone::Granite), 1);
+    assert!(run.hands.seats[&1].said.as_ref().is_some_and(|(_, t)| t.contains("GRANITE") && t.contains("FOR THE YARD")), "{:?}", run.hands.seats[&1].said);
+    run.home.stockyard.stack("freestone", 1);
+    run.hands.yard.acc = [0; 8];
+    for _ in 0..400 {
+        let input = striker(&run, 1);
+        step(&mut run, &[(1, input)]);
+        if run.hands.yard.cut > 1 {
+            break;
+        }
+    }
+    assert_eq!((run.home.stockyard.held(), run.hands.yard.cut), (0, 2));
+    assert_eq!(run.hands.yard.bricks_of(Stone::Granite), 2);
+    run.home.stockyard.stack("rubble", 1);
+    run.hands.yard.acc = [0; 8];
+    for _ in 0..400 {
+        let input = striker(&run, 1);
+        step(&mut run, &[(1, input)]);
+        if run.hands.yard.cut > 2 {
+            break;
+        }
+    }
+    assert_eq!((run.hands.yard.cut, run.hands.yard.bricks.values().sum::<u32>()), (3, 2));
+    stand(&mut run, 1, FAR);
+    stand(&mut run, 2, life::YARD);
+    run.hands.yard.acc = [0; 8];
+    let mut taken = 0;
+    for k in 0..12 {
+        step(&mut run, &[(2, Input { interact: k % 2 == 0, ..Default::default() })]);
+        if run.hands.seats[&2].carry == Carry::Stone {
+            taken += 1;
+            assert!(run.hands.yard.bricks.values().sum::<u32>() <= run.hands.yard.cut);
+            run.hands.seats.get_mut(&2).expect("hand").carry = Carry::Nothing;
+        }
+        if taken == 2 {
+            break;
+        }
+    }
+    assert_eq!(taken, 2, "two stones on the hod");
+    assert_eq!((run.hands.yard.cut, run.hands.yard.bricks_of(Stone::Granite)), (1, 1));
+    assert!(run.hands.valid());
+    let back: Run = serde_json::from_value(serde_json::to_value(&run).expect("writes")).expect("reads");
+    assert_eq!(back.hands.yard.bricks, run.hands.yard.bricks);
 }

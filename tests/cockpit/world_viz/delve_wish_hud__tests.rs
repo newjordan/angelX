@@ -26,7 +26,7 @@ fn wish_counts_remain_in_compact_cells_for_all_four_knights() {
             let hud = run.hud(id, &Keys::FIRST).unwrap();
             let rows = lines(&hud, GOLD, &format!("P{id}"), 24, compact);
             let text: Vec<String> = rows.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-            assert_eq!(text[2], if id == 4 { "wishes 3: T wish" } else { "wishes 4: T super wish" });
+            assert_eq!(text[2], if id == 4 { "wishes 3: T wish" } else { "wishes 4: T wish" }, "the super wish is named only once the plain wishes are gone");
         }
     }
 }

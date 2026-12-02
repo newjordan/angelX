@@ -262,7 +262,8 @@ impl Run {
             let offer = camp.offers[index];
             let full = match offer.goods {
                 Goods::Bomb => hero.bombs >= hero.bomb_limit(),
-                Goods::Potion | Goods::Scroll => hero.hand.len() >= cards::HAND,
+                Goods::Potion => hero.flask_full(),
+                Goods::Scroll => hero.hand.len() >= cards::HAND,
             };
             let have = if surface {
                 self.treasury.get(Spoil::Gold)
@@ -282,7 +283,9 @@ impl Run {
                 hero.carried.take(&price);
                 match offer.goods {
                     Goods::Bomb => hero.give_bombs(1),
-                    Goods::Potion => hero.hand.push("potion".into()),
+                    Goods::Potion => {
+                        hero.pour_potion();
+                    }
                     Goods::Scroll => hero.hand.push("thunder-scroll".into()),
                 }
                 Sale::Bought
@@ -302,7 +305,8 @@ impl Run {
         let hero = self.players.get(&p.knight)?;
         let full = match offer.goods {
             Goods::Bomb => hero.bombs >= hero.bomb_limit(),
-            Goods::Potion | Goods::Scroll => hero.hand.len() >= cards::HAND,
+            Goods::Potion => hero.flask_full(),
+            Goods::Scroll => hero.hand.len() >= cards::HAND,
         };
         (!full).then_some(offer.gold)
     }
@@ -340,7 +344,10 @@ impl Run {
         };
         match goods {
             Goods::Bomb if hero.bombs < hero.bomb_limit() => hero.give_bombs(1),
-            Goods::Potion | Goods::Scroll if hero.hand.len() < cards::HAND => {
+            Goods::Potion if !hero.flask_full() => {
+                hero.pour_potion();
+            }
+            Goods::Scroll if hero.hand.len() < cards::HAND => {
                 let Some(card) = card else {
                     return false;
                 };
@@ -375,7 +382,12 @@ mod merge_tests {
         assert_eq!(run.players[&1].bombs, 6);
         assert!(!run.deliver_peddled(purchase, Goods::Bomb, None, false));
         assert_eq!(run.players[&1].bombs, 6);
-        assert!(run.deliver_peddled(purchase, Goods::Potion, Some("bound-potion".into()), false));
-        assert_eq!(run.players[&1].hand.last().map(String::as_str), Some("bound-potion"));
+        assert!(run.deliver_peddled(purchase, Goods::Scroll, Some("bound-scroll".into()), false));
+        assert_eq!(run.players[&1].hand.last().map(String::as_str), Some("bound-scroll"));
+        run.players.get_mut(&1).unwrap().flask = 0;
+        assert!(run.deliver_peddled(purchase, Goods::Potion, Some("potion".into()), false));
+        assert_eq!(run.players[&1].flask, super::super::flask::POUR);
+        run.players.get_mut(&1).unwrap().flask = super::super::flask::FULL;
+        assert!(!run.deliver_peddled(purchase, Goods::Potion, Some("potion".into()), false));
     }
 }

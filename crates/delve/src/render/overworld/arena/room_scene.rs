@@ -573,6 +573,10 @@ fn pastime_scene(run: &Run, w: i32, h: i32, focus: Option<u32>) -> Option<RoomSc
 }
 
 pub fn scene_for(run: &Run, w: i32, h: i32, focus: Option<u32>) -> RoomScene {
+    super::super::cave_seat::warm_mouth(run, focus);
+    if focus.is_some_and(|id| run.caves.inside(id)) {
+        return RoomScene::flat(frame_for(run, w, h, focus));
+    }
     if industry::showing(run, focus) || industry::frontier(run) { return RoomScene::flat(frame_for(run, w, h, focus)); }
     super::paintings::with_hd(super::paintings::hd_floor(run.floor()), || scene_here(run, w, h, focus))
 }

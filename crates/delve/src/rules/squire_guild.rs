@@ -254,7 +254,7 @@ impl Run {
         let _ = self.record_squire_command(Command::Depart);
         self.squire_guild.menus.clear(); self.squire_guild.marks.clear();
         self.minions.raised.retain(|m| !m.kind.guild_squire());
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: true };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         for (&id, hero) in &self.players {
             if hero.absent { continue; }
             let Some(s) = self.home.squire_guild.rosters.get(&hero.name).and_then(|r| r.members.iter().find(|s| Some(s.id) == r.active)) else { continue; };
@@ -319,7 +319,7 @@ impl Run {
                     let living = ally.summoner.and_then(|id| self.players.get(&id)).filter(|h| h.hp > 0).or_else(|| self.players.values().find(|h| h.hp > 0 && !h.absent)).map(|h| (h.x,h.y));
                     if let (Some((id,at)),Some(to)) = (skull,living) {
                         let (ux,uy) = unit(to.0-at.0,to.1-at.1);
-                        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+                        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
                         let at = grid.slide(at,(ux*1.5,uy*1.5),HERO_RADIUS,Mover::Hero);
                         self.players.get_mut(&id).unwrap().skull_at = Some(at);
                         ally.cooldown = ally.cooldown.max(HZ/3);

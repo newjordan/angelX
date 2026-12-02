@@ -936,11 +936,22 @@ pub(super) fn deposits(im: &mut Img, run: &Run, focus: Option<u32>) {
             raided: stir.raiding(&d.id),
             tick: run.tick,
         };
+        let struck_age = st.struck;
         seams::paint(im, d.seam.face(), d.seam.grade(), seam_seed(&d.id), x, y + 4, st);
+        if secured {
+            crate::render::overworld::woods_art::work_feedback(im, run, focus, (x, y - 4), (d.x, d.y), crate::rules::quarrying::CUT_REACH, struck_age, stir.grade);
+        }
     }
 }
 pub(super) fn plate_place(x: i32, y: i32, w: i32, h: i32, view_w: i32) -> (i32, i32) {
     ((x - w / 2).clamp(2, (view_w - w - 2).max(2)), (y - 30 - h).max(2))
+}
+
+/// Foes awake and close enough to the knight to be fighting them.
+fn fight_near(run: &Run, hero: &crate::rules::Hero) -> bool {
+    run.enemies.iter().any(|e| {
+        e.hp > 0 && !e.dormant && e.kind != crate::rules::EnemyKind::Dummy && e.age >= crate::rules::TELEGRAPH && (e.x - hero.x).hypot(e.y - hero.y) < 18.0
+    })
 }
 
 pub(super) fn plates(im: &mut Img, run: &Run, focus: Option<u32>) {
@@ -970,8 +981,12 @@ pub(super) fn plates(im: &mut Img, run: &Run, focus: Option<u32>) {
                 "RAIDERS HOLD THE FACE"
             } else if stir.cut.get(&d.id).copied().unwrap_or(0) >= crate::rules::stir::FACE_BLOCKS {
                 "WORKED OUT. DIG DEEPER"
+            } else if run.kingdom.woods.rhythm.get(&focus.unwrap_or(1)).is_some_and(|r| run.tick.saturating_sub(r.1) <= crate::rules::timber::LOSE_AFTER)
+                && !run.kingdom.woods.streaks.get(&focus.unwrap_or(1)).is_some_and(|s| run.tick.saturating_sub(s.1) <= crate::rules::timber::STREAK_GAP)
+            {
+                "SWING [Q] AS THE RING CLOSES"
             } else {
-                "SWING AT THE FACE TO CUT"
+                "SWING [Q] AT THE FACE TO CUT"
             }
         } else if run.claim_guardian_defeated(&d.id) {
             "[E] SECURE CLAIM"
@@ -982,6 +997,13 @@ pub(super) fn plates(im: &mut Img, run: &Run, focus: Option<u32>) {
         } else {
             "CLEAR THE GUARDS"
         };
+        // While foes fight near the knight the view is the fight's: a face's
+        // plate names the stone and says to clear its guards, which the fight
+        // already says (11-21 playback: these plates stood over a beginner's
+        // floor-1 fights 45 s a session). The plate comes back when it is calm.
+        if fight_near(run, hero) {
+            continue;
+        }
         let lines: Vec<String> = if held && !secured {
             vec![d.name.to_uppercase(), format!("GOOD FOR {}", d.seam.good())]
         } else {
@@ -1018,7 +1040,7 @@ mod plate_tests {
             d.name.to_uppercase(),
             format!("GOOD FOR {}", d.seam.good()),
             "[E] CHALLENGE GUARDIAN".to_string(),
-            "SWING AT THE FACE TO CUT".to_string(),
+            "SWING [Q] AT THE FACE TO CUT".to_string(),
         ]
         .iter()
         .map(|l| l.len())

@@ -405,6 +405,8 @@ test('visibility changes immediately idle the runtime before suspending audio', 
     },
     wakeLock() {},
   })
+  assert.deepEqual(calls, ['timer'], 'the stall guard beside the handler sets up its own timer')
+  calls.length = 0
   visibility()
   assert.deepEqual(calls, ['release', 'flush', 'idle', 'flush', 'timer', 'suspend'])
   document.hidden = false

@@ -419,6 +419,8 @@ fn scroll(run: &Run, hero: &crate::rules::Hero, body: &Body, view_h: i32) -> Img
                 "FREEDOM WISH:"
             } else if offer.star {
                 "STAR WISH:"
+            } else if offer.spell {
+                "SPELL WISH:"
             } else if fairy(run, hero) {
                 "FAIRY WISH:"
             } else if offer.great {
@@ -458,12 +460,20 @@ fn scroll(run: &Run, hero: &crate::rules::Hero, body: &Body, view_h: i32) -> Img
     if hero.great_wishes > 0 {
         wishes.push_str(&format!(" + {} SUPER", hero.great_wishes));
     }
+    if hero.spell_wish {
+        wishes.push_str(" + SPELL");
+    }
     if hero.freedom_wishes > 0 {
         wishes.push_str(&format!(" + {} FREEDOM", hero.freedom_wishes));
     }
     if hero.star_wish {
         wishes.push_str(" + 1 STAR");
     }
+    let when = match crate::rules::hud::SpellPip::of(run, hero) {
+        Some(crate::rules::hud::SpellPip::Coming) => Some("FLOOR 2 BRINGS A SPELL WISH: A GREAT SPELL"),
+        Some(crate::rules::hud::SpellPip::Held) => Some("THE SPELL WISH IS FLOOR 2'S ALONE: SAY IT HERE"),
+        _ => None,
+    };
     let names = held(run, hero);
     if names.is_empty() {
         rows.push((Row::Small(wishes), 0));
@@ -486,6 +496,9 @@ fn scroll(run: &Run, hero: &crate::rules::Hero, body: &Body, view_h: i32) -> Img
             let cut = i == 1 && lines.len() > 2;
             rows.push((Row::Small(if cut { fit(&format!("{l} ..."), most) } else { l.clone() }), if i == 0 { 0 } else { 3 }));
         }
+    }
+    if let Some(when) = when {
+        rows.push((Row::Small(fit(when, most)), 2));
     }
     rows.push((Row::Gap(3), 4));
     rows.push((Row::Gauge, 0));

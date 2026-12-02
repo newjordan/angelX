@@ -318,4 +318,23 @@ fn steady_evidence_is_quiet_but_compaction_restores_current_context() {
     assert_eq!(history.len(), 2);
     live.poll(&root, &mut history, true);
     assert_eq!(history.len(), 3, "new model receives current evidence");
+
+    let advice_with_signal =
+        json!({"relation_count":2,"checks":[{"tool":"shell","saw":"inconclusive"}],"signals":[{"kind":"repeat"}]});
+    {
+        let mut out = live.output.lock().unwrap();
+        out.publish(advice_with_signal.clone(), &root);
+    }
+    live.poll(&root, &mut history, false);
+    let after_first_warn = history.len();
+    {
+        let mut out = live.output.lock().unwrap();
+        out.publish(advice_with_signal, &root);
+    }
+    live.poll(&root, &mut history, false);
+    assert_eq!(
+        history.len(),
+        after_first_warn,
+        "identical reactive warning must not duplicate across hops"
+    );
 }

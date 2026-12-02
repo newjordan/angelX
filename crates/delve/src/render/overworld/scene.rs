@@ -152,6 +152,10 @@ pub struct Scene {
     pub fireworks: bool,
     pub glass: Option<Glass>,
     pub party: Vec<(f32, f32)>,
+    /// Track laid on the world map and the mouths it may join: painted by
+    /// the landscape so a party on the ground sees its own network.
+    pub worldlines: Vec<crate::rules::caves::worldrails::WorldLine>,
+    pub mouths: Vec<(i16, i16)>,
     pub dragon: bool,
     pub chests: (u32, u32),
     pub wisps: bool,
@@ -217,6 +221,14 @@ impl Scene {
         for &(x, y) in &self.party {
             (x.to_bits(), y.to_bits()).hash(&mut h);
         }
+        for l in &self.worldlines {
+            for &(x, y) in &l.cells {
+                (x, y).hash(&mut h);
+            }
+        }
+        for &(x, y) in &self.mouths {
+            (x, y).hash(&mut h);
+        }
         (self.dragon, self.chests, self.wisps).hash(&mut h);
         for w in &self.wayfarers {
             (
@@ -271,6 +283,8 @@ impl Scene {
             fireworks: false,
             glass: None,
             party: Vec::new(),
+            worldlines: Vec::new(),
+            mouths: Vec::new(),
             dragon: false,
             chests: (0, 0),
             wisps: false,

@@ -285,7 +285,7 @@ fn the_picture_remembers_the_flight_and_the_module_never_hears_of_it() {
     use show::What::*;
     let mut r = table(4);
     let mut seen = std::collections::BTreeSet::new();
-    let (mut held, mut heavy_held) = (0u32, 0u32);
+    let (mut held, mut heavy_held, mut finales) = (0u32, 0u32, 0u32);
     for _ in 0..9_000 {
         let inputs = r.roundtable_inputs();
         r.step(&inputs);
@@ -302,8 +302,9 @@ fn the_picture_remembers_the_flight_and_the_module_never_hears_of_it() {
         }
         if let Some(weight) = s.show.held(s.elapsed) {
             held += 1;
-            if weight >= crate::rules::juice::Weight::Kill {
-                assert!(r.hitstop.frozen(), "a {weight:?} holds the room");
+            if weight >= crate::rules::juice::Weight::Finale {
+                finales += 1;
+                assert!(r.hitstop.frozen(), "together, a {weight:?} still holds the room");
             }
         }
         if s.finished() {
@@ -314,6 +315,7 @@ fn the_picture_remembers_the_flight_and_the_module_never_hears_of_it() {
         assert!(seen.contains(&format!("{what:?}")), "a run never wrote down {what:?}: {seen:?}");
     }
     assert!(held >= 3 && heavy_held >= held, "{held} holds, {heavy_held} heavy blows");
+    assert!(finales >= 1, "the wyrm's fall was never held");
     let s = r.griffinwing.as_ref().unwrap();
     let back: Session = serde_json::from_str(&serde_json::to_string(s).unwrap()).unwrap();
     assert_eq!(&back, s);

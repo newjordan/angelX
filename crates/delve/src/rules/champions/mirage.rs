@@ -59,8 +59,8 @@ fn dash_clear(grid: &Grid, x: f32, y: f32) -> bool {
     grid.clear(x, y, r, Mover::Hero)
         && x >= r
         && y >= r
-        && x <= grid.room.width() - r
-        && y <= grid.room.height() - r
+        && x <= grid.room().width() - r
+        && y <= grid.room().height() - r
         && [(-r, -r), (r, -r), (-r, r), (r, r)]
             .into_iter()
             .all(|(dx, dy)| !matches!(grid.tile_at(x + dx, y + dy), Tile::Door | Tile::Stairs))
@@ -233,7 +233,7 @@ impl Run {
             self.feel.melee.swing(id, hero, melee::Stroke::Slash, reach, arc);
         }
         let angle = ay.atan2(ax);
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let caught: Vec<usize> = self
             .enemies
             .iter()
@@ -269,7 +269,7 @@ impl Run {
         };
         let (hx, hy) = (hero.x, hero.y);
         let (ax, ay) = unit_or(hero.aim_x, hero.aim_y, (0.0, -1.0));
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let nearest = self
             .phantoms
             .iter()
@@ -314,7 +314,7 @@ impl Run {
         let (hx, hy) = (hero.x, hero.y);
         let (ax, ay) = unit_or(hero.aim_x, hero.aim_y, (0.0, -1.0));
         self.phantoms.retain(|p| p.owner != id);
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         for k in 0..HALL_IMAGES {
             let a = ay.atan2(ax) + TAU * (k as f32 + 0.5) / HALL_IMAGES as f32;
             for r in [HALL_RING, HALL_RING * 0.7, HALL_RING * 0.4] {
@@ -334,7 +334,7 @@ impl Run {
         if !self.phantoms.iter().any(|p| p.charge) {
             return;
         }
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let mut blows = Vec::new();
         for k in 0..self.phantoms.len() {
             let mut p = self.phantoms[k];
@@ -385,7 +385,7 @@ impl Run {
             let mut at = hero.clone();
             (at.x, at.y, at.aim_x, at.aim_y) = (e.at.0, e.at.1, e.aim.0, e.aim.1);
             self.feel.melee.swing(e.owner, &at, melee::Stroke::Thrust, e.reach, e.arc);
-            let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
             let angle = e.aim.1.atan2(e.aim.0);
             let struck = aoe::strike(&mut self.enemies, e.at, e.damage, |foe| {
                 let (dx, dy) = (foe.x - e.at.0, foe.y - e.at.1);

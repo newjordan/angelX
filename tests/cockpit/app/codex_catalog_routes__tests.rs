@@ -615,11 +615,12 @@ fn retired_gpt_56_models_are_hidden_from_the_list_unless_pinned() {
 fn carbon_is_a_model_picker_choice_when_its_key_is_set() {
     use crate::tests::TestEnvGuard;
     let _lock = crate::tests::env_lock();
+    let _agy = TestEnvGuard::set("ANGEL_AGY_ACP", "0");
     let _key = TestEnvGuard::set("GEMINI_API_KEY", "fixture-only");
     let _clubs = TestEnvGuard::set("ANGEL_API_CLUBS", "carbon");
     let _unset = ["ANGEL_CARBON_KEY", "ANGEL_CARBON_MODEL", "ANGEL_CARBON_URL", "ANGEL_DRIVER"]
         .map(TestEnvGuard::unset);
-    let has_carbon = || {
+    let gemini_models = || {
         let run = Arc::new(crate::agent::codex_startup::CodexStartup {
             catalog: catalog(Source::PiStore, Some(8192)),
             selection: intent("gpt-6.1-sol", "high"),
@@ -628,9 +629,14 @@ fn carbon_is_a_model_picker_choice_when_its_key_is_set() {
         crate::agent::club::Bag::standard_in_run(run)
             .route_choices()
             .iter()
-            .any(|c| c.model == "gemini-4-carbon")
+            .filter(|c| c.model.starts_with("gemini-4-"))
+            .map(|c| c.model.clone())
+            .collect::<Vec<_>>()
     };
-    assert!(has_carbon());
+    let models = gemini_models();
+    for expected in ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"] {
+        assert!(models.iter().any(|m| m == expected), "missing {expected} in {models:?}");
+    }
     let _other = TestEnvGuard::set("ANGEL_API_CLUBS", "deepseek");
-    assert!(!has_carbon());
+    assert!(gemini_models().is_empty());
 }

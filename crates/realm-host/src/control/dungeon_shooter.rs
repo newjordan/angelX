@@ -100,6 +100,7 @@ impl DungeonView {
                 .unwrap_or(0),
             play: u8::from(down(KeyCode::Char('z')) != 0),
             cycle: down(KeyCode::Char('p')) != 0,
+            flask: down(KeyCode::Char('b')) != 0,
             vigil: down(KeyCode::Char('g')) != 0,
             ult: down(KeyCode::Char('r')) != 0,
             take: down(KeyCode::Char('e')) != 0,
@@ -126,6 +127,7 @@ impl DungeonView {
                 .map_or(0, |i| i as u8 + 1),
             play: u8::from(down(KeyCode::Char(']')) != 0),
             cycle: down(KeyCode::End) != 0,
+            flask: down(KeyCode::Insert) != 0,
             ult: down(KeyCode::Char('y')) != 0,
             take: down(KeyCode::Char('h')) != 0,
             interact: down(KeyCode::Char('h')) != 0,
@@ -146,6 +148,9 @@ impl DungeonView {
                 .shooter
                 .as_ref()
                 .is_none_or(|r| !r.players.contains_key(&2));
+        if !inputs_have_no_couch && let Some(input) = inputs.get_mut(&1) {
+            input.flask = false;
+        }
         let mirrors = if let Some(joined) = &self.joined {
             (
                 joined
@@ -1433,7 +1438,16 @@ impl Session<'_> {
         if self.ballot_key(key) {
             return true;
         }
-        if key.kind == event::KeyEventKind::Repeat && !self.dungeon.held.contains_key(&code) {
+        let wish_line_open = self.dungeon.joined.is_none()
+            && self.dungeon.shooter.as_ref().is_some_and(|run| {
+                run.players
+                    .get(&1)
+                    .is_some_and(|h| h.wish_open && h.offer.is_none())
+            });
+        if key.kind == event::KeyEventKind::Repeat
+            && !self.dungeon.held.contains_key(&code)
+            && !(wish_line_open && matches!(key.code, KeyCode::Backspace | KeyCode::Char(_)))
+        {
             return self.dungeon_view_active();
         }
         let command_modifier = key
@@ -1447,6 +1461,57 @@ impl Session<'_> {
         }
         if !self.dungeon_view_active() {
             return false;
+        }
+        if wish_line_open {
+            if (key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(code, KeyCode::Char('c' | 'l' | 'g')))
+                || matches!(code, KeyCode::F(9) | KeyCode::F(10))
+            {
+                self.clear_dungeon_controls();
+                return false;
+            }
+            if code == KeyCode::Esc {
+                let _ = self.dungeon.shooter.command(GameCommand::DropOffer { player: 1 });
+                self.cx.redraw();
+                return true;
+            }
+            if code == KeyCode::F(2) {
+                let _ = self.dungeon.shooter.command(GameCommand::DropOffer { player: 1 });
+                self.collapse_dungeon();
+                return true;
+            }
+            if command_modifier {
+                return true;
+            }
+            match key.code {
+                KeyCode::Backspace => {
+                    let _ = self.dungeon.shooter.command(GameCommand::TypeWishLetter { player: 1, letter: 8 });
+                    self.cx.redraw();
+                }
+                KeyCode::Enter => {
+                    let words = self
+                        .dungeon
+                        .shooter
+                        .as_ref()
+                        .and_then(|run| run.players.get(&1).map(|h| h.wish_line.clone()))
+                        .unwrap_or_default();
+                    if words.trim().is_empty() {
+                        let _ = self.dungeon.shooter.command(GameCommand::DropOffer { player: 1 });
+                    } else {
+                        self.offer_from_scroll(1, &words, None);
+                    }
+                    self.cx.redraw();
+                }
+                KeyCode::Char(raw) if raw.is_ascii_graphic() || raw == ' ' => {
+                    let _ = self.dungeon.shooter.command(GameCommand::TypeWishLetter {
+                        player: 1,
+                        letter: raw as u8,
+                    });
+                    self.cx.redraw();
+                }
+                _ => {}
+            }
+            return true;
         }
         if self.dungeon.exhibit_text.is_some() {
             match code {
@@ -1638,34 +1703,6 @@ impl Session<'_> {
                 let _ = self.dungeon.shooter.command(GameCommand::OpenWishLine { player: 1 });
             }
             return true;
-        }
-        if self.wish_scroll_open(1) {
-            if let KeyCode::Char(c) = code {
-                if !('1'..='4').contains(&c) {
-                    let _ = self.dungeon.shooter.command(GameCommand::TypeWishLetter { player: 1, letter: c as u8 });
-                    return true;
-                }
-            }
-            if code == KeyCode::Backspace {
-                let _ = self.dungeon.shooter.command(GameCommand::TypeWishLetter { player: 1, letter: 8 });
-                return true;
-            }
-            if code == KeyCode::Enter && self.dungeon.shooter.as_ref().is_some_and(|run| {
-                run.players.get(&1).is_some_and(|h| h.wish_open && h.offer.is_none())
-            }) {
-                let words = self
-                    .dungeon
-                    .shooter
-                    .as_ref()
-                    .and_then(|run| run.players.get(&1).map(|h| h.wish_line.clone()))
-                    .unwrap_or_default();
-                self.offer_from_scroll(1, &words, None);
-                return true;
-            }
-            if code == KeyCode::Esc {
-                let _ = self.dungeon.shooter.command(GameCommand::DropOffer { player: 1 });
-                return true;
-            }
         }
         if matches!(
             code,

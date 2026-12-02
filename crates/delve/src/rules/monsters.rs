@@ -406,7 +406,7 @@ pub(super) fn act(
     deeds: &mut foes::Deeds,
 ) {
     if let Some(boss) = enemy.boss.and_then(|i| bosses.get(usize::from(i))) {
-        if grid.room.kind == RoomKind::Wanted {
+        if grid.room().kind == RoomKind::Wanted {
             outlaw::act(enemy, boss, heroes, grid, seed, shots, deeds);
         } else {
             act_boss(enemy, boss, heroes, grid, seed, shots, deeds);
@@ -578,7 +578,7 @@ fn act_boss(
             toward(gx, gy, pace, enemy)
         }
         Move::Hover => {
-            let gx = grid.room.width() / 2.0 + (age as f32 * 0.02).sin() * 16.0;
+            let gx = grid.room().width() / 2.0 + (age as f32 * 0.02).sin() * 16.0;
             let gy = enemy.origin_y + (age as f32 * 0.03).sin() * 2.5;
             toward(gx, gy, pace, enemy)
         }

@@ -130,6 +130,7 @@ dependencies = [
  "angel-live",
  "angel-net",
  "angel-serve",
+ "libc",
  "serde_json",
 ]
 

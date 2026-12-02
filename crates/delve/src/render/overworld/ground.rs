@@ -48,6 +48,10 @@ pub fn mark(realm: &Realm, wx: i32, wy: i32, tick: u32) -> Option<char> {
     }
 }
 
+pub fn is_meadow(realm: &Realm, tx: i32, ty: i32) -> bool {
+    !matches!(realm.at(tx, ty), b'~' | b'w' | b'f' | b'L' | b'F' | b'=' | b':' | b's' | b'%' | b'c' | b'a' | b'd' | b'H')
+}
+
 pub fn pool_ink(realm: &Realm, wx: i32, wy: i32, fire: bool) -> char {
     match realm.at_px(wx, wy) {
         b'~' | b'w' | b'f' => 'q',
@@ -71,32 +75,52 @@ pub fn pool_ink(realm: &Realm, wx: i32, wy: i32, fire: bool) -> char {
     }
 }
 
+pub const TUFT_CELL: (i32, i32) = (7, 6);
+
+pub fn tuft(cx: i32, cy: i32) -> Option<(i32, i32, bool)> {
+    let h = hash(cx, cy, 21);
+    let swell = crate::world::plan::tabula().then(|| hill(cx * 7 + 3, cy * 6 + 3));
+    if !swell.map_or(h % 5 < 2, |s| (h >> 12) % 10 < 1 + (s * 6.0) as u32) {
+        return None;
+    }
+    let (ox, oy) = (((h >> 3) % 4) as i32, ((h >> 6) % 4) as i32);
+    let bright = (h >> 9).is_multiple_of(3) || swell.is_some_and(|s| s > 0.66 && (h >> 9) % 2 == 0);
+    Some((ox, oy, bright))
+}
+
 pub fn meadow(wx: i32, wy: i32) -> Option<char> {
     let (cx, cy) = (wx.div_euclid(7), wy.div_euclid(6));
     let (lx, ly) = (wx.rem_euclid(7), wy.rem_euclid(6));
     let h = hash(cx, cy, 21);
-    let swell = crate::world::plan::tabula().then(|| hill(cx * 7 + 3, cy * 6 + 3));
-    if swell.is_some() {
-        let level = |x: i32, y: i32| (hill(x, y) * 6.0) as i32;
-        let here = level(wx, wy);
-        if (here != level(wx + 1, wy) || here != level(wx, wy + 1)) && (wx + 2 * wy).rem_euclid(7) < 4 {
-            return Some('F');
-        }
-    }
-    if swell.map_or(h % 5 < 2, |s| (h >> 12) % 10 < 1 + (s * 6.0) as u32) {
-        let (ox, oy) = (((h >> 3) % 4) as i32, ((h >> 6) % 4) as i32);
-        let bright = (h >> 9).is_multiple_of(3) || swell.is_some_and(|s| s > 0.66 && (h >> 9) % 2 == 0);
+    let green = crate::world::plan::tabula();
+    if let Some((ox, oy, bright)) = tuft(cx, cy) {
         if ly == oy && (lx == ox || lx == ox + 2) {
-            return Some(if bright { 'l' } else { 'E' });
+            return Some(match (green, bright) {
+                (true, true) => 'Y',
+                (true, false) => 'y',
+                (false, true) => 'l',
+                (false, false) => 'E',
+            });
         }
         if ly == oy + 1 && lx == ox + 1 {
-            return Some('F');
+            return Some(if green { 'l' } else { 'F' });
         }
     }
     if h % 97 == 7 && lx == 3 && ly == 2 {
         return Some('o');
     }
-    None
+    green.then(|| grass(wx, wy))
+}
+
+pub fn grass(wx: i32, wy: i32) -> char {
+    let (x, y) = (wx as f32, wy as f32);
+    let t = hill(wx, wy) * 0.55 + vnoise(x / 21.0, y / 17.0, 953) * 0.3 + vnoise(x / 6.0, y / 5.0, 957) * 0.15;
+    let t = t + (super::ink::bayer(wx, wy) - 0.5) * 0.07;
+    match t {
+        t if t < 0.33 => 'l',
+        t if t < 0.55 => 'm',
+        _ => 'M',
+    }
 }
 
 pub fn hill(wx: i32, wy: i32) -> f32 {

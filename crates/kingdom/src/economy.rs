@@ -172,6 +172,8 @@ pub struct Kingdom {
     pub rails: crate::rails::Rails,
     #[serde(skip_serializing_if = "crate::defence::Havoc::is_calm")]
     pub havoc: crate::defence::Havoc,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub banks: BTreeMap<String, Stock>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,6 +437,7 @@ impl Kingdom {
             || !self.plans.valid(self, c)
             || self.copies.len() > crate::ghosts::MAX_COPIES
             || self.copies.iter().any(|(k, p)| !crate::ghosts::COPY_NAMES.contains(&k.as_str()) || p.builds.len() > 64 || p.roads.len() > 400 || p.builds.iter().any(|b| !c.plans.contains_key(&b.plan)))
+            || !self.banks_valid(c)
             || !self.rollers_valid(c)
             || !self.rails_valid(c)
             || !self.havoc.valid(self, c)
@@ -930,6 +933,28 @@ impl Kingdom {
             }
         }
     }
+    pub fn touches_camp_road(&self, (x0, y0, x1, y1): (i16, i16, i16, i16)) -> bool {
+        let reach = self.camp_roads();
+        (y0..=y1).any(|y| (x0..=x1).any(|x| neighbours((x, y)).iter().any(|t| reach.contains(t))))
+    }
+    fn camp_roads(&self) -> BTreeSet<Tile> {
+        let mut seen = BTreeSet::new();
+        let mut queue: VecDeque<_> = neighbours(self.camp())
+            .into_iter()
+            .filter(|t| self.roads.contains(t))
+            .collect();
+        while let Some(tile) = queue.pop_front() {
+            if !seen.insert(tile) {
+                continue;
+            }
+            for n in neighbours(tile) {
+                if self.roads.contains(&n) && !seen.contains(&n) {
+                    queue.push_back(n);
+                }
+            }
+        }
+        seen
+    }
     pub fn connected(&self) -> BTreeSet<u32> {
         let mut seen = BTreeSet::new();
         let mut queue: VecDeque<_> = neighbours(self.camp())
@@ -957,11 +982,10 @@ impl Kingdom {
         if plan.power.as_ref().is_some_and(|p| p.is_source()) {
             None
         } else if plan.extractor {
-            b.claim
-                .as_ref()
-                .and_then(|q| self.claims.get(q))
-                .filter(|q| q.secured)
-                .map(|q| (Stock::new(), q.output(), 1))
+            let id = b.claim.as_ref()?;
+            let q = self.claims.get(id).filter(|q| q.secured)?;
+            let output = self.bank_limit(id, q.output());
+            (!output.is_empty()).then(|| (Stock::new(), output, 1))
         } else {
             b.recipe.as_ref().map(|r| {
                 let r = &c.recipes[r];
@@ -1099,6 +1123,8 @@ impl Kingdom {
                     report.employed += p.workers;
                     Status::Working
                 }
+            } else if p.extractor && b.claim.as_ref().is_some_and(|q| self.banks.contains_key(q)) {
+                Status::Idle
             } else if p.extractor {
                 Status::Unclaimed
             } else {
@@ -1216,6 +1242,7 @@ impl Kingdom {
                                 .iter()
                                 .any(|(r, n)| !(plan.extractor || c.resources[r].waste) && b.output.get(r).copied().unwrap_or(0) + n > 24)
                             || (limited && plan.extractor && !self.surface_claim(id) && self.shaft_used + units > lift)
+                            || (plan.extractor && !self.bank_covers(id, &output))
                             || patch.is_some_and(|pt| !self.patch_ok(b, pt))
                             || (!plan.tool.is_empty() && b.tool_left == 0 && self.amount(&plan.tool) == 0)
                         {
@@ -1258,6 +1285,9 @@ impl Kingdom {
                         }
                         if plan.extractor && !self.surface_claim(id) {
                             self.shaft_used += units;
+                        }
+                        if plan.extractor {
+                            self.bank_spend(id, &output);
                         }
                     }
                     if worn {

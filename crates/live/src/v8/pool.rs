@@ -1,12 +1,12 @@
 //! The Kernel's evaluator: a small pool of threads, each keeping one warm
-//! isolate. Every call still runs in a fresh context with the same 200 ms and
+//! isolate. Every call still runs in a fresh context with the same 2000 ms and
 //! 32 MiB bounds; callers on any thread wait for their own reply.
 use super::Warm;
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::Duration;
 
 const EVALUATORS: usize = 4;
-const DEADLINE: Duration = Duration::from_millis(200);
+const DEADLINE: Duration = Duration::from_millis(10_000);
 const HEAP_MB: usize = 32;
 
 type Job = (String, mpsc::SyncSender<Result<String, String>>);

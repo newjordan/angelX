@@ -12,7 +12,7 @@ impl Run {
     pub(super) fn foes_turn(&mut self, sortie: &mut Sortie) -> foes::Deeds {
         // The Deep's raiders on the hillside march for the works while no knight is near them.
         let raiders = self.raid_goals();
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: sortie.barred };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: sortie.barred, bog: true };
         let (side, depth) = (sortie.side, sortie.depth);
         let mut deeds = foes::Deeds::default();
         // Monsters see knights (not one under an Invisibility rune), and the

@@ -54,6 +54,7 @@ impl Run {
             ask: None,
             target: None,
             star: false,
+            spell: false,
             line: "A look alone: no strength, gear or wish spent.".into(),
             choices: vec![genie::Choice {
                 take: genie::Take::Said,
@@ -118,6 +119,7 @@ impl Run {
             fills: false,
             fairy: false,
             star: false,
+            spell: false,
             making: None,
             target: dead_wishes::Target::You,
         });

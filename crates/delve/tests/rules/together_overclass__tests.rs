@@ -48,22 +48,26 @@ fn boss_fight(run: &mut Run) {
 }
 
 #[test]
-fn a_delve_starts_with_three_wishes_each_floor_brings_two_and_its_boss_a_super_one() {
+fn a_delve_starts_with_three_wishes_and_a_super_one_and_its_floors_and_bosses_give_none_more() {
     let mut run = Run::at_home(4, 2, Some("Matt"), Default::default(), Default::default());
     run.descend_for_test();
     for id in 1..=2 {
         let hero = &run.players[&id];
-        assert_eq!((hero.wishes, hero.great_wishes), (overclass::START_WISHES, 0), "a delve starts with three each");
+        assert_eq!(
+            (hero.wishes, hero.great_wishes),
+            (overclass::START_WISHES, overclass::START_SUPER_WISHES),
+            "a delve starts with three each and a super one"
+        );
     }
+    assert!(run.window.as_ref().is_some_and(|w| w.great && w.given == overclass::START_WISHES), "and the game says so");
     boss_fight(&mut run);
     assert!(run.can_wish(1), "wishes are held through a fight");
-    assert_eq!(run.players[&1].great_wishes, 0);
     run.clear_for_test();
-    assert_eq!((run.players[&1].great_wishes, run.players[&2].great_wishes), (1, 1), "the floor's boss fell: a super wish each");
-    assert!(run.window.as_ref().is_some_and(|w| w.great), "and the game says so");
+    assert_eq!((run.players[&1].great_wishes, run.players[&2].great_wishes), (1, 1), "the floor's boss fell: a wishmote, no second super wish");
     run.descend_for_test();
-    assert_eq!(run.players[&1].wishes, overclass::START_WISHES + overclass::FLOOR_WISHES, "a new floor: two more each");
-    assert_eq!(run.window.as_ref().map(|w| w.given), Some(overclass::FLOOR_WISHES));
+    assert_eq!(overclass::FLOOR_WISHES, 3, "the players, 2026-11-21: floors should give 3 wishes per");
+    assert_eq!(run.players[&1].wishes, overclass::START_WISHES + overclass::FLOOR_WISHES, "a new floor gives its 3");
+    assert_eq!(run.window.as_ref().map(|w| (w.given, w.spell)), Some((overclass::FLOOR_WISHES, true)), "the second floor's sign gives its wishes and its spell wish");
 }
 
 #[test]
@@ -99,10 +103,15 @@ fn wish_hud_reads_each_knights_held_wishes_without_changing_the_wire() {
     let mut run = Run::new(4, 2, Some("Matt"));
     for id in 3..=4 {
         run.join_seat(id, &format!("Knight {id}"));
-        assert_eq!(run.players[&id].wishes, overclass::START_WISHES, "a friend who joins a delve under way holds a start's wishes");
+        assert_eq!(
+            (run.players[&id].wishes, run.players[&id].great_wishes),
+            (overclass::START_WISHES, overclass::START_SUPER_WISHES),
+            "a friend who joins a delve under way holds a start's wishes"
+        );
     }
     for id in 1..=4 {
-        run.players.get_mut(&id).unwrap().wishes = 0;
+        let hero = run.players.get_mut(&id).unwrap();
+        (hero.wishes, hero.great_wishes) = (0, 0);
         assert_eq!(run.wish_hud(id), Some(WishHud::Closed));
     }
     run.give_wishes(2, 1);

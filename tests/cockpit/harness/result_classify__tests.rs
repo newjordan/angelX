@@ -348,11 +348,6 @@ fn live_result_classify_reports_a_median_decision_cost() {
     );
 }
 
-/// Three commands with the shape of the ones a debugging agent really issued in a recorded
-/// run: an edit through a heredoc, then the test it wants to see, behind `timeout`, a
-/// memory-cap wrapper, a pipeline into `grep`, a subshell or a loop. Each came back red.
-/// After the third, the turn was told "Every tool call in your last several turns failed"
-/// and the agent dropped a design whose values were already right.
 fn debugging_commands() -> Vec<String> {
     vec![
         "cd /w/repo/src/lib; python3 - <<'EOF'\ns=open('a.rs').read()\nopen('a.rs','w').write(s.replace('x','y'))\nEOF\n\
@@ -388,24 +383,19 @@ fn three_red_tests_in_a_row_do_not_raise_the_every_call_failed_notice() {
 #[test]
 fn only_a_test_that_ran_is_kept_out_of_the_failed_call_streak() {
     let wrapped = shell("timeout 600 cargo test --release t_");
-    // The wrapper or the test program was not found: the call did not run a test.
     for missing in [
         "tool error: shell command failed (exit 127)\nbash: timeout: command not found",
         "tool error: shell command failed (exit 126)\nbash: ./t: Permission denied",
     ] {
         assert!(!is_red_test_shell_run(&wrapped, missing));
     }
-    // A command with no test in it that exits non-zero is still a failed call.
     let plain = shell("cat /w/repo/missing.txt");
     let failed = "tool error: shell command failed (exit 1)\ncat: /w/repo/missing.txt: No such file or directory";
     assert!(!is_red_test_shell_run(&plain, failed));
     assert!(is_dispatch_failure(&plain, failed));
-    // A test name inside a heredoc body is text being written, not a test being run.
     let writing = shell("cat > notes.md <<'EOF'\nlater: cargo test t_\nEOF\nfalse");
     assert!(!is_red_test_shell_run(&writing, "tool error: shell command failed (exit 1)"));
-    // Other tools are untouched.
     assert!(!is_red_test_shell_run(&verifier("run_tests"), "tool error: run_tests failed (exit 101)"));
-    // Wrappers seen in real sessions.
     for command in [
         "CHUNK=2 timeout 600 cargo test --release t_carry_only",
         "(cargo test --release t_)",

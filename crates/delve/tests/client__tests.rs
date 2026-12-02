@@ -137,7 +137,7 @@ fn wish_notices_follow_authoritative_windows_for_each_seat_once() {
     for (h, c) in &mut clients { h.send(c); }
     host.run.clear_for_test();
     for hero in host.run.players.values_mut() {
-        hero.wishes = 0;
+        (hero.wishes, hero.great_wishes, hero.spell_wish) = (0, 0, false);
     }
     host.run.give_wishes(1, 0);
     let read = |h: &mut Host, c: &mut DelveClient, run: &Run| {
@@ -629,17 +629,19 @@ fn on_a_fallen_runs_board_enter_asks_to_go_back_and_the_board_says_so() {
 #[test]
 fn the_tab_sheet_shows_held_cards_totals_and_every_wish_with_its_level() {
     let mut run = Run::new(4, 1, Some("Gawain"));
-    run.players.get_mut(&1).unwrap().wishes = 1;
+    let hero = run.players.get_mut(&1).unwrap();
+    (hero.wishes, hero.great_wishes) = (1, 0);
     run.wish(1, &crate::rules::phrasebook::get("fork").unwrap()).unwrap();
     let shown = sheet(&run, 1);
     if std::env::var_os("SHOW_SHEET").is_some() {
         println!("{shown}");
     }
-    assert!(shown.contains("HELD CARDS"));
+    assert!(shown.contains("\nCARRYING"), "what the knight carries leads");
     assert!(shown.contains("fork 1"), "the totals carry the fork");
     assert!(shown.contains("Awakened Fork      1/5"), "the wish shows its level");
     assert!(shown.contains("Fart Bombs         0/5"));
-    assert!(shown.contains("No wishes held"));
+    assert!(shown.contains("No wishes left"));
+    assert!(shown.contains("WISHES  0 plain, 0 super, spell wish on floor 2"), "{shown}");
     assert!(sheet(&run, 9).is_empty(), "no knight, no sheet");
 }
 
@@ -1429,9 +1431,10 @@ fn wish_upgrade_picks_follow_each_seats_deck_and_update_from_patches() {
     assert_eq!(lines[0], "Upgrade what you hold");
     assert_eq!(lines[1], format!("1\tFirebolt\tI → II\t{}\tupgrade Firebolt", spell.tiers[1].1));
     assert_eq!(lines[2], format!("2\tTriple Volley\tI → II\t{}\tupgrade Triple Volley", hold.tiers[1].1));
-    host.run.players.get_mut(&1).unwrap().wishes = 0;
+    let hero = host.run.players.get_mut(&1).unwrap();
+    (hero.wishes, hero.great_wishes) = (0, 0);
     host.send(&mut c);
-    assert!(c.picks().contains("No wishes held: each floor brings two"));
+    assert!(c.picks().contains(crate::rules::genie::NO_WISHES));
     assert!(c.picks().lines().skip(1).filter(|l| l.contains('\t')).all(|l| l.ends_with('\t')));
     host.run.players.get_mut(&1).unwrap().wishes = 1;
     host.run.grant(1, &spell).unwrap();
@@ -1972,6 +1975,24 @@ fn team_h_key_is_separate_from_dash_and_survives_client_command() {
     assert_eq!(cmd.input().move_x,1);
     assert!(!c.command(&held(button::OK)).input().team);
     assert!(!c.command(&held(button::SHIFT)).input().team);
+}
+
+#[test]
+fn the_b_key_drinks_the_flask_and_is_neither_the_ballot_nor_the_next_card() {
+    let mut host = Host::new(fight());
+    let mut c = client(Some(0));
+    host.send(&mut c);
+    let controls: serde_json::Value = serde_json::from_str(CONTROLS).unwrap();
+    assert_eq!(controls["keys"]["KeyB"], "FLASK");
+    assert_eq!(controls["pad"]["6+7"], "FLASK");
+    let bits = angel_net::input::button::named("FLASK").unwrap();
+    assert_eq!(bits, key::FLASK);
+    let cmd = c.command(&Hands { held: bits, pressed: bits, ..Hands::default() });
+    assert!(cmd.input().flask);
+    assert!(!cmd.input().cycle, "not the next card");
+    assert!(!c.ballot.open, "nor the ballot");
+    assert!(!c.command(&held(key::CYCLE)).input().flask, "P alone is the next card");
+    assert!(c.command(&held(key::CYCLE)).input().cycle);
 }
 
 #[test]

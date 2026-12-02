@@ -137,6 +137,13 @@ impl Run {
     }
 
     pub(super) fn finish_hitstop(&mut self) {
+        if self.party_len() > 1 && self.hitstop.pending < self.tune.hitstop_boss_kill {
+            if self.hitstop.pending > 0 {
+                self.shake = self.shake.max(feel::SHAKE_SHOT);
+                self.hitstop.cooldown = self.tune.hitstop_cooldown;
+            }
+            self.hitstop.pending = 0;
+        }
         if self.hitstop.finish(&self.tune) {
             self.shake = self.shake.max(feel::SHAKE_SHOT);
         }

@@ -85,7 +85,7 @@ impl Run {
             hero.tossed = hero.tossed.saturating_sub(1);
         }
         let room = &self.dungeon.rooms[self.at];
-        let grid = Grid { room, barred: true };
+        let grid = Grid { surface: room, barred: true, bog: true };
         let (mut burst, mut struck) = (false, false);
         for ravage in &mut self.ravages {
             ravage.age += 1;

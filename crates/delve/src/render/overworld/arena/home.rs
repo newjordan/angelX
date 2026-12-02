@@ -21,6 +21,21 @@ pub(super) fn stair_centre() -> (i32, i32) {
     ((c * 2 + w) * TILE / 2, (r * 2 + h) * TILE / 2)
 }
 
+fn slab(x: i32, y: i32) -> char {
+    let (w, h) = (2 * TILE, TILE);
+    let row = y.div_euclid(h);
+    let sx = x + if row.rem_euclid(2) == 1 { TILE } else { 0 };
+    let (col, lx, ly) = (sx.div_euclid(w), sx.rem_euclid(w), y.rem_euclid(h));
+    if lx == 0 || ly == 0 {
+        return 'X';
+    }
+    let hsh = hash(col, row, 91);
+    if ly == 1 && lx > 2 && lx < w - 2 && hsh % 4 == 0 {
+        return 'j';
+    }
+    if hsh % 5 == 0 { 'X' } else { 'g' }
+}
+
 pub(super) fn scenery(run: &Run) -> Img {
     let room = run.room();
     let tick = run.tick as u32;
@@ -30,7 +45,13 @@ pub(super) fn scenery(run: &Run) -> Img {
     let mut lights: Vec<Light> = Vec::new();
     for y in 0..ph {
         for x in 0..pw {
-            if room.tile(x / TILE, y / TILE) == Tile::Floor
+            let tile = room.tile(x / TILE, y / TILE);
+            if tile == Tile::Floor {
+                cv.put(x, y, slab(x, y));
+            } else if tile != Tile::Wall {
+                cv.put(x, y, if slab(x, y) == 'X' { 'k' } else { 'K' });
+            }
+            if tile == Tile::Floor
                 && let Some(ch) = flags(x, y)
             {
                 cv.put(x, y, ch);

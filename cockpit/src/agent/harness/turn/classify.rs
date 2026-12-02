@@ -120,13 +120,6 @@ pub(crate) fn is_dispatch_failure(call: &ToolCall, result: &str) -> bool {
     decide(&features).dispatch_failure
 }
 
-/// A shell command that ran a test program and came back red, whatever it was wrapped in.
-///
-/// The strict classifier sees a bare `cargo test` but not `timeout 600 cargo test`, a
-/// subshell, a loop or an environment prefix, so a debugging agent's red tests counted as
-/// failed calls. Three in a row raised "Every tool call in your last several turns failed",
-/// and in a recorded run the agent's next call dropped a design whose values were already
-/// right. A red test is a measurement; this keeps it out of the failed-call streak.
 pub(crate) fn is_red_test_shell_run(call: &ToolCall, result: &str) -> bool {
     if call.name != "shell" || !carries_error_prefix(result) {
         return false;
@@ -172,8 +165,13 @@ pub(crate) fn is_permanent_provider_error(error: &str) -> bool {
     }
     if crate::agent::club::error_indicates_auth_failed(error)
         || crate::agent::club::error_indicates_quota_exhausted(error)
+        || crate::agent::club::error_indicates_refusal(error)
+        || crate::agent::club::error_indicates_gateway_stop(error)
     {
         return true;
+    }
+    if crate::agent::club::error_indicates_reservation_exceeds(error) {
+        return false;
     }
     let lower = error.to_ascii_lowercase();
     rejected_request_text(&lower) || provider_error_status(&lower).is_some_and(is_client_fault)

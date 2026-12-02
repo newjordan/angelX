@@ -54,7 +54,7 @@
         0.5,
         0.5
       ],
-      "sha256": "1714646df5875da0c4ba7af4b2a7b3b495cea2bef93dd67298e10ef2eb8c8d4a",
+      "sha256": "dc75cf126aee84d09d3adac2dc7ef7fcd026695c1abc6e837195118553533dd9",
       "replaced_file": "cinderjaw/projectile.png",
       "replaced_sha256": "f2a7ad8a12e6c9910250552a58b1873c7db4e62d7cde1c040d5d3465f493fa50",
       "source_exposure": 1.1,
@@ -84,7 +84,7 @@
         0.5,
         0.5
       ],
-      "sha256": "f88c36753e63d6b21609536d856399a4eaf5871d2e0ba7c7f0ce44af6aa82236",
+      "sha256": "7bf86d6b4fc47177ab716aaa8ef2bf0bb21a6d648f2ae8e5d29962f455947b80",
       "replaced_file": "cinderjaw/projectile-1.png",
       "replaced_sha256": "7bb6147f22a28a11e1ac9a1db45debfbe05a30ca0cbbe524c720ed7c828d575e",
       "source_exposure": 1.1,
@@ -174,9 +174,9 @@
         0.5,
         0.5
       ],
-      "sha256": "871b631d3af9fb6c2a08756d0784d1d994ad7bc703d757f0328f07425722b79e",
+      "sha256": "01ed32811a1cabbfd070ebfc91cbf3f026245aea5afaddeca1a0c6de8802dd1d",
       "replaced_file": "cinderjaw/tell.png",
-      "replaced_sha256": "ca44e2440c08e8cf6438fdf4b41fe17cf2cedea892fb7aac69b36cf121b0ba66",
+      "replaced_sha256": "6df6c21fd9e3b56472933b4cbe9a47460e3a53cacf0d69fac774e3ad327b47f7",
       "source_exposure": 1.0,
       "raw_source_fidelity": {
         "silhouette_iou": 1.0,
@@ -204,9 +204,9 @@
         0.5,
         0.5
       ],
-      "sha256": "168d0aa60cceb824ea54e7992326d295be3503cf4130455b5b78a667b3cefbdd",
+      "sha256": "7a90dbb6c0b0c2f488fb3e6e9b1ed9096151d9ef0bde854f389c9b68d7f18653",
       "replaced_file": "cinderjaw/tell-1.png",
-      "replaced_sha256": "615b38802295898eef8933f7017f43d782c99daea18d0fa0c5405517dd879b72",
+      "replaced_sha256": "89420d39cf06ead0ba7fc33193b6a0ed61caf11d36ca40e666b5f04b0bee2bd4",
       "source_exposure": 1.0,
       "raw_source_fidelity": {
         "silhouette_iou": 1.0,
@@ -234,9 +234,9 @@
         0.5,
         0.5
       ],
-      "sha256": "42b76c5296f19314bcb27fce54a8647b5ddcad65910ea6f25cb28665776e6d25",
+      "sha256": "e71839720334292f8810ac0add052e08e7913f4387b0f06469e3163ae5892b28",
       "replaced_file": "cinderjaw/tell-2.png",
-      "replaced_sha256": "45d375e1a178767b63638f02ae984fa1035f32d1bae0a272a4a41ea0e88b79f8",
+      "replaced_sha256": "4ad7e036ad79bd12286777dc4f244caf64ad6eacf27e192f5fdbaf18f061b4b3",
       "source_exposure": 1.0,
       "raw_source_fidelity": {
         "silhouette_iou": 1.0,
@@ -264,9 +264,9 @@
         0.5,
         0.5
       ],
-      "sha256": "927d09ef893f414c92c7c05e7063ad62d5607f8becac8809cfd5c4ec2c243d0d",
+      "sha256": "4c5f6368e862adb0c1dfa4a8ddfdfc187560111435b324005aff5d13bfd13c99",
       "replaced_file": "cinderjaw/tell-3.png",
-      "replaced_sha256": "c25fde93799755beda15bf540ab18b388f31c270d527695bac4a181fac52c887",
+      "replaced_sha256": "a32a09f20706f8e1704d00c825a41ffcc8dcb785c9827b30045c18092fddc3fb",
       "source_exposure": 1.0,
       "raw_source_fidelity": {
         "silhouette_iou": 1.0,
@@ -294,7 +294,7 @@
         0.5,
         0.5
       ],
-      "sha256": "5685aab08a4f0cf60826c2e836aa6daf4a6ad352b6c49e9e3a7117ec635bb486",
+      "sha256": "402ef0b4f6b02e8fc2cb6ab28165029061a6a22d86143d49fb9aeca239ea7bed",
       "replaced_file": "cinderjaw/impact.png",
       "replaced_sha256": "94396a39e9b39b992601090e777ca22b5205208772461a2aba84012c753cc68d",
       "source_exposure": 1.0,
@@ -324,7 +324,7 @@
         0.5,
         0.5
       ],
-      "sha256": "6e6c9caa71526c251c0c23e2e3485583ceb47130dca8b9039a09cf260eab52c9",
+      "sha256": "357f8649279b56cbf12dd8a774af1b2c2deb94133969d8d67c6a4395b51303e0",
       "replaced_file": "cinderjaw/impact-1.png",
       "replaced_sha256": "419766a67c7027d8c2ce86b0f05e1fb5df27ef6ec413979cd6e4995b6f063141",
       "source_exposure": 1.0,
@@ -354,7 +354,7 @@
         0.5,
         0.5
       ],
-      "sha256": "83039e6c9f49956ce01a33c3745acd867a2e917ff74cd49578650388360bec31",
+      "sha256": "dbc8f82a13d9dfba331368fdaad0ff0609dec7c5a93f680bf176ea22beff1772",
       "replaced_file": "cinderjaw/impact-2.png",
       "replaced_sha256": "d7472900481fdf60441f423f1b5110762745ffca80771040addac8ef0f2f5c7f",
       "source_exposure": 1.0,
@@ -384,7 +384,7 @@
         0.5,
         0.5
       ],
-      "sha256": "9dc86423af65dad740a61aa33ab5f5a401228a8619c43be8c06e0e9c7f789bf6",
+      "sha256": "fc883a33a1020cbea8ae86813c80c3476f219855d3e770a9a53f1dcf1d9bcd75",
       "replaced_file": "cinderjaw/impact-3.png",
       "replaced_sha256": "e116a369caf220795156296e3db3bcec4d68eb2bbecff38e72ccd03ff028387b",
       "source_exposure": 1.0,
@@ -414,7 +414,7 @@
         0.5,
         0.5
       ],
-      "sha256": "598d6086a7155a1d0144a2069ed914f5d59a186760b0b368bcd08203d3098597",
+      "sha256": "f9b4291a7aa60b0498823e8070ab8f888a3e2b3de488acbc0816d0ef822229dc",
       "replaced_file": "cinderjaw/impact-4.png",
       "replaced_sha256": "9d3dea94940786c26a12090190a21a75017d399d2931c67f61a9968232cc3fb2",
       "source_exposure": 1.0,

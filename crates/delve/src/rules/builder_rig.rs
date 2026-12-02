@@ -81,7 +81,7 @@ impl Rig {
 
 pub fn default_bar() -> [u16; SLOTS] {
     let tools = super::hillside::tools();
-    let want = ["road", "cottage", "well", "sawpit", "claim-quarry", "banker", "carters-yard", "lodge", "wall"];
+    let want = ["road", "cottage", "well", "sawpit", "claim-quarry", "banker", "carters-yard", "lodge", "store-shed"];
     let mut bar = [0u16; SLOTS];
     for (slot, id) in want.iter().enumerate() {
         bar[slot] = tools

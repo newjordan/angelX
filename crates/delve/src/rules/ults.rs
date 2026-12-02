@@ -385,7 +385,7 @@ impl Run {
                     let damage = hero.scaled(40);
                     let (px, py) = (hx + ax * 3.2, hy + ay * 3.2);
                     let room = &self.dungeon.rooms[self.at];
-                    let grid = Grid { room, barred: true };
+                    let grid = Grid { surface: room, barred: true, bog: true };
                     let mut ring = 0;
                     let caught = aoe::reached(&self.enemies, (hx, hy), |e| {
                         (e.x - hx).hypot(e.y - hy) <= 11.0
@@ -585,7 +585,7 @@ impl Run {
                 continue;
             };
             let room = &self.dungeon.rooms[self.at];
-            let grid = Grid { room, barred: self.barred() };
+            let grid = Grid { surface: room, barred: self.barred(), bog: true };
             let (ux, uy) = unit(hx - tx, hy - ty);
             let spots = [
                 (tx + ux * (tr + 0.9), ty + uy * (tr + 0.9)),

@@ -437,7 +437,7 @@ impl Run {
             }
             "chain-haul" => {
                 let reach = hero.spell_step(feat).haul_reach;
-                let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+                let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
                 let mut flown = 0.0;
                 while flown < reach {
                     let (nx, ny) = (hx + ax * (flown + 0.4), hy + ay * (flown + 0.4));
@@ -544,7 +544,7 @@ impl Run {
     }
 
     fn bound(&mut self, id: u32, (hx, hy): (f32, f32), (ax, ay): (f32, f32), reach: f32, kind: Dash, over: bool) -> u32 {
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let mut flown = 0.0;
         while flown < reach {
             let (nx, ny) = (hx + ax * (flown + 0.4), hy + ay * (flown + 0.4));
@@ -579,7 +579,7 @@ impl Run {
         let (ax, ay) = if ax == 0.0 && ay == 0.0 { (0.0, -1.0) } else { (ax, ay) };
         match ult {
             Ult::Earthsplitter => {
-                let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+                let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
                 let mut len = 0.0;
                 while len < CRACK_LEN && !grid.stops_shot(hx + ax * (len + 0.5), hy + ay * (len + 0.5)) {
                     len += 0.5;
@@ -657,7 +657,7 @@ impl Run {
                     hero.champ.spell = 4;
                 }
                 self.phantoms.retain(|p| p.owner != id);
-                let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+                let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
                 for k in 0..LEGION_IMAGES {
                     let a = ay.atan2(ax) + std::f32::consts::TAU * (k as f32 + 0.5) / LEGION_IMAGES as f32;
                     for r in [LEGION_RING, LEGION_RING * 0.7, LEGION_RING * 0.4] {
@@ -860,7 +860,7 @@ impl Run {
                     self.champions.skewered.push(Grip { owner: id, foe, left: 0 });
                 }
                 let barred = self.barred();
-                let grid = Grid { room: &self.dungeon.rooms[self.at], barred };
+let grid = Grid { surface: &self.dungeon.rooms[self.at], barred, bog: true };
                 for g in self.champions.skewered.iter().filter(|g| g.owner == id) {
                     let Some(e) = self.enemies.iter_mut().find(|e| e.id == g.foe && e.hp > 0) else { continue };
                     e.frozen = e.frozen.max(2);
@@ -895,7 +895,7 @@ impl Run {
                 }
                 Dash::Vault => {}
                 Dash::Drive => {
-                    let walled = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() }.stops_shot(hx + dx * 2.4, hy + dy * 2.4);
+                    let walled = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true }.stops_shot(hx + dx * 2.4, hy + dy * 2.4);
                     let base = self.players.get(&id).map_or(DRIVE_DAMAGE, |h| h.scaled(DRIVE_DAMAGE));
                     let damage = if walled { base * (100 + DRIVE_WALL) / 100 } else { base };
                     let carried: Vec<u32> = self.champions.skewered.iter().filter(|g| g.owner == id).map(|g| g.foe).collect();
@@ -932,7 +932,7 @@ impl Run {
             }
             let (ux, uy) = unit(e.x - hx, e.y - hy);
             let mover = if e.kind.flies() { Mover::Flier } else { Mover::Walker };
-            let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
             let to = grid.slide((e.x, e.y), (ux * BRACE_THROW, uy * BRACE_THROW), e.radius(), mover);
             (self.enemies[i].x, self.enemies[i].y) = to;
         }
@@ -957,7 +957,7 @@ impl Run {
             }
             let (ux, uy) = unit(e.x - hx, e.y - hy);
             let mover = if e.kind.flies() { Mover::Flier } else { Mover::Walker };
-            let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
             let to = grid.slide((e.x, e.y), (ux * SLAM_THROW, uy * SLAM_THROW), e.radius(), mover);
             (self.enemies[i].x, self.enemies[i].y) = to;
         }
@@ -1007,7 +1007,7 @@ impl Run {
 
     fn fly_hammer(&mut self, t: &mut Throw) -> bool {
         let (nx, ny) = (t.x + t.vx * DT, t.y + t.vy * DT);
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let walled = grid.stops_shot(nx, ny);
         (t.x, t.y) = (nx, ny);
         let hit = self
@@ -1039,7 +1039,7 @@ impl Run {
         let Some((ox, oy)) = self.players.get(&t.owner).filter(|h| h.hp > 0).map(|h| (h.x, h.y)) else {
             return false;
         };
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         if !t.back {
             let (nx, ny) = (t.x + t.vx * DT, t.y + t.vy * DT);
             if grid.stops_shot(nx, ny) || t.age >= t.life {
@@ -1097,7 +1097,7 @@ impl Run {
         let Some((ox, oy)) = self.players.get(&t.owner).filter(|h| h.hp > 0).map(|h| (h.x, h.y)) else {
             return false;
         };
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let home = if t.back {
             let (dx, dy) = (ox - t.x, oy - t.y);
             let step = AXE_SPEED * DT;
@@ -1127,7 +1127,7 @@ impl Run {
         let spirit = t.kind == Thrown::SpiritLance;
         let (spell, base, stun) = if spirit { ("spirit-lance", SPIRIT_DAMAGE, SPIRIT_STUN) } else { ("javelin", JAVELIN_DAMAGE, JAVELIN_STUN) };
         let (nx, ny) = (t.x + t.vx * DT, t.y + t.vy * DT);
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         if grid.stops_shot(nx, ny) || t.age >= t.life {
             self.champions.ring((t.x, t.y), 0.9, RingKind::Burst);
             if spirit {
@@ -1231,6 +1231,7 @@ impl Run {
             let Some(i) = self.enemies.iter().position(|e| e.id == g.foe && e.hp > 0) else {
                 return false;
             };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
             let e = &mut self.enemies[i];
             if !anchored(e) {
                 e.frozen = e.frozen.max(2);
@@ -1238,7 +1239,6 @@ impl Run {
                 let (ux, uy) = if ux == 0.0 && uy == 0.0 { (0.0, 1.0) } else { (ux, uy) };
                 let to = (hx + ux * (1.2 + e.radius()), hy + uy * (1.2 + e.radius()));
                 let mover = if e.kind.flies() { Mover::Flier } else { Mover::Walker };
-                let grid = Grid { room: &self.dungeon.rooms[self.at], barred };
                 if grid.clear(to.0, to.1, e.radius(), mover) {
                     (e.x, e.y) = to;
                 }
@@ -1270,24 +1270,24 @@ impl Run {
         let (hx, hy) = (hero.x, hero.y);
         let (ax, ay) = unit(hero.aim_x, hero.aim_y);
         let (ax, ay) = if ax == 0.0 && ay == 0.0 { (0.0, -1.0) } else { (ax, ay) };
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let on_floor = |x: f32, y: f32| {
             let r = HERO_RADIUS;
             [(-r, -r), (r, -r), (-r, r), (r, r), (0.0, 0.0)]
                 .into_iter()
                 .all(|(dx, dy)| {
                     let (px, py) = (x + dx, y + dy);
-                    let col = ((px / TILE_UNITS).floor() as i32).clamp(0, grid.room.cols as i32 - 1);
-                    let row = ((py / TILE_UNITS).floor() as i32).clamp(0, grid.room.rows as i32 - 1);
+                    let col = ((px / TILE_UNITS).floor() as i32).clamp(0, grid.room().cols as i32 - 1);
+                    let row = ((py / TILE_UNITS).floor() as i32).clamp(0, grid.room().rows as i32 - 1);
                     matches!(
-                        grid.room.tile(col, row),
+                        grid.room().tile(col, row),
                         Tile::Floor | Tile::Stairs | Tile::Ledge | Tile::Bog
                     )
                 })
         };
         let (cx, cy) = (
-            grid.room.cols as f32 * TILE_UNITS / 2.0,
-            grid.room.rows as f32 * TILE_UNITS / 2.0,
+            grid.room().cols as f32 * TILE_UNITS / 2.0,
+            grid.room().rows as f32 * TILE_UNITS / 2.0,
         );
         let mut to = (hx, hy);
         let mut far = DOPPEL_REACH;

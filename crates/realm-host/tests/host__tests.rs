@@ -642,3 +642,105 @@ fn a_guest_decodes_the_cave_the_host_dug() {
         let _ = std::fs::write(path, line);
     }
 }
+
+#[test]
+fn host_wish_line_accepts_every_character_and_esc_closes_scroll_without_collapsing_delve() {
+    let mut host = host();
+    let mut cx = TestCx::new("wish-scroll-esc");
+    host.session(&mut cx).expand_dungeon();
+    let mut run = crate::together_shooter::Run::new(7, 1, None);
+    run.descend_for_test();
+    run.players.get_mut(&1).unwrap().wishes = 3;
+    host.dungeon.shooter.set(Some(run));
+    host.dungeon.controls_visible = true;
+
+    // Press T to open the host's in-game wish scroll line.
+    assert!(RealmHost::key(&mut host, &mut cx, press(KeyCode::Char('t'))));
+    assert!(host.dungeon.expanded);
+    assert!(host.dungeon.shooter.as_ref().unwrap().players[&1].wish_open);
+
+    // Every printable char — including r, k, /, e, c, C, digits 1..4 — must type into the scroll
+    // instead of collapsing the dungeon, muting voices, firing ult, or mutating 'c' to 'C'.
+    let typed = "fire/rocket 1234 Kick";
+    for ch in typed.chars() {
+        assert!(RealmHost::key(&mut host, &mut cx, press(KeyCode::Char(ch))));
+    }
+    assert!(host.dungeon.expanded, "'/' while typing must not collapse Delve");
+    assert!(!host.dungeon.audio.voices.muted, "'k' while typing must not mute voices");
+    assert_eq!(
+        host.dungeon.shooter.as_ref().unwrap().players[&1].wish_line,
+        typed
+    );
+
+    // Backspace deletes one character.
+    assert!(RealmHost::key(&mut host, &mut cx, press(KeyCode::Backspace)));
+    assert_eq!(
+        host.dungeon.shooter.as_ref().unwrap().players[&1].wish_line,
+        "fire/rocket 1234 Kic"
+    );
+
+    // Esc closes the wish scroll WITHOUT collapsing the Delve screen.
+    assert!(RealmHost::key(&mut host, &mut cx, press(KeyCode::Esc)));
+    assert!(host.dungeon.expanded, "Esc must close the scroll first, not collapse Delve");
+    assert!(!host.dungeon.shooter.as_ref().unwrap().players[&1].wish_open);
+
+    // A second Esc with no scroll open collapses Delve cleanly.
+    assert!(RealmHost::key(&mut host, &mut cx, press(KeyCode::Esc)));
+    assert!(!host.dungeon.expanded);
+
+    // Reopen, open wish line again, and press F2: drops wish line AND collapses cleanly so host isn't trapped on reopen.
+    host.session(&mut cx).expand_dungeon();
+    host.dungeon.controls_visible = true;
+    assert!(RealmHost::key(&mut host, &mut cx, press(KeyCode::Char('t'))));
+    assert!(host.dungeon.shooter.as_ref().unwrap().players[&1].wish_open);
+    assert!(RealmHost::key(&mut host, &mut cx, press(KeyCode::F(2))));
+    assert!(!host.dungeon.expanded);
+    assert!(!host.dungeon.shooter.as_ref().unwrap().players[&1].wish_open);
+}
+
+#[test]
+fn guest_wishes_do_not_head_of_line_block_behind_cosmetic_or_invalid_asks() {
+    use angel_delve::rules::genie::Asked;
+    let mut host = host();
+    let mut run = crate::together_shooter::Run::new(9, 1, None);
+    run.descend_for_test();
+    run.join_seat(2, "rgb");
+    run.asked.push(Asked {
+        cosmetic: true,
+        cosmetic_name: "hat".into(),
+        knight: 1,
+        words: "funny hat".into(),
+        steps: 1,
+        great: false,
+        fills: false,
+        fairy: false,
+        star: false,
+        spell: false,
+        making: None,
+        target: Default::default(),
+    });
+    run.asked.push(Asked {
+        cosmetic: false,
+        cosmetic_name: String::new(),
+        knight: 2,
+        words: "dragon fireball".into(),
+        steps: 1,
+        great: false,
+        fills: true,
+        fairy: false,
+        star: false,
+        spell: false,
+        making: None,
+        target: Default::default(),
+    });
+    host.dungeon.shooter.set(Some(run));
+    let mut cursor = None;
+    let claims = host
+        .dungeon
+        .shooter
+        .new_wish_claims(&mut cursor, "Jordan")
+        .expect("guest wish should claim even with cosmetic entry ahead of it");
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].work.ask.knight, 2);
+    assert_eq!(claims[0].work.ask.words, "dragon fireball");
+}

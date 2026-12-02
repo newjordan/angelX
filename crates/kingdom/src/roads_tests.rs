@@ -366,3 +366,20 @@ fn the_solver_counts_pooled_carts_and_yards_from_loads_by_weight() {
     let double = solve(c, &SolveOptions::new("great-tower", 60.0)).unwrap();
     assert!(double.vehicles > req.vehicles);
 }
+
+#[test]
+fn a_store_shed_joined_by_road_gives_the_camp_room_and_one_unjoined_does_not() {
+    let c = catalog();
+    let mut k = rich();
+    k.stock.insert("timber".into(), 400);
+    let before = k.report(c).capacity;
+    let lone = build(&mut k, "store-shed", (150, 110));
+    finish(&mut k);
+    assert_eq!(k.report(c).capacity, before, "a store no road joins makes no room");
+    let b = k.buildings[&lone].clone();
+    let rect = (b.tile.0, b.tile.1, b.tile.0 + 1, b.tile.1);
+    assert!(!k.touches_camp_road(rect), "and the builder can tell");
+    k.apply(c, Command::Connect(lone)).unwrap();
+    assert_eq!(k.report(c).capacity, before + c.plans["store-shed"].storage);
+    assert!(k.touches_camp_road(rect));
+}

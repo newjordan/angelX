@@ -96,7 +96,7 @@ fn record_hunters() {
                         .collect();
                     let room = run.room();
                     let barred = run.barred();
-                    let grid = Grid { room, barred };
+                    let grid = Grid { surface: room, barred, bog: true };
                     let heroes: Vec<(f32, f32)> =
                         run.players.values().filter(|h| h.targetable()).map(|h| (h.x, h.y)).collect();
                     for e in run.enemies.clone() {

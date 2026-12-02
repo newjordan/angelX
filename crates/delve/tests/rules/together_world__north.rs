@@ -34,7 +34,7 @@ fn northern_adventure_regression(mut run: Run) {
             }
             assert_eq!(run.at, bi, "walk {a:?} -> {b:?}");
             for hero in run.players.values() {
-                assert!(Grid { room: run.room(), barred:false }.clear(hero.x, hero.y, HERO_RADIUS, Mover::Hero), "{b:?} four-seat arrival");
+                assert!(Grid { surface: run.room(), barred: false, bog: true }.clear(hero.x, hero.y, HERO_RADIUS, Mover::Hero), "{b:?} four-seat arrival");
             }
             let friend = run.wire_copy();
             assert_eq!(friend.at, bi);
@@ -95,7 +95,7 @@ fn northern_adventure_regression(mut run: Run) {
         let Dest::Room(target, _) = e.to else { unreachable!() };
         assert_eq!(run.room().kind, target);
         for h in run.players.values() {
-            assert!(Grid { room: run.room(), barred:false }.clear(h.x, h.y, HERO_RADIUS, Mover::Hero));
+            assert!(Grid { surface: run.room(), barred: false, bog: true }.clear(h.x, h.y, HERO_RADIUS, Mover::Hero));
         }
         for _ in 0..DESCEND_HOLD*2 { run.step(&BTreeMap::new()); }
         assert_eq!(run.room().kind, target);

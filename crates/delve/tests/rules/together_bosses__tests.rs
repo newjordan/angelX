@@ -621,7 +621,7 @@ const KNIGHT_HP: u32 = 150;
 fn census_spots(run: &Run) -> [(f32, f32); 4] {
     let (w, h) = (run.room().width(), run.room().height());
     let (bx, by) = (w / 2.0, 7.0);
-    let grid = crate::rules::Grid { room: run.room(), barred: true };
+    let grid = crate::rules::Grid { surface: run.room(), barred: true, bog: true };
     let floor = |(x, y): (f32, f32)| {
         (0..12)
             .flat_map(|r| (0..16).map(move |a| (r as f32 * 0.5, a as f32 * std::f32::consts::TAU / 16.0)))

@@ -78,6 +78,29 @@ fn opus_55_is_an_env_seat_on_the_anthropic_key() {
 }
 
 #[test]
+fn gemini_4_seats_are_env_seats_on_the_gemini_key() {
+    for (driver, name) in [
+        ("carbon", "Gemini 4 Carbon"),
+        ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+        ("gemini-4-neon", "Gemini 4 Neon"),
+    ] {
+        let seat = ENV_SEATS
+            .iter()
+            .find(|seat| seat.driver == driver)
+            .unwrap_or_else(|| panic!("missing env seat {driver}"));
+        assert_eq!(seat.name, name);
+        assert!(seat.vars.contains(&"GEMINI_API_KEY"));
+        assert!(seat.vars.contains(&"ANGEL_CARBON_KEY"));
+        assert!(seat.model_vars.is_empty());
+    }
+    let provider = PROVIDERS
+        .iter()
+        .find(|p| p.driver == "carbon")
+        .expect("google gemini provider");
+    assert_eq!(provider.key_var, "GEMINI_API_KEY");
+}
+
+#[test]
 fn home_lists_what_this_computer_has_first_and_a_number_picks_it() {
     let found = Found {
         servers: vec![ollama()],

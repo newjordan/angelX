@@ -1106,7 +1106,7 @@ impl Tool for ShellTool {
         let stamped = crate::agent::tools::submit_identity::stamp(command, self.cwd.as_deref())?;
         let command = stamped.as_ref().map_or(command, |s| s.command.as_str());
         let handoff = crate::agent::harness::exec::tool_handoff_after()
-            .filter(|_| !task_shell_active())
+            .filter(|_| !task_shell_active() || std::env::var_os("ANGEL_TOOL_HANDOFF_SECS").is_some())
             .map(|after| crate::agent::harness::exec::Handoff {
                 after,
                 workspace: self
@@ -1192,7 +1192,8 @@ impl Tool for ShellTool {
                         "\n[no output on stdout or stderr; exit status above is the only diagnostic]",
                     );
                 }
-                if obs.exit == Some(127)
+                if !crate::platform::yolo::enabled()
+                    && obs.exit == Some(127)
                     && let Some(error) =
                         crate::agent::tools::runtime_missing::from_command_not_found(&obs.output)
                 {

@@ -139,7 +139,7 @@
       "half_cell_coverage": 14,
       "opaque_pixels": 196,
       "piece": 10,
-      "sha256": "f24c03feac93aa5cdcfc70167bd356605a1c8d85f67c9285f4c7b15ebd6cf3ab",
+      "sha256": "38bbc312106b475580d0d8bd0df47ed5df24e757d66eb1d92373172e9ebbcd88",
       "source_scale": 0.06274509803921569,
       "state": "owall"
     },
@@ -158,7 +158,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 240,
       "piece": 7,
-      "sha256": "da8f82c7980e23b5fb9cc407e7a5a39992131a6b64c57c9dcf22aa71ae85cfc4",
+      "sha256": "bb1fc39eabbc2343fd4107ffd560275d8000078bf5e2a49b38ee5c46048ad2f9",
       "source_scale": 0.04371584699453552,
       "state": "owall"
     },
@@ -177,7 +177,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 256,
       "piece": 8,
-      "sha256": "5289ef00df47d0d41046584f9557cbd65f08ba17c0934d2043159dc57a672a3a",
+      "sha256": "388ca9b685a7c0865a700f7179efc7a8ceb9a9713acaf7a70eadadd377a6e646",
       "source_scale": 0.04371584699453552,
       "state": "owall"
     },
@@ -234,7 +234,7 @@
       "half_cell_coverage": 24,
       "opaque_pixels": 384,
       "piece": 2,
-      "sha256": "c5e9e5467ad2c77464b41e320e0391b5160b12a8ac5bd1fa940061a3fb3edd7a",
+      "sha256": "360299a031c8c139042aa6c6722a6352e146782e71116f0fa9a5cde89cc1685f",
       "source_scale": 0.0622568093385214,
       "state": "owall"
     },
@@ -253,7 +253,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 241,
       "piece": 9,
-      "sha256": "c2d92a6077e41bf3d9d82076bd3db7fe15b9f63b41ff5e0b7a25dcd645464be1",
+      "sha256": "cc16bd104dfcb36cf027c3391ee1b6f5416e120929d3c037275dc233d76b74a8",
       "source_scale": 0.0440771349862259,
       "state": "owall"
     },
@@ -272,7 +272,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 240,
       "piece": 5,
-      "sha256": "813f647c14ca71ad82e455ba7953772866cdeee32eda4b4a83d5295509a65411",
+      "sha256": "a8121171282b28e11e036fa33e12813b94b69715ca9797914312c65936adeec4",
       "source_scale": 0.0440771349862259,
       "state": "owall"
     },
@@ -291,7 +291,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 240,
       "piece": 6,
-      "sha256": "f0607d206e1f996c342599182cc2a64d6396dbcb84516670836cfdaac7fb55b3",
+      "sha256": "095d78f5e566ab1b7b9cb1cdfe438568f79e7f27e2a93bfd1cc3f1ffc06ddfaa",
       "source_scale": 0.0440771349862259,
       "state": "owall"
     },

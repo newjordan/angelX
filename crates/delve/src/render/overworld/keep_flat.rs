@@ -24,7 +24,7 @@ use crate::world3d::works_site::WET_STONES;
 
 const LEVELS: [f32; 6] = [0.20, 0.32, 0.46, 0.62, 0.78, 0.95];
 
-fn material_colour(name: &str) -> Option<[f32; 3]> {
+pub(crate) fn material_colour(name: &str) -> Option<[f32; 3]> {
     match name {
         "ashlar-pale-warm" => Some([0.90, 0.80, 0.63]),
         "ashlar-pale" => Some([0.84, 0.79, 0.69]),
@@ -36,6 +36,9 @@ fn material_colour(name: &str) -> Option<[f32; 3]> {
         _ => Some([0.80, 0.77, 0.68]),
     }
 }
+
+const DUG: f32 = -1.0e6;
+const WATER: [Rgb; 3] = [super::ink::rgb(0x2f4a52), super::ink::rgb(0x456070), super::ink::rgb(0x8fa3a8)];
 
 pub struct Flat {
     plan: &'static str,
@@ -72,6 +75,7 @@ impl Flat {
             let tone = works_mesh::albedo(castle, stone, i);
             let kind = crate::rules::site::Site::stone_kind(bands, i);
             let base = if kind == 0 { material_colour(castle.material(stone.mat)) } else { Some(crate::rules::site::Site::stone_rgb(kind)) };
+            let ramp = (kind == 0 && base.is_some()).then(|| crate::world3d::stacked::works_ramp_str(castle.material(stone.mat)));
             let centre = [0, 1, 2].map(|k| c.iter().map(|p| p[k]).sum::<f32>() / 8.0);
             const RINGS: [[usize; 4]; 6] = [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
             for (f, ring) in RINGS.iter().enumerate() {
@@ -96,7 +100,7 @@ impl Flat {
                 let top = n[1] > 0.7;
                 let shade = if top { 1.18 } else { 0.92 + 0.12 * (n[2]).max(0.0) };
                 let level = (tone * shade * 5.6 - 0.4).clamp(0.0, 5.0);
-                self.quad(q, level, base, wet, top);
+                self.quad(q, level, base, ramp, wet, top);
             }
         }
         self.laid = to;
@@ -108,31 +112,53 @@ impl Flat {
             return;
         }
         let (ox, oz) = crate::world::works::origin_px();
-        for y in 0..self.img.h {
-            for x in 0..self.img.w {
+        let (w, h) = (self.img.w, self.img.h);
+        let mut deep = vec![0u8; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
                 let (mx, my) = ((x as f32 + 0.5 + self.at.0 as f32 - ox) / PX_PER_M, -((y as f32 + 0.5 + self.at.1 as f32) - oz) / PX_PER_M);
                 if mx.abs() < 1.5 && my < 0.0 {
                     continue;
                 }
-                let mut deep = 0;
-                for e in castle.earth.iter().filter(|e| e.at <= laid) {
-                    if crate::world::works::dug(e, mx, my) {
-                        deep += 1;
-                    }
+                deep[(y * w + x) as usize] = castle.earth.iter().filter(|e| e.at <= laid && crate::world::works::dug(e, mx, my)).count().min(255) as u8;
+            }
+        }
+        let dug = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && deep[(y * w + x) as usize] > 0;
+        for y in 0..h {
+            for x in 0..w {
+                if !dug(x, y) {
+                    continue;
                 }
-                if deep > 0 {
-                    let at = (y * self.img.w + x) as usize;
-                    if self.depth[at] == f32::MIN {
-                        self.img.set(x, y, ink(if deep > 1 { 'n' } else { 'Z' }).unwrap_or([20, 14, 8]));
-                        self.depth[at] = -1.0e6;
-                    }
+                let at = (y * w + x) as usize;
+                if self.depth[at] != f32::MIN && self.depth[at] != DUG {
+                    continue;
                 }
+                let run = |dx: i32, dy: i32| (1..=8).take_while(|&k| dug(x + dx * k, y + dy * k)).count();
+                let (n, so, we, ea) = (run(0, -1), run(0, 1), run(-1, 0), run(1, 0));
+                let grain = crate::ink::hash(x + self.at.0, y + self.at.1, 0xd17c) % 16;
+                let ch = if n == 0 {
+                    if grain < 6 { 'm' } else { 'r' }
+                } else if n <= 3 {
+                    if grain < 3 { 'I' } else { 'B' }
+                } else if so <= 1 {
+                    'n'
+                } else if we <= 1 || ea <= 1 {
+                    if grain < 4 { 'b' } else { 'I' }
+                } else {
+                    match grain {
+                        0 => 'v',
+                        1..=3 => 'u',
+                        _ => 'S',
+                    }
+                };
+                self.img.set(x, y, ink(ch).unwrap_or([20, 14, 8]));
+                self.depth[at] = DUG;
             }
         }
         self.dug = done;
     }
 
-    fn quad(&mut self, q: [[f32; 3]; 4], level: f32, base: Option<[f32; 3]>, wet: f32, top: bool) {
+    fn quad(&mut self, q: [[f32; 3]; 4], level: f32, base: Option<[f32; 3]>, ramp: Option<&'static str>, wet: f32, top: bool) {
         let p = q.map(|v| [v[0] - self.at.0 as f32, v[2] - v[1] - self.at.1 as f32, v[2]]);
         let pick = |l: f32, edge: bool| -> Rgb {
             let k = (l.round() as usize).min(5);
@@ -140,6 +166,13 @@ impl Flat {
                 let ch = if edge { 'B' } else { ['B', 'P', 'r', 'o', 'O', 't'][k] };
                 return ink(ch).unwrap_or([0, 0, 0]);
             };
+            if let Some(r) = ramp {
+                let r = r.as_bytes();
+                let last = r.len() - 1;
+                let at = if top { ((k as f32 / 5.0) * last as f32).round() as usize } else { (((k as f32 / 5.0) * last as f32).round() as usize).min(last.saturating_sub(2)) };
+                let at = if edge { if wet > 0.3 { 0 } else { at.saturating_sub(1) } } else { at.min(last) };
+                return ink(char::from(r[at])).unwrap_or([0, 0, 0]);
+            }
             let shown = if edge { if wet > 0.3 { 0.14 } else { LEVELS[k.saturating_sub(1)] * 0.8 } } else { LEVELS[k] };
             crate::render::overworld::ink::nearest_plain(base.map(|c| (c * shown * 0.82 * 255.0).clamp(0.0, 255.0)))
         };
@@ -248,11 +281,27 @@ pub fn flat_gapped(castle: &'static Castle, laid: u32, lost: &[u32]) -> Arc<Flat
 }
 
 impl Flat {
-    pub fn split(&self, origin: (i32, i32), (w, h): (i32, i32), feet: f32, knight: Option<(i32, i32)>) -> (Img, Img) {
+    pub fn split(&self, origin: (i32, i32), size: (i32, i32), feet: f32, knight: Option<(i32, i32)>) -> (Img, Img) {
+        self.split_with(origin, size, feet, knight, None)
+    }
+
+    pub fn water_at(&self, x: i32, y: i32) -> bool {
+        if x < 0 || y < 0 || x >= self.img.w || y >= self.img.h || self.depth[(y * self.img.w + x) as usize] != DUG {
+            return false;
+        }
+        self.img.get(x, y).is_some_and(|c| WATER.contains(&c))
+    }
+
+    pub fn water_in_world(&self, wx: i32, wy: i32) -> bool {
+        self.water_at(wx - self.at.0, wy - self.at.1)
+    }
+
+    pub fn split_with(&self, origin: (i32, i32), (w, h): (i32, i32), feet: f32, knight: Option<(i32, i32)>, water: Option<&super::water_life::Water>) -> (Img, Img) {
         let (mut back, mut front) = (Img::new(w, h), Img::new(w, h));
         let (dx, dy) = (self.at.0 - origin.0, self.at.1 - origin.1);
         let (x0, x1) = ((-dx).max(0), (self.img.w).min(w - dx));
         let (y0, y1) = ((-dy).max(0), (self.img.h).min(h - dy));
+        let is_water = |x: i32, y: i32| self.water_at(x, y);
         for y in y0..y1 {
             for x in x0..x1 {
                 let Some(c) = self.img.get(x, y) else { continue };
@@ -260,6 +309,14 @@ impl Flat {
                     continue;
                 }
                 let d = self.depth[(y * self.img.w + x) as usize];
+                let c = match water {
+                    Some(water) if d == DUG && WATER.contains(&c) => {
+                        let below_bank = if !is_water(x, y - 1) { 0 } else if !is_water(x, y - 2) { 1 } else { 2 };
+                        let shore = super::water_life::Shore { below_bank, above_bank: !is_water(x, y + 1) };
+                        water.surface(x + self.at.0, y + self.at.1, shore)
+                    }
+                    _ => c,
+                };
                 if d > feet {
                     if let Some((kx, ky)) = knight {
                         let (px, py) = (x + dx, y + dy);
@@ -288,18 +345,19 @@ pub fn flat_banded(castle: &'static Castle, laid: u32, lost: &[u32], bands: &[(u
 }
 
 pub fn falsework(castle: &'static Castle, laid: u32, tick: u32) -> Img {
-    falsework_built(castle, laid, laid, tick)
+    falsework_built(castle, laid, laid, tick, false)
 }
 
-pub fn falsework_built(castle: &'static Castle, laid: u32, built: u32, tick: u32) -> Img {
-    let built = built.max(laid);
+pub fn falsework_built(castle: &'static Castle, laid: u32, built: u32, tick: u32, poles_short: bool) -> Img {
+    let lim = crate::rules::hands::limit_at(castle, built, laid);
+    let wanted = ((laid >= lim || poles_short) && lim < castle.len()).then_some(lim);
     let (at, (w, h)) = frame(castle);
     let mut im = Img::new(w, h);
     let project = |p: [f32; 3]| {
         let q = castle.world(p);
         ((q[0] - at.0 as f32).round() as i32, (q[2] - q[1] - at.1 as f32).round() as i32)
     };
-    for f in castle.falsework.iter().filter(|f| f.appears <= built && laid < f.gone) {
+    for f in castle.falsework.iter().filter(|f| (f.appears < laid || f.appears <= built) && laid < f.gone) {
         let [x0, y0, z0, x1, y1, z1] = f.bx.map(|v| f32::from(v) / 100.0);
         match f.kind {
             Work::Scaffold => {
@@ -333,6 +391,24 @@ pub fn falsework_built(castle: &'static Castle, laid: u32, built: u32, tick: u32
             }
             Work::Crane => {}
             Work::Other => {}
+        }
+    }
+    if let Some(lim) = wanted {
+        let march = (tick / 6) as i32;
+        let dashed = |im: &mut Img, (ax, ay): (i32, i32), (bx, by): (i32, i32)| {
+            let n = (bx - ax).abs().max((by - ay).abs()).max(1);
+            for k in 0..=n {
+                if (k + march) % 4 < 2 {
+                    im.put(ax + (bx - ax) * k / n, ay + (by - ay) * k / n, 'h');
+                }
+            }
+        };
+        for f in castle.falsework.iter().filter(|f| f.appears == lim && matches!(f.kind, Work::Scaffold | Work::Centring) && laid < f.gone) {
+            let [x0, y0, z0, x1, _, z1] = f.bx.map(|v| f32::from(v) / 100.0);
+            for x in [x0, x1] {
+                dashed(&mut im, project([x, y0, z0]), project([x, y0, z1]));
+            }
+            dashed(&mut im, project([x0, y0, z1]), project([x1, y0, z1]));
         }
     }
     if let Some(c) = wl::crane(castle, laid, tick as f32 / crate::rules::HZ as f32) {

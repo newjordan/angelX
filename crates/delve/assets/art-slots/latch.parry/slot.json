@@ -85,7 +85,7 @@
       "half_cell_coverage": 8,
       "opaque_pixels": 92,
       "piece": 0,
-      "sha256": "0e6e1bfe1c45ed82e11a7324c78d2a640d0400f20919decf9e59d142500fc33b",
+      "sha256": "0efe6ae4f16590db7dc1e0504f0abf7987d27423d4189e5d7b552ecc18034722",
       "source_scale": 0.0798004987531172,
       "state": "parry-1"
     },
@@ -104,7 +104,7 @@
       "half_cell_coverage": 20,
       "opaque_pixels": 235,
       "piece": 1,
-      "sha256": "a471ed624b31d43e5a82384d177dd01309a5e66390d89e53949acab1f9845ee9",
+      "sha256": "1122345e48a0f40ef8afe546e5bacfd2c93870b773d1b3ea58e30cf75bb1c015",
       "source_scale": 0.0798004987531172,
       "state": "parry-2"
     },
@@ -142,7 +142,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 176,
       "piece": 3,
-      "sha256": "002ee50870f3f43297bf7b02fa9384191aed3087a872fb0b805528e470744d62",
+      "sha256": "fcb383ba0fae6b30bf1dd568fd9172f76ef806847ee71578f69a27be8f3e4420",
       "source_scale": 0.0798004987531172,
       "state": "parry-4"
     },
@@ -313,7 +313,7 @@
       "half_cell_coverage": 8,
       "opaque_pixels": 92,
       "piece": 0,
-      "sha256": "0e6e1bfe1c45ed82e11a7324c78d2a640d0400f20919decf9e59d142500fc33b",
+      "sha256": "0efe6ae4f16590db7dc1e0504f0abf7987d27423d4189e5d7b552ecc18034722",
       "source_scale": 0.0798004987531172,
       "state": "parry-1"
     },
@@ -332,7 +332,7 @@
       "half_cell_coverage": 20,
       "opaque_pixels": 235,
       "piece": 1,
-      "sha256": "a471ed624b31d43e5a82384d177dd01309a5e66390d89e53949acab1f9845ee9",
+      "sha256": "1122345e48a0f40ef8afe546e5bacfd2c93870b773d1b3ea58e30cf75bb1c015",
       "source_scale": 0.0798004987531172,
       "state": "parry-2"
     },
@@ -370,7 +370,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 176,
       "piece": 3,
-      "sha256": "002ee50870f3f43297bf7b02fa9384191aed3087a872fb0b805528e470744d62",
+      "sha256": "fcb383ba0fae6b30bf1dd568fd9172f76ef806847ee71578f69a27be8f3e4420",
       "source_scale": 0.0798004987531172,
       "state": "parry-4"
     },

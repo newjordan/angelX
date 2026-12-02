@@ -350,7 +350,7 @@ fn make(id: &str, w: f32, d: f32, state: State, frame: u32) -> Option<Piece> {
 fn materials(id: &str) -> Load {
     match id {
         "bakery" | "brick-kiln" | "brick-cottage" | "brick-wall" | "brick-gate" => Load::Brick,
-        "lodge" | "treadwheel-crane" | "sawpit" | "carpentry" | "wheelwright" | "ropewalk" | "warehouse" | "farmstead" | "brewery" | "weaving-shed" | "hut" | "cottage" | "woodsman-camp" | "smithy" | "depot" | "waterwheel" | "windmill" | "horse-gin" | "treadwheel" | "mortar-mill" | "intake" => Load::Planks,
+        "lodge" | "treadwheel-crane" | "sawpit" | "carpentry" | "wheelwright" | "ropewalk" | "warehouse" | "farmstead" | "brewery" | "weaving-shed" | "hut" | "cottage" | "woodsman-camp" | "smithy" | "depot" | "store-shed" | "waterwheel" | "windmill" | "horse-gin" | "treadwheel" | "mortar-mill" | "intake" => Load::Planks,
         _ => Load::Ashlar,
     }
 }

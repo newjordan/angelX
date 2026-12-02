@@ -136,6 +136,19 @@ impl Kingdom {
         Ok(n)
     }
 
+    pub fn yard_poles(&mut self, c: &Catalog, id: u32, n: u32) -> u32 {
+        let Some(yard) = self.sites.get(&id).map(|s| s.yard) else { return 0 };
+        let want = c.works.poles_standing;
+        let take = n.min(want.saturating_sub(self.yard_stock(id, "pole")));
+        if take == 0 {
+            return 0;
+        }
+        let Some(b) = self.buildings.get_mut(&yard) else { return 0 };
+        add(&mut b.input, "pole", take);
+        self.rev = self.rev.saturating_add(1);
+        take
+    }
+
     pub fn scaffold_stands(&self, c: &Catalog, id: u32) -> bool {
         self.yard_stock(id, "pole") >= c.works.poles_standing
     }
@@ -173,15 +186,23 @@ impl Kingdom {
     }
 
     pub fn hand_dress(&mut self, c: &Catalog, id: u32, good: &str) -> Result<String, String> {
+        self.hand_dress_from(c, id, good, None)
+    }
+
+    pub fn hand_dress_from(&mut self, c: &Catalog, id: u32, good: &str, prefer: Option<&str>) -> Result<String, String> {
         let yard = self.sites.get(&id).map(|s| s.yard).ok_or("no such site")?;
         let cap = c.plans[&self.buildings.get(&yard).ok_or("the yard is gone")?.plan].input_cap();
         if self.buildings[&yard].input.get(good).copied().unwrap_or(0) >= cap {
             return Err(format!("the yard is full of {good}"));
         }
-        let (rock, cost) = self
-            .rock_in_camp(c)
+        let mut rocks: Vec<(u32, String, u32)> = self.rock_in_camp(c).into_iter().map(|(r, n)| (Self::dress_cost(&r), r, n)).collect();
+        if let Some(p) = prefer
+            && let Some(i) = rocks.iter().position(|(cost, r, n)| r == p && n >= cost)
+        {
+            rocks.swap(0, i);
+        }
+        let (rock, cost) = rocks
             .into_iter()
-            .map(|(r, n)| (Self::dress_cost(&r), r, n))
             .find(|(cost, _, n)| n >= cost)
             .map(|(cost, r, _)| (r, cost))
             .ok_or("no rough stone in the camp")?;

@@ -114,7 +114,7 @@ pub const KINDS: [Kind; 10] = [
         place: Place::Safe,
         key: "feast",
         name: "A Feast Table",
-        does: "A potion for every hand, each floor",
+        does: "Every knight's flask filled, each floor",
         words: &[
             "feast", "food", "banquet", "dinner", "supper", "breakfast", "lunch", "meal", "bread", "pie",
             "roast", "meat", "ham", "cheese", "cake", "stew", "soup", "ale", "mead", "wine", "beer",
@@ -552,6 +552,7 @@ impl Run {
             ask: None,
             target: None,
             star: false,
+            spell: false,
         });
         Ok(())
     }
@@ -632,9 +633,7 @@ impl Run {
             }
             Gift::Feast => {
                 for hero in self.players.values_mut().filter(|h| h.hp > 0 && !h.absent) {
-                    if hero.hand.len() < cards::HAND {
-                        hero.hand.push("potion".into());
-                    }
+                    hero.fill_flask(super::flask::FULL);
                 }
             }
             Gift::WarMap => self.freedom.charted = true,

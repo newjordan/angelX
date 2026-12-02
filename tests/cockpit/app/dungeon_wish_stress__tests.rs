@@ -714,6 +714,7 @@ fn stress_real_model_wishes() {
                 cosmetic_name: String::new(),
                 fairy: false,
                 star: false,
+                spell: false,
                 knight: k,
                 words: words[k as usize - 1].clone(),
                 steps: 1,

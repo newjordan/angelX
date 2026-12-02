@@ -11,7 +11,11 @@
 //! Nobody else waits: the offer is that knight's alone, and they can walk
 //! and fight while it is open.
 //!
-//! - **As you said**: the wish as asked, a super wish two steps.
+//! - **As you said**: the wish as asked, one step for a plain wish.
+//! - **Super wish**: while the knight holds their super wish and a plain
+//!   one, the middle choice is the super wish, two steps up the ladder; it
+//!   is never spent unless picked. With only the super wish left, the
+//!   scroll spends it as said, two steps, and offers the rest below.
 //! - **Bolder**: a step further up its ladder, for a blood price (a third
 //!   of the knight's health), when the ladder has the step and the floor
 //!   gives it (a fourth and fifth only deep enough down,
@@ -22,16 +26,20 @@
 //!   mending besides; he does it for the tip, so none of it goes to his
 //!   freedom.
 //!
+//! On the second floor a knight holding its spell wish (`spell_wish`) is
+//! offered that first: the words made a great spell on its own key, the
+//! genie's deal on it, or a plain wish instead, the spell wish kept.
+//!
 //! The ladder's own tiers are the only cards ever granted, through `grant`,
 //! so the card checker and the wish caps (`cards::wish_most`) still say
-//! what a wish can give.
+//! what a wish can give; a spell wish's great spell is checked the same way.
 //!
 //! **Free the Genie.** He is bound by a shackle. Each wish sealed fills the
 //! party's freedom gauge by its grade and the tier it reached, a super wish
 //! double (`freedom_of`). When it is full, a knight who holds a super wish
 //! may say "I wish the genie were free": he is freed, the whole party sees
-//! it, and he stays on as a friend: every floor below gives each knight one
-//! more wish ([`FREED_FLOOR_WISHES`]).
+//! it, and he stays on as a friend: every floor below still gives each
+//! knight its 3 wishes ([`FREED_FLOOR_WISHES`]), as his screen says.
 
 use super::*;
 
@@ -39,7 +47,8 @@ pub const FREEDOM: u32 = 100;
 pub const BLOOD_PRICE: u32 = 3;
 pub const GRANTED_TICKS: u64 = 3 * HZ as u64;
 pub const FREED_TICKS: u64 = 6 * HZ as u64;
-pub const FREED_FLOOR_WISHES: u8 = overclass::FLOOR_WISHES + 1;
+pub const FREED_FLOOR_WISHES: u8 = overclass::FLOOR_WISHES;
+pub const NONE_LEFT: &str = "No wishes left: a delve brings 3 wishes and a super wish, and floor 2 a spell wish.";
 pub const FREE_WORDS: &str = "I wish the genie were free";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +59,8 @@ pub enum Take {
     Split,
     Deal,
     Free,
+    Super,
+    Plain,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +100,8 @@ pub struct Offer {
     pub target: Option<dead_wishes::Target>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub star: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spell: bool,
 }
 
 impl Offer {
@@ -103,6 +116,16 @@ impl Offer {
             ask: self.ask.clone(),
             target: self.target,
             star: self.star,
+            spell: self.spell,
+        }
+    }
+
+    pub fn spends_great(&self, take: Take) -> Option<bool> {
+        match take {
+            Take::Free | Take::Super => Some(true),
+            Take::Plain => Some(false),
+            _ if self.star || self.spell => None,
+            _ => Some(self.great),
         }
     }
 }
@@ -144,7 +167,7 @@ impl Genie {
 
     pub fn hint(&self) -> &'static str {
         if self.free() {
-            "Free! Every floor now gives 3 wishes"
+            "Free! Every floor below gives a wish"
         } else if self.ready() {
             "Full! Wish him free with a super wish"
         } else {
@@ -168,16 +191,27 @@ pub struct Asked {
     pub fairy: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub star: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spell: bool,
     pub making: Option<identity::Making>,
     pub target: dead_wishes::Target,
 }
 
 pub fn frees(words: &str) -> bool {
     let words = words.to_lowercase();
-    words.contains("genie")
-        && ["free", "freedom", "release", "let him go", "let the genie go", "liberat", "unchain", "unshackle"]
-            .iter()
-            .any(|w| words.contains(w))
+    (words.contains("genie") || words.contains("genuie") || words.contains("geenie"))
+        && [
+            "free",
+            "freedom",
+            "release",
+            "let him go",
+            "let the genie go",
+            "liberat",
+            "unchain",
+            "unshackle",
+        ]
+        .iter()
+        .any(|w| words.contains(w))
 }
 
 pub fn freedom_of(grade: Option<artistry::Grade>, tier: usize, great: bool) -> u32 {
@@ -195,9 +229,10 @@ fn numeral(tier: usize) -> &'static str {
 }
 
 pub const UPGRADE_HEAD: &str = "Upgrade what you hold";
-pub const NO_WISHES: &str = "No wishes held: each floor brings two";
+pub const NO_WISHES: &str = "No wishes left: a delve brings 3 and a super";
 pub const NOTHING_HELD: &str = "Nothing held yet: say a new wish";
 pub const STAR_HELD: &str = "A star's wish: free, one step. Say it before you leave its room";
+pub const SPELL_HELD: &str = "A spell wish: say a great spell. Floor 2 only";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upgrade {
@@ -282,6 +317,8 @@ impl Run {
             Some(NO_WISHES)
         } else if self.star_wish_held(id) {
             Some(STAR_HELD)
+        } else if self.players.get(&id).is_some_and(|h| h.spell_wish) {
+            Some(SPELL_HELD)
         } else if list.is_empty() {
             Some(NOTHING_HELD)
         } else {
@@ -381,12 +418,25 @@ impl Run {
         let binding = offer.binding.as_ref().ok_or("This scroll has no retained source; reopen it. Your wish is kept.")?;
         let known = binding.chosen(self, id, &offer, n)?;
         let hero = &self.players[&id];
-        if offer.star {
-            if !hero.star_wish {
-                return Err("The star's wish has faded; reopen the scroll. Your own wishes are kept.".into());
+        let spends = offer.spends_great(choice.take);
+        match spends {
+            None if offer.star => {
+                if !hero.star_wish {
+                    return Err("The star's wish has faded; reopen the scroll. Your own wishes are kept.".into());
+                }
             }
-        } else if (offer.great && hero.great_wishes == 0) || (!offer.great && hero.wishes == 0) {
-            return Err("The wish this scroll offered is no longer held; reopen it. Your remaining wishes are kept.".into());
+            None => {
+                if !hero.spell_wish {
+                    return Err("The spell wish has faded with its floor. Your own wishes are kept.".into());
+                }
+            }
+            Some(true) if hero.great_wishes == 0 => {
+                return Err("The wish this scroll offered is no longer held; reopen it. Your remaining wishes are kept.".into());
+            }
+            Some(false) if hero.wishes == 0 && hero.fairy_wishes == 0 => {
+                return Err("The wish this scroll offered is no longer held; reopen it. Your remaining wishes are kept.".into());
+            }
+            Some(_) => {}
         }
         let previous_hero = self.players[&id].clone();
         if let Some(hero) = self.players.get_mut(&id) {
@@ -397,18 +447,24 @@ impl Run {
             if result.is_err() { self.players.insert(id, previous_hero); }
             return result;
         }
+        if spends.is_none() && offer.spell {
+            let result = self.choose_spell_wish(id, &offer, &choice, known.as_ref());
+            if result.is_err() { self.players.insert(id, previous_hero); }
+            return result;
+        }
+        let great_pick = spends == Some(true);
         if let Some(spell) = choice.wish.as_deref().and_then(|w| w.strip_prefix("spell:")) {
-            let result = self.climb_spell(id, spell, choice.steps, offer.great, offer.star);
+            let result = self.climb_spell(id, spell, choice.steps, great_pick, offer.star);
             if result.is_err() { self.players.insert(id, previous_hero); }
             return result;
         }
         let making = self.players.get(&id).and_then(|h| h.making(&self.book)).filter(|m| !m.made());
-        let fairy = !offer.star && making.is_none() && self.players.get(&id).is_some_and(|h| h.fairy_wishes > 0);
+        let fairy = spends == Some(false) && making.is_none() && self.players.get(&id).is_some_and(|h| h.fairy_wishes > 0);
         let mut choice = choice;
         if fairy {
             choice.steps = choice.steps.max(nooks::gnome::FAIRY_STEPS);
         }
-        let great = offer.great && !fairy;
+        let great = great_pick && !fairy;
         let fills = choice.take != Take::Deal;
         let great = great && choice.take != Take::Split;
         let target = offer.target.unwrap_or_default();
@@ -432,7 +488,7 @@ impl Run {
                 } else if fairy {
                     self.spend_fairy_or_wish(id, true);
                 } else {
-                    self.spend_wish_kind(id, offer.great);
+                    self.spend_wish_kind(id, great_pick);
                 }
                 let mut name = name;
                 for _ in 1..choice.steps {
@@ -455,12 +511,12 @@ impl Run {
                 } else if fairy {
                     self.spend_fairy_or_wish(id, true);
                 } else {
-                    self.spend_wish_kind(id, offer.great);
+                    self.spend_wish_kind(id, great_pick);
                 }
                 self.asked.push(Asked {
                     cosmetic: false, cosmetic_name: String::new(),
                     knight: id, words: offer.said.clone(), steps: choice.steps, great, fills, making, target, fairy,
-                    star: offer.star,
+                    star: offer.star, spell: false,
                 });
                 format!("the scroll is learning '{}'", offer.said)
             }
@@ -483,7 +539,7 @@ impl Run {
         Ok(name)
     }
 
-    fn genie_gold(&mut self, id: u32, choice: &Choice) -> u32 {
+    pub(super) fn genie_gold(&mut self, id: u32, choice: &Choice) -> u32 {
         let Some(hero) = self.players.get_mut(&id) else {
             return 0;
         };
@@ -518,10 +574,11 @@ impl Run {
             hero.wish_open = false;
             hero.wish_line.clear();
         }
+        let step = if super::spell_wish::is_great_id(&wish.id) { String::new() } else { format!(" {}", numeral(tier)) };
         self.genie.last = Some(Sealed {
             knight: id,
             tick: self.tick,
-            line: format!("{grade}{} {}", wish.name, numeral(tier)),
+            line: format!("{grade}{}{step}", wish.name),
             cheer,
             quiet: false,
         });
@@ -547,7 +604,7 @@ impl Run {
         }
         self.genie.freed = Some((self.tick, who.clone()));
         self.genie.sealed += 1;
-        let line = format!("{who} set the genie free! He stays as a friend: every floor now gives three wishes.");
+        let line = format!("{who} set the genie free! He stays as a friend: every floor below now gives each of you a wish.");
         self.found = Some((self.tick, id, line.clone()));
         if self.notices.len() < 8 {
             self.notices.push(line);
@@ -611,7 +668,7 @@ impl Run {
             if !open && was == 0 {
                 continue;
             }
-            if open && input.activity_menu && !self.players.get(&id).is_some_and(|h| h.wish_open && h.offer.is_none()) {
+            if open && input.activity_menu {
                 input.activity_menu = false;
                 self.drop_offer(id);
             } else if open && input.cast != 0 && input.cast != was && !(input.cast == 4 && self.turn_wish(id)) {

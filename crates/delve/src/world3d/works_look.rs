@@ -107,6 +107,7 @@ const TABLE: &[(&str, Material)] = &[
     ("lodge", Material::Whitewash),
     ("ditch-gang", Material::Earth),
     ("depot", Material::Timber),
+    ("store-shed", Material::Thatch),
     ("carters-yard", Material::Timber),
     ("hut", Material::Thatch),
     ("cottage", Material::Whitewash),

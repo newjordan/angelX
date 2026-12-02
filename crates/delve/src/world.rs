@@ -11,6 +11,7 @@ pub mod kingdom;
 pub mod map;
 pub mod plan;
 pub mod routing;
+pub mod materials;
 pub mod wild;
 pub mod biome;
 pub mod roads;
@@ -19,6 +20,7 @@ pub mod finds;
 pub mod dressing;
 pub mod wishes;
 pub mod waystations;
+pub mod weather;
 
 pub use castles::castles;
 #[cfg(feature = "renderer")]

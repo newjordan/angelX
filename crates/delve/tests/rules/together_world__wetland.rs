@@ -58,10 +58,7 @@ fn wetland_adventure_regression(mut run: Run) {
                 }
             }
             assert_eq!(run.at, bi, "wetland road {a:?}->{b:?}");
-            let grid = Grid {
-                room: run.room(),
-                barred: false,
-            };
+            let grid = Grid { surface: run.room(), barred: false, bog: true };
             let mut positions = std::collections::BTreeSet::new();
             for h in run.players.values() {
                 assert!(
@@ -138,10 +135,7 @@ fn wetland_adventure_regression(mut run: Run) {
         assert!(open(e, &run.home));
         take(&mut run, e);
         assert_eq!(run.room().kind, dest);
-        let grid = Grid {
-            room: run.room(),
-            barred: false,
-        };
+        let grid = Grid { surface: run.room(), barred: false, bog: true };
         for h in run.players.values() {
             assert!(grid.clear(h.x, h.y, HERO_RADIUS, Mover::Hero));
         }

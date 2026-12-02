@@ -4,6 +4,8 @@ use crate::platform::workspace_store::private_io::PrivateDirectory;
 use std::io::{self, Read, Write};
 
 const MARKER: &str = "trajectory-sha256:";
+pub(crate) const MAX_INLINE_PARKED_DIGESTS: usize = 16;
+const OMITTED_PREFIX: &str = "[parked-evidence-omitted: ";
 
 fn valid_digest(digest: &str) -> bool {
     digest.len() == 64
@@ -128,21 +130,51 @@ pub(crate) fn park_tool_result(
     Ok(replacement)
 }
 
-pub(crate) fn park_compaction_window(messages: &[ChatMsg], note: &str) -> io::Result<String> {
-    let mut digests = std::collections::BTreeSet::new();
-    for message in messages.iter().filter(|m| m.role == ChatRole::Tool) {
-        park_tool_result(message, "", "compaction")?;
-        let (digest, _) = original_body(&trajectory_dir(), &message.content)?;
-        digests.insert(digest);
+fn push_recent_digest(digests: &mut Vec<String>, digest: String) {
+    if let Some(pos) = digests.iter().position(|existing| existing == &digest) {
+        digests.remove(pos);
     }
+    digests.push(digest);
+}
+
+fn parse_omitted_count(content: &str) -> usize {
+    content
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix(OMITTED_PREFIX)?;
+            let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            digits.parse::<usize>().ok()
+        })
+        .sum()
+}
+
+pub(crate) fn park_compaction_window(messages: &[ChatMsg], note: &str) -> io::Result<String> {
+    let mut digests: Vec<String> = Vec::new();
+    let mut prior_omitted = 0usize;
     for message in messages.iter().filter(|m| m.role == ChatRole::Harness) {
+        prior_omitted = prior_omitted.saturating_add(parse_omitted_count(&message.content));
         for suffix in message.content.split(MARKER).skip(1) {
             if let Some(digest) = suffix.get(..64).filter(|digest| valid_digest(digest)) {
-                digests.insert(digest.to_owned());
+                push_recent_digest(&mut digests, digest.to_owned());
             }
         }
     }
+    for message in messages.iter().filter(|m| m.role == ChatRole::Tool) {
+        park_tool_result(message, "", "compaction")?;
+        let (digest, _) = original_body(&trajectory_dir(), &message.content)?;
+        push_recent_digest(&mut digests, digest);
+    }
+    let newly_omitted = digests.len().saturating_sub(MAX_INLINE_PARKED_DIGESTS);
+    if newly_omitted > 0 {
+        digests.drain(..newly_omitted);
+    }
+    let total_omitted = prior_omitted.saturating_add(newly_omitted);
     let mut note = note.to_owned();
+    if total_omitted > 0 {
+        note.push_str(&format!(
+            "\n{OMITTED_PREFIX}{total_omitted} older digest(s) in evidence/parking-events.jsonl]"
+        ));
+    }
     for digest in digests {
         note.push_str(&format!("\n[{MARKER}{digest}]"));
     }

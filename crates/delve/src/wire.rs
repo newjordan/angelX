@@ -698,6 +698,7 @@ pub const STAND_INS: &[(&str, &str)] = &[
     ("shoulder_hop", "roll"),
     ("shoulder_throw", "bomb_toss"),
     ("shoulder_slam", "hit_blast"),
+    ("beat_knock", "step_wood"),
 ];
 
 pub fn music_file(track: &str) -> String {

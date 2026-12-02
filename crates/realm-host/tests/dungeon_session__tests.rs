@@ -17,6 +17,7 @@ fn private_scroll_sources_survive_checkpoint_and_old_saves_require_reopening() {
     run.descend_for_test();
     run.players.get_mut(&1).unwrap().wishes = 3;
     run.players.get_mut(&1).unwrap().great_wishes = 0;
+    run.players.get_mut(&1).unwrap().spell_wish = false;
     let source = phrasebook::read("wish private-scroll | Private Scroll\nsay private scroll\ntier damage 10 :: Captured power\n").remove(0);
     run.offer_wish(1, &source.name, Some(&source)).unwrap();
     let offered = run.players[&1].offer.clone();

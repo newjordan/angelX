@@ -86,7 +86,7 @@ fn knight_figure(im: &Img, hero: &crate::rules::Hero, book: &crate::rules::cards
     Figure { img, x: x0, y: y0, frac: (0.0, 0.0), depth: hero.y, height: lift, additive: false, bodies: Vec::new(), foe: false, paints: Vec::new() }
 }
 
-fn site_layers(run: &Run, origin: (i32, i32), focus: Option<u32>) -> Option<(Img, Img)> {
+fn site_layers(run: &Run, origin: (i32, i32), focus: Option<u32>, air: &super::super::ambient::Air) -> Option<(Img, Img)> {
     use super::super::keep_flat;
     if !crate::world::works::on_map() {
         return None;
@@ -101,9 +101,13 @@ fn site_layers(run: &Run, origin: (i32, i32), focus: Option<u32>) -> Option<(Img
     let knight = hero.map(|h| ((h.x * UNIT) as i32 - origin.0, (h.y * UNIT) as i32 - origin.1));
     let shown = run.site_shown(site);
     let flat = if site.bands.is_empty() { keep_flat::flat_gapped(castle, shown, &site.lost) } else { keep_flat::flat_banded(castle, shown, &site.lost, &site.bands) };
-    let (back, mut front) = flat.split(origin, (NATIVE_W, NATIVE_H), feet, knight);
+    let water = super::super::ambient::on().then(|| super::super::water_life::Water::new(air));
+    let (mut back, mut front) = flat.split_with(origin, (NATIVE_W, NATIVE_H), feet, knight, water.as_ref());
+    if let Some(water) = &water {
+        super::super::water_life::rings(&mut back, origin, air, &|x, y| flat.water_in_world(x, y) && !water.frozen(x, y));
+    }
     let built = if run.site_replay.is_some() { shown } else { run.hands.yard.timber };
-    let work = keep_flat::falsework_built(castle, shown, built, (run.crane_seconds() * crate::rules::HZ as f32) as u32);
+    let work = keep_flat::falsework_built(castle, shown, built, (run.crane_seconds() * crate::rules::HZ as f32) as u32, run.site_replay.is_none() && run.poles_short());
     front.stamp(&work, flat.at.0 - origin.0, flat.at.1 - origin.1);
     Some((back, front))
 }
@@ -113,10 +117,15 @@ fn paint(run: &Run, focus: Option<u32>, legible: bool, mut three: Option<&mut Th
         return super::stand_back::flat(run, focus);
     }
     let origin = camera(run, focus);
+    let air = super::super::ambient::Air::of(run);
     let scenery = if three.is_some() {
         Img::new(NATIVE_W, NATIVE_H)
     } else {
-        crop(&map::atlas(&run.kingdom.wishes), origin)
+        let mut ground = crop(&map::atlas(&run.kingdom.wishes), origin);
+        if super::super::ambient::on() {
+            super::super::ambient::grade(&mut ground, origin, &air);
+        }
+        ground
     };
     let mut over = Img::new(NATIVE_W, NATIVE_H);
     if !crate::world::plan::tabula() {
@@ -129,6 +138,7 @@ fn paint(run: &Run, focus: Option<u32>, legible: bool, mut three: Option<&mut Th
     let lettered = map::letter_regions(&mut over, origin);
     waystation::draw(&mut over, run, origin);
     shaft::paint(&mut over, run, origin);
+    super::super::cave_sites::paint(&mut over, run, origin, focus);
     let hill_view = crate::world::hillside::of(run);
     let mut hill_front = None;
     if let Some(hv) = hill_view.as_ref().filter(|_| three.is_none()) {
@@ -137,6 +147,70 @@ fn paint(run: &Run, focus: Option<u32>, legible: bool, mut three: Option<&mut Th
         let (back, front) = hillside_art::buildings(run, hv, origin, (NATIVE_W, NATIVE_H), feet);
         over.stamp(&back, 0, 0);
         hill_front = Some(front);
+    }
+    let mut woods_front = None;
+    if three.is_none() && crate::world::plan::tabula() {
+        let hero = focus.and_then(|id| run.players.get(&id)).or_else(|| run.players.values().next());
+        let feet = hero.map_or(f32::MAX, |h| h.y * UNIT);
+        let knights: Vec<(i32, i32)> = run.players.values().filter(|h| h.hp > 0 && !h.absent).map(|h| ((h.x * UNIT) as i32 - origin.0, (h.y * UNIT) as i32 - origin.1)).collect();
+        {
+            let land = &run.kingdom.land;
+            let room = run.room();
+            let keep = crate::kingdom::hillside::KEEP_CENTRE;
+            let vital = |x: i32, y: i32| land.smooth(x, y);
+            let roads = &run.home.industry.roads;
+            let open = |x: i32, y: i32| {
+                room.tile(x, y) == crate::rules::Tile::Floor
+                    && (x - i32::from(keep.0)).abs().max((y - i32::from(keep.1)).abs()) >= 16
+                    && !roads.contains(&(x as i16, y as i16))
+                    && !crate::kingdom::hillside::CAMP_GROUNDS.iter().any(|&g| crate::kingdom::hillside::in_rect((x as i16, y as i16), g))
+            };
+            super::super::fauna::land_in(&mut over, origin, (NATIVE_W, NATIVE_H), &vital, &open, super::super::ambient::failing_inks(&air));
+            let realm = crate::world::map::Realm::get();
+            let meadow = |x: i32, y: i32| super::super::ground::is_meadow(realm, x, y) && open(x, y);
+            if super::super::ambient::on() {
+                super::super::ambient::grass(&mut over, &scenery, origin, &air, &meadow);
+                super::super::ambient::puddles(&mut over, origin, &air, &meadow);
+                super::super::ambient::dressing(&mut over, origin, &air, &meadow, &vital);
+            }
+        }
+        if let Some((back, front)) = super::super::woods_art::paint_in(run, origin, (NATIVE_W, NATIVE_H), feet, &knights, focus, &air) {
+            over.stamp(&back, 0, 0);
+            woods_front = Some(front);
+        }
+        let room = run.room();
+        let keep = crate::kingdom::hillside::KEEP_CENTRE;
+        let in_bailey = |x: i32, y: i32| (x - i32::from(keep.0)).abs().max((y - i32::from(keep.1)).abs()) < 16;
+        let shares = run.wood_shares();
+        let tree = |x: i32, y: i32| crate::rules::timber::tree_at(x, y).is_some() && crate::rules::timber::left_of(&shares, (x as i16, y as i16));
+        let open = |x: i32, y: i32| room.tile(x, y) == crate::rules::Tile::Floor && !tree(x, y) && !in_bailey(x, y);
+        let wooded = |x: i32, y: i32| crate::rules::timber::tree_at(x, y).is_some();
+        let feet: Vec<(f32, f32)> = run.players.iter().filter(|(id, h)| h.hp > 0 && !h.absent && !run.caves.inside(**id)).map(|(_, h)| (h.x * UNIT, h.y * UNIT)).collect();
+        let standing = run.standing_finds();
+        let finds: Vec<(i32, i32)> = standing.iter().map(|(_, f)| f.at).collect();
+        super::super::bushes::paint_in(&mut over, run, origin, (NATIVE_W, NATIVE_H), &finds, &air);
+        let vital = |x: i32, y: i32| run.kingdom.land.smooth(x, y);
+        let calm = |x: i32, y: i32| run.kingdom.land.trust_at(x, y);
+        let herd = |k: super::super::fauna::Kind, x: i32, y: i32| {
+            use crate::rules::ecology::{Species, area_of};
+            let area = area_of(x, y);
+            let share = |s: Species| run.kingdom.land.herd(area, s);
+            match k {
+                super::super::fauna::Kind::Deer => share(Species::Deer),
+                super::super::fauna::Kind::Rabbit => share(Species::Rabbit),
+                _ => 100,
+            }
+        };
+        super::super::fauna::paint(&mut over, origin, (NATIVE_W, NATIVE_H), run.tick, &feet, &open, &wooded, &vital, &calm, &herd);
+        super::super::fauna::gifts(&mut over, origin, (NATIVE_W, NATIVE_H), run.tick, &run.kingdom.land.gifts);
+        super::super::fauna::quarry(&mut over, origin, (NATIVE_W, NATIVE_H), run.tick, &run.kingdom.land.quarry);
+        let found = run.kingdom.found;
+        let unfound: Vec<(i32, i32)> = standing
+            .iter()
+            .filter(|(i, f)| found & (1 << i) == 0 && run.kingdom.land.at(f.at.0, f.at.1) >= crate::rules::ecology::FADING)
+            .map(|(_, f)| f.at)
+            .collect();
+        super::super::fauna::guides(&mut over, origin, (NATIVE_W, NATIVE_H), run.tick, &unfound);
     }
     if let Some(hv) = &hill_view {
         hillside_art::movers(&mut over, run, hv, origin, (NATIVE_W, NATIVE_H), three.as_deref_mut().map(|t| &mut t.figures));
@@ -290,7 +364,7 @@ fn paint(run: &Run, focus: Option<u32>, legible: bool, mut three: Option<&mut Th
             over.stamp(&im, x - im.w / 2, y - im.h);
         }
     }
-    let site = three.is_none().then(|| site_layers(run, origin, focus)).flatten();
+    let site = three.is_none().then(|| site_layers(run, origin, focus, &air)).flatten();
     if let Some((back, _)) = &site {
         over.stamp(back, 0, 0);
     }
@@ -299,6 +373,9 @@ fn paint(run: &Run, focus: Option<u32>, legible: bool, mut three: Option<&mut Th
     }
     let road = wayfarers::bodies(&mut over, run, origin, focus, three.as_deref_mut().map(|t| &mut t.figures));
     for (&id, hero) in &run.players {
+        if run.caves.inside(id) {
+            continue;
+        }
         let (x, y) = local(hero.x, hero.y);
         if x < -24 || y < -24 || x > NATIVE_W + 24 || y > NATIVE_H + 24 {
             continue;
@@ -321,14 +398,18 @@ fn paint(run: &Run, focus: Option<u32>, legible: bool, mut three: Option<&mut Th
             let hand = (im.w as f32 * 0.72, im.h as f32 * 0.55);
             tools::draw(&mut im, tool, load, hand, (0.75, -1.0), hero.swing > 0);
         }
-        if let Some(stone) = hero.block.as_deref() {
-            let block = shaft::carried_img(stone);
+        let carried = hero.block.as_deref().map(shaft::carried_img).or_else(|| hero.log.map(super::super::woods_art::carried));
+        if let Some(block) = carried {
             let pad = block.h + 2;
             let crown = (0..im.h).find(|&row| (0..im.w).any(|col| im.get(col, row).is_some())).unwrap_or(0);
             let mut tall = Img::new(im.w.max(block.w), im.h + pad);
             tall.stamp(&im, (tall.w - im.w) / 2, pad);
             let sag = (tick / 7 % 2) as i32;
             tall.stamp(&block, (tall.w - block.w) / 2, pad + crown - block.h + 11 + sag);
+            if let Some(&worth) = run.kingdom.woods.gems.get(&id) {
+                let at = ((tall.w - block.w) / 2 + block.w - 2, pad + crown - block.h + 12 + sag);
+                crate::render::overworld::woods_art::gem_glint(&mut tall, at, worth, u64::from(tick));
+            }
             im = tall;
         }
         if hero.aim_x < -0.3 {
@@ -384,6 +465,25 @@ fn paint(run: &Run, focus: Option<u32>, legible: bool, mut three: Option<&mut Th
     }
     if let Some(front) = &hill_front {
         over.stamp(front, 0, 0);
+    }
+    if let Some(front) = &woods_front {
+        over.stamp(front, 0, 0);
+    }
+    if three.is_none() && super::super::ambient::on() {
+        let mut motes = Img::new(over.w, over.h);
+        super::super::ambient::motes(&mut motes, origin, &air);
+        for (_, h) in run.players.iter().filter(|(id, h)| h.hp > 0 && !h.absent && !run.caves.inside(**id)) {
+            let (kx, ky) = ((h.x * UNIT) as i32 - origin.0, (h.y * UNIT) as i32 - origin.1);
+            for y in ky - 24..=ky + 4 {
+                for x in kx - 10..=kx + 10 {
+                    motes.clear(x, y);
+                }
+            }
+        }
+        over.stamp(&motes, 0, 0);
+    }
+    if three.is_none() {
+        super::super::woods_art::badges(&mut over, run, origin, focus);
     }
     if !super::stand_back::on() {
         crew::draw(&mut over, run, origin, (NATIVE_W, NATIVE_H), three.as_deref_mut().map(|t| &mut t.figures));
@@ -460,11 +560,23 @@ fn paint(run: &Run, focus: Option<u32>, legible: bool, mut three: Option<&mut Th
     let mut aimed = Vec::new();
     let ledger_open = hillside_art::ledger_open(run, focus);
     if let Some(goal) = goal.as_ref().filter(|_| !ledger_open && card_up.is_none()) {
-        let mut avoid: Vec<_> = crate::world::plan::tabula().then(|| super::stand_back::corner_rect(run, focus)).into_iter().collect();
-        avoid.extend(mouths.iter().copied());
-        avoid.extend(marks.iter().copied());
-        let floor = if focus.is_some_and(|id| crate::rules::hillside::building(run, id)) { (NATIVE_H - hillside_art::STRIP_H - 2 - 38 - 12) as f32 } else { NATIVE_H as f32 };
-        aimed = goal_marker(&mut goal_layer, goal, origin, tick, &avoid, floor);
+        // On Tabula, only show the floating goal pointer when the destination is
+        // off-screen or far away (> 10 tiles), not hovering a giant arrow on top
+        // of the archway you're already looking straight at.
+        let show = !crate::world::plan::tabula() || {
+            let hero = run.players.get(&focus.unwrap_or(1));
+            hero.is_none_or(|h| {
+                let (hx, hy) = (h.x / TILE_UNITS, h.y / TILE_UNITS);
+                (hx - goal.stand.0 as f32).hypot(hy - goal.stand.1 as f32) > 10.0
+            })
+        };
+        if show {
+            let mut avoid: Vec<_> = crate::world::plan::tabula().then(|| super::stand_back::corner_rect(run, focus)).into_iter().collect();
+            avoid.extend(mouths.iter().copied());
+            avoid.extend(marks.iter().copied());
+            let floor = if focus.is_some_and(|id| crate::rules::hillside::building(run, id)) { (NATIVE_H - hillside_art::STRIP_H - 2 - 38 - 12) as f32 } else { NATIVE_H as f32 };
+            aimed = goal_marker(&mut goal_layer, goal, origin, tick, &avoid, floor);
+        }
     }
     let marked = if ledger_open { Vec::new() } else { missions::doors(&mut goal_layer, run, focus.unwrap_or(1), origin, tick, &aimed) };
     for &rect in &aimed {
@@ -1030,7 +1142,7 @@ pub(super) fn pointer_toward(over: &mut Img, (gx, gy): (i32, i32), name: &str, t
     pointer_with(over, (gx, gy), name, tick, false, &[], NATIVE_H as f32)
 }
 
-fn pointer_with(over: &mut Img, (gx, gy): (i32, i32), name: &str, tick: u32, tabula: bool, avoid: &[(i32, i32, i32, i32)], floor: f32) -> Vec<(i32, i32, i32, i32)> {
+pub(super) fn pointer_with(over: &mut Img, (gx, gy): (i32, i32), name: &str, tick: u32, tabula: bool, avoid: &[(i32, i32, i32, i32)], floor: f32) -> Vec<(i32, i32, i32, i32)> {
     let gx = if tabula && (-40..NATIVE_W + 40).contains(&gx) { gx.clamp(24, NATIVE_W - 25) } else { gx };
     let inside = (24..NATIVE_W - 24).contains(&gx) && (56..NATIVE_H - 8).contains(&gy);
     let (ax, ay, ux, uy) = if inside {

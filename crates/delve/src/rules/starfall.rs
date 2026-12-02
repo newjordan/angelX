@@ -335,7 +335,7 @@ impl Run {
             .min_by(|a, b| (a.0 - mid.0).hypot(a.1 - mid.1).total_cmp(&(b.0 - mid.0).hypot(b.1 - mid.1)))
             .unwrap_or(mid);
         let room = self.room();
-        let grid = Grid { room, barred: false };
+        let grid = Grid { surface: room, barred: false, bog: true };
         let (w, h) = (room.width(), room.height());
         let a0 = (seed % 3600) as f32 / 3600.0 * std::f32::consts::TAU;
         for r in [8.0f32, 6.5, 10.0, 5.0, 12.0, 3.5] {

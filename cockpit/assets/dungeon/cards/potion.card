@@ -1,8 +1,8 @@
 name   Potion
 kind   play
 rarity common
-text   Red draught. Keep it in hand; Z drinks the first card in hand.
-drop   10
+text   Red draught: poured into your flask (B). One in hand, Z drinks.
+drop   0
 chest  0
 heal   40
 art

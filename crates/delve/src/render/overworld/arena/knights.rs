@@ -99,6 +99,18 @@ pub(super) fn rig_drawn(hero: &Hero, seat: u32) -> bool {
 
 fn default_rig(hero: &Hero, seat: u32) -> Option<&'static Rig> {
     let picked = hero.knight.as_deref().and_then(crate::rules::knights::plain_seat);
+    if let Some(suit) = hero.suit.as_deref() {
+        let worn = hero.avatar.is_none()
+            && hero.shape.is_none()
+            && hero.pit.stop.is_none()
+            && hero.possessed.is_none()
+            && !hero.frog()
+            && hero.gear == 0
+            && hero.owned.helmet
+            && hero.owned.body
+            && !hero.look.custom;
+        return crate::rules::knights::plain_seat(suit).filter(|_| worn).and_then(quick_rig::seat_knight);
+    }
     if hero.avatar.is_some()
         || hero.shape.is_some()
         || hero.pit.stop.is_some()
@@ -525,7 +537,7 @@ pub(super) fn rigged_roll_in(im: &Img, hero: &Hero, book: &crate::rules::cards::
     .unwrap_or(false)
 }
 
-pub(super) fn rolled_hero(
+pub(crate) fn rolled_hero(
     im: &Img,
     hero: &Hero,
     book: &crate::rules::cards::Book,
@@ -829,20 +841,21 @@ fn legacy_figure(hero: &Hero, id: u32, thrown: bool, struck: Struck, casting: bo
 }
 
 fn legacy_timed(hero: &Hero, id: u32, thrown: bool, struck: Struck, casting: bool, tick: Option<u64>) -> Img {
-    if hero.shape.is_none() && super::three_heroes::owns(hero.knight.as_deref()) { return super::three_heroes::figure(hero); }
-    if hero.shape.is_none() && super::pack_heroes::owns(hero.knight.as_deref()) { return super::pack_heroes::figure(hero); }
+    let realm_suit = hero.shape.is_none() && hero.suit.is_some();
+    if !realm_suit && hero.shape.is_none() && super::three_heroes::owns(hero.knight.as_deref()) { return super::three_heroes::figure(hero); }
+    if !realm_suit && hero.shape.is_none() && super::pack_heroes::owns(hero.knight.as_deref()) { return super::pack_heroes::figure(hero); }
     if let Some(shape) = hero.shape {
         return hatted(shape_figure(hero, shape, thrown, struck), hero);
     }
-    if let Some(c) = crate::rules::champions::of(hero) {
+    if let Some(c) = crate::rules::champions::of(hero).filter(|_| !realm_suit) {
         let im = if let Some(tick) = tick { super::champions::floating_figure(hero, c, tick, id) } else { super::champions::figure(hero, c) };
         return if hero.look.custom { im } else { im.recolor(seat_colours(id)) };
     }
-    if let Some(look) = Look::of(hero) {
+    if let Some(look) = Look::of(hero).filter(|_| !realm_suit) {
         return hatted(class_figure(hero, id, thrown, look, struck, casting, tick), hero);
     }
     let raising = hero.shielding && !thrown && (hero.owned.shield || hero.holds_shield());
-    let im = if hero.knight.as_deref() == Some(DWARF) {
+    let im = if hero.knight.as_deref() == Some(DWARF) && !realm_suit {
         let stage = hero.gear.min(2);
         let mut im = dwarf_body(if hero.look.custom { stage.max(1) } else { stage }, tick.is_none() && hero.spin == 0 && !hero.unarmed());
         if !hero.look.custom && hero.helmet_worn() && stage >= 1 {

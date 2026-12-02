@@ -202,6 +202,12 @@ impl Loops {
         counted: bool,
         raises: &mut Vec<Raise>,
     ) -> Batch {
+        let waiting_on_live_job = !calls.is_empty()
+            && calls
+                .iter()
+                .all(|call| matches!(call.name.as_str(), "proc_wait" | "proc_status"))
+            && crate::agent::tools::proc::live_job_count() > 0;
+        let counted = counted && !waiting_on_live_job;
         let fingerprint = counted.then(|| anti_spin_batch_fingerprint(calls));
         if let Some(fingerprint) = fingerprint {
             if self.last_batch == Some(fingerprint) {

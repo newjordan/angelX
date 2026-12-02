@@ -14,6 +14,7 @@
 
 pub(crate) use crate::agent::club::{ChatMsg, ChatRole, Club, ToolCall, ToolDef};
 pub(crate) use crate::agent::sandbox::{self, SandboxPolicy};
+pub(crate) use crate::agent::tools::agy::maybe_register_agy;
 pub(crate) use crate::agent::tools::build::{
     CargoTool, CheckTool, FmtTool, LintTool, PinnedCargo, RunTestsTool,
 };

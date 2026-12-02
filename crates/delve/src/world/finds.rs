@@ -96,7 +96,7 @@ pub(super) fn spots() -> &'static [(i32, i32)] {
     static SPOTS: OnceLock<Vec<(i32, i32)>> = OnceLock::new();
     SPOTS.get_or_init(|| {
         if super::plan::tabula() {
-            return Vec::new();
+            return hillside_spots();
         }
         let geo = kingdom::geography(&[]);
         let idx = |(x, y): (i32, i32)| (y * MAP_W + x) as usize;
@@ -152,9 +152,65 @@ pub fn finds(seed: u64) -> Arc<Vec<Find>> {
     {
         return found.clone();
     }
-    let out = Arc::new(if super::plan::tabula() { Vec::new() } else { place(seed) });
+    let out = Arc::new(if super::plan::tabula() { place_hillside(seed) } else { place(seed) });
     *cache = Some((seed, out.clone()));
     out
+}
+
+fn hillside_spots() -> Vec<(i32, i32)> {
+    use crate::kingdom::hillside as hs;
+    let geo = kingdom::geography(&[]);
+    let keep = (i32::from(hs::KEEP_CENTRE.0), i32::from(hs::KEEP_CENTRE.1));
+    let near = |r: hs::Rect, (x, y): (i32, i32), m: i32| x >= i32::from(r.0) - m && x <= i32::from(r.2) + m && y >= i32::from(r.1) - m && y <= i32::from(r.3) + m;
+    let road: Vec<(i32, i32)> = hs::shaft_road().into_iter().map(|(x, y)| (i32::from(x), i32::from(y))).collect();
+    let camps: Vec<(i32, i32)> = super::plan::tabula::CAMPS.iter().map(|&c| super::plan::tabula::camp_stand(c)).collect();
+    (3..MAP_H - 3)
+        .flat_map(|y| (3..MAP_W - 3).map(move |x| (x, y)))
+        .filter(|&t| (20..=80).contains(&chebyshev(t, keep)))
+        .filter(|&(x, y)| (y - 1..=y + 1).all(|y| (x - 1..=x + 1).all(|x| geo.room.tile(x, y) == Tile::Floor)))
+        .filter(|&t| hs::WOODS.iter().all(|&w| !near(w, t, 2)))
+        .filter(|&t| [hs::CLAY, hs::SAND_HOLLOW, hs::FIELDSTONE].iter().all(|&r| !near(r, t, 3)))
+        .filter(|&t| hs::CAMP_GROUNDS.iter().all(|&g| !near(g, t, 2)))
+        .filter(|&t| road.iter().all(|&r| chebyshev(r, t) > 3))
+        .filter(|&t| camps.iter().all(|&c| chebyshev(c, t) > 7))
+        .filter(|&t| geo.sites.iter().all(|s| chebyshev(s.stand, t) > 8))
+        .collect()
+}
+
+fn place_hillside(seed: u64) -> Vec<Find> {
+    const KINDS: [Kind; 8] = [Kind::Shrine, Kind::Ruin, Kind::Campfire, Kind::Stones, Kind::Cave, Kind::LostPack, Kind::Hermit, Kind::Well];
+    let salt = (seed ^ (seed >> 32)) as u32;
+    let mut ranked: Vec<(u32, (i32, i32))> = spots().iter().map(|&(x, y)| (crate::ink::hash(x, y, salt ^ 0x41_11), (x, y))).collect();
+    ranked.sort();
+    let mut out: Vec<Find> = Vec::new();
+    for (_, at) in ranked {
+        if out.len() == COUNT {
+            break;
+        }
+        if out.iter().any(|f| chebyshev(f.at, at) < APART) {
+            continue;
+        }
+        out.push(Find { kind: KINDS[out.len() % KINDS.len()], at, biome: biome::at(at.0, at.1) });
+    }
+    out
+}
+
+pub fn told_where(at: (i32, i32)) -> String {
+    let keep = crate::kingdom::hillside::KEEP_CENTRE;
+    let (dx, dy) = (at.0 - i32::from(keep.0), at.1 - i32::from(keep.1));
+    let a = (dy as f32).atan2(dx as f32).to_degrees();
+    let way = match a {
+        a if (-22.5..22.5).contains(&a) => "EAST",
+        a if (22.5..67.5).contains(&a) => "SOUTH-EAST",
+        a if (67.5..112.5).contains(&a) => "SOUTH",
+        a if (112.5..157.5).contains(&a) => "SOUTH-WEST",
+        a if (-67.5..-22.5).contains(&a) => "NORTH-EAST",
+        a if (-112.5..-67.5).contains(&a) => "NORTH",
+        a if (-157.5..-112.5).contains(&a) => "NORTH-WEST",
+        _ => "WEST",
+    };
+    let far = if dx.abs().max(dy.abs()) > 50 { "FAR" } else { "NOT FAR" };
+    format!("{way} OF THE KEEP, {far}")
 }
 
 fn ranked(home: Biome, salt: u32, tiles: impl Iterator<Item = (i32, i32)>) -> Vec<(i32, i32)> {

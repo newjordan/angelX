@@ -285,29 +285,47 @@ fn the_longest_words_stay_inside_the_narrowest_card() {
 }
 
 #[test]
-fn six_cards_count_their_wishes_in_diamonds() {
-    let mut run = party_of(6, false);
-    let wishes = [2u8, 0, 3, 1, 0, 3];
-    for (hero, &n) in run.players.values_mut().zip(&wishes) {
-        (hero.wishes, hero.great_wishes) = (n, 0);
+fn cards_count_the_wishes_left_the_super_wish_and_the_spell_wish_in_pips() {
+    use super::super::super::ink::ink;
+    let (tip, hollow, star, spark, coming) = (ink('t'), ink('J'), ink('5'), ink('2'), ink('h'));
+    let mut run = party_of(4, false);
+    let held = [(2u8, 1u8), (0, 0), (3, 1), (1, 0)];
+    for (hero, &(n, great)) in run.players.values_mut().zip(&held) {
+        (hero.wishes, hero.great_wishes) = (n, great);
     }
+    let row = |band: &Img, i: i32, n: i32, c| {
+        let from = super::card_x(i, n) + super::FRAME_W;
+        let to = super::card_x(i, n) + super::card_width(n);
+        (from..to).filter(|&x| band.get(x, 16) == c).count()
+    };
     let band = party::band(&run, Some(1));
-    let (tip, hollow) = (super::super::super::ink::ink('t'), super::super::super::ink::ink('J'));
-    for (i, &n) in wishes.iter().enumerate() {
-        let from = super::card_x(i as i32, 6) + super::FRAME_W;
-        let to = super::card_x(i as i32, 6) + super::card_width(6);
-        let row = |y: i32, c| (from..to).filter(|&x| band.get(x, y) == c).count();
-        assert_eq!(row(16, tip), usize::from(n), "card {i}");
-        assert_eq!(row(16, hollow) > 0, n == 0, "card {i}");
+    for (i, &(n, great)) in held.iter().enumerate() {
+        let i = i as i32;
+        assert_eq!(row(&band, i, 4, tip), usize::from(n), "card {i}: a tip a plain wish");
+        assert_eq!(row(&band, i, 4, star), usize::from(great), "card {i}: the super wish");
+        assert_eq!(row(&band, i, 4, coming), 1, "card {i}: the spell wish still to come");
+        assert!(row(&band, i, 4, hollow) > 0 || (n > 0 && great > 0), "card {i}: what is spent, hollow");
     }
-    assert_cards_fit(&run, 6, Some(1));
-    let mut four = party_of(4, false);
-    four.players.values_mut().for_each(|h| h.wishes = 2);
-    let band = party::band(&four, Some(1));
-    for i in 0..4 {
-        let from = super::card_x(i, 4) + super::FRAME_W;
-        assert!((from..from + 40).all(|x| band.get(x, 16) != tip), "WISH 2 in words");
+    assert_cards_fit(&run, 4, Some(1));
+    run.dungeon.depth = crate::rules::spell_wish::SPELL_FLOOR;
+    run.players.get_mut(&1).unwrap().spell_wish = true;
+    let band = party::band(&run, Some(1));
+    assert_eq!(row(&band, 0, 4, spark), 1, "held");
+    assert_eq!(row(&band, 1, 4, spark), 0, "said");
+    run.dungeon.depth = 3;
+    run.players.get_mut(&1).unwrap().spell_wish = false;
+    let band = party::band(&run, Some(1));
+    assert_eq!((0..4).map(|i| row(&band, i, 4, coming) + row(&band, i, 4, spark)).sum::<usize>(), 0);
+    let mut six = party_of(6, false);
+    for hero in six.players.values_mut() {
+        (hero.wishes, hero.great_wishes) = (3, 1);
     }
+    let band = party::band(&six, Some(1));
+    for i in 0..6 {
+        assert!((1..=3).contains(&row(&band, i, 6, tip)), "card {i}");
+        assert_eq!(row(&band, i, 6, star), 1, "card {i}");
+    }
+    assert_cards_fit(&six, 6, Some(1));
 }
 
 #[test]

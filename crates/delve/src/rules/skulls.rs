@@ -179,7 +179,7 @@ impl Run {
             if let Some(hero) = self.players.get_mut(&skull) {
                 hero.hp = (hero.max_hp * RAISED_SHARE / 100).max(1);
                 let room = &self.dungeon.rooms[at];
-                let grid = Grid { room, barred };
+                let grid = Grid { surface: room, barred, bog: true };
                 let was = (hero.x, hero.y);
                 (hero.x, hero.y) = grid.across_bar(was, (body.x, body.y));
                 hero.possessed = Some(body.kind);

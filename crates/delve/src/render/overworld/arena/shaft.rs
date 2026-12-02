@@ -177,7 +177,30 @@ fn block_inks(stone: &str) -> (char, char) {
     }
 }
 
+fn rough_pic(stone: &str, seed: u32) -> Option<Img> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    let kind = crate::world::materials::Stone::of_rock(stone)?;
+    thread_local! {
+        static PICS: RefCell<HashMap<(crate::world::materials::Stone, u32), Img>> = RefCell::new(HashMap::new());
+    }
+    Some(PICS.with(|p| {
+        p.borrow_mut()
+            .entry((kind, seed % 4))
+            .or_insert_with(|| {
+                let stack = crate::render::stack_art::stone::rough_block(kind, seed % 4 + 1);
+                let (mut im, _) = stack.render(crate::render::stack::View { yaw: 0.0, pitch: 0.8, scale: 1.0 });
+                crate::render::stack_art::stone::soft_outline(&mut im);
+                im
+            })
+            .clone()
+    }))
+}
+
 pub fn carried_img(stone: &str) -> Img {
+    if let Some(pic) = rough_pic(stone, 0) {
+        return pic;
+    }
     let (face, top) = block_inks(stone);
     let mut im = Img::new(10, 8);
     im.rect(0, 1, 10, 7, face);
@@ -191,6 +214,25 @@ pub fn carried_img(stone: &str) -> Img {
 }
 
 pub fn stack_img(stone: &str, n: u32) -> Img {
+    if let Some(first) = rough_pic(stone, 0) {
+        let shown = n.clamp(1, 6) as usize;
+        let (bw, bh) = (first.w - 1, first.h - 3);
+        let mut im = Img::new(3 * bw + 2, 3 * bh + 4);
+        let mut placed = 0;
+        for (row, count) in [3i32, 2, 1].into_iter().enumerate() {
+            for k in 0..count {
+                if placed >= shown {
+                    break;
+                }
+                let pic = rough_pic(stone, placed as u32 * 3 + row as u32).unwrap_or_else(|| first.clone());
+                let x = (3 - count) * bw / 2 + k * bw + 1;
+                let y = im.h - pic.h - row as i32 * bh;
+                im.stamp(&pic, x, y);
+                placed += 1;
+            }
+        }
+        return im;
+    }
     let (face, top) = block_inks(stone);
     let shown = n.clamp(1, 9) as i32;
     let mut im = Img::new(26, 20);
@@ -218,15 +260,18 @@ pub fn yard_img(yard: &Stockyard) -> Option<Img> {
         return None;
     }
     let stacks: Vec<Img> = yard.stone.iter().map(|(s, &n)| stack_img(s, n)).collect();
-    let w = stacks.len() as i32 * 24 + 4;
-    let mut im = Img::new(w, 22);
-    im.rect(0, 19, w, 3, 'P');
-    im.rect(0, 19, w, 1, 'O');
+    let w = stacks.iter().map(|s| s.w + 2).sum::<i32>().max(24) + 4;
+    let h = stacks.iter().map(|s| s.h).max().unwrap_or(19).max(19) + 3;
+    let mut im = Img::new(w, h);
+    im.rect(0, h - 3, w, 3, 'P');
+    im.rect(0, h - 3, w, 1, 'O');
     for k in 0..w / 6 {
-        im.put(k * 6 + 2, 21, 'b');
+        im.put(k * 6 + 2, h - 1, 'b');
     }
-    for (i, s) in stacks.iter().enumerate() {
-        im.stamp(s, i as i32 * 24 + 2, 0);
+    let mut x = 2;
+    for s in &stacks {
+        im.stamp(s, x, h - 2 - s.h);
+        x += s.w + 2;
     }
     Some(im)
 }

@@ -104,16 +104,23 @@ fn spell_upgrades_offer_every_builtin_spell_and_climb_only_that_knight() {
 }
 
 #[test]
-fn spell_upgrades_keep_wish_ladders_and_spend_super_wishes_the_usual_way() {
+fn spell_upgrades_keep_wish_ladders_and_spend_a_plain_wish_before_the_super_one() {
     let mut run = arena("gravecaller");
     run.players.get_mut(&1).unwrap().great_wishes = 1;
     let plain = run.players[&1].wishes;
+    assert!(plain > 0);
     climb(&mut run, 1, "Soul Rip");
     assert_eq!(
         (run.players[&1].wishes, run.players[&1].great_wishes),
-        (plain, 0)
+        (plain - 1, 1),
+        "a plain wish first: the super wish is kept"
     );
     assert_eq!(run.players[&1].spell_tier("soul-rip"), 1);
+    run.players.get_mut(&1).unwrap().wishes = 0;
+    climb(&mut run, 1, "Soul Rip");
+    assert_eq!((run.players[&1].wishes, run.players[&1].great_wishes), (0, 0));
+    assert_eq!(run.players[&1].spell_tier("soul-rip"), 2);
+    run.players.get_mut(&1).unwrap().wishes = 1;
     let wish = phrasebook::get("firebolt").unwrap();
     run.grant(1, &wish).unwrap();
     let up = run

@@ -163,7 +163,9 @@ fn cart_deliveries_obey_current_capacity_and_refund_the_undeliverable_purchase()
         .position(|offer| offer.goods != merchant::Goods::Bomb)
         .unwrap();
     run.enter_for_test(camp.room);
+    let potion = camp.offers[offer].goods == merchant::Goods::Potion;
     run.players.get_mut(&1).unwrap().hand = vec!["potion".into(); cards::HAND - 1];
+    run.players.get_mut(&1).unwrap().flask = crate::rules::flask::FULL - crate::rules::flask::POUR;
     let purchase = merchant::Purchase {
         knight: 1,
         offer,
@@ -175,7 +177,11 @@ fn cart_deliveries_obey_current_capacity_and_refund_the_undeliverable_purchase()
     let result = prepare(&transfer, 1000);
     assert_eq!(result.purchases, [0, 1]);
     let delivery = result.deliver(&mut run, &transfer, "session-5").unwrap();
-    assert_eq!(run.players[&1].hand.len(), cards::HAND);
+    if potion {
+        assert_eq!(run.players[&1].flask, crate::rules::flask::FULL);
+    } else {
+        assert_eq!(run.players[&1].hand.len(), cards::HAND);
+    }
     assert_eq!(delivery.refunded_purchases, [1]);
     assert_eq!(delivery.refund.get(Spoil::Gold), transfer.purchases[1].gold);
 }

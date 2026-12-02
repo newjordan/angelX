@@ -7,6 +7,7 @@
 //! `cap_tool_output`, `run_sandboxed`, …) remain `pub(crate)` in `harness` and
 //! are imported here.
 
+pub mod agy;
 pub(crate) mod benchmark;
 pub mod build;
 pub mod consult;

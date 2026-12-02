@@ -63,6 +63,7 @@ pub mod realm_look;
 pub mod realm_mono;
 pub mod realm_place;
 pub mod room;
+pub mod stacked;
 pub mod rooms_lit;
 pub mod rooms_lit_look;
 pub mod rooms_lit_mass;

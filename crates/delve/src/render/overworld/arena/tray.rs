@@ -37,7 +37,7 @@ fn cell_with_skin(icon: &Icon, delivered: bool) -> Img {
     let ready = icon.fill >= 1.0;
     let mut im = Img::new(PLATE, CELL_H);
     let rim = match (ready, icon.slot) {
-        (true, Slot::Ult) => chrome::GOLD_RIM,
+        (true, Slot::Ult | Slot::Flask) => chrome::GOLD_RIM,
         (true, _) => chrome::BRASS_RIM,
         (false, _) => chrome::COLD_RIM,
     };
@@ -77,6 +77,13 @@ fn cell_with_skin(icon: &Icon, delivered: bool) -> Img {
             }
         }
     }
+    if icon.slot == Slot::Flask {
+        let (x0, w) = (3, PLATE - 6);
+        let lit = (icon.fill.clamp(0.0, 1.0) * w as f32).round() as i32;
+        im.rect(x0, 0, w, 2, 'K');
+        im.rect(x0, 0, lit, 2, if ready { 'O' } else { '7' });
+        im.put(x0 + w / 4, 0, 'w');
+    }
     if icon.high >= 4 {
         let (edge, glint) = if icon.high >= 5 { ('4', 'w') } else { ('U', 'W') };
         let mut corners = vec![(1, 1, 1, 1), (PLATE - 2, 1, -1, 1)];
@@ -100,7 +107,8 @@ fn cell_with_skin(icon: &Icon, delivered: bool) -> Img {
     } else {
         key.to_string()
     };
-    let ink = if icon.slot == Slot::Bomb && icon.count == 0 {
+    let dry = icon.slot == Slot::Flask && icon.fill < 0.25;
+    let ink = if (icon.slot == Slot::Bomb && icon.count == 0) || dry {
         'g'
     } else if ready {
         'O'
@@ -136,7 +144,7 @@ impl Place {
             Place::Held(icon) => match icon.slot {
                 Slot::Weapon | Slot::Guard => 0,
                 Slot::Spell => 1,
-                Slot::Ult | Slot::Bomb => 2,
+                Slot::Ult | Slot::Flask | Slot::Bomb => 2,
                 Slot::Card => 3,
             },
             Place::Socket(_) => 1,

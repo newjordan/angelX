@@ -431,10 +431,7 @@ impl Room {
     pub fn pit_box(&self) -> Option<(f32, f32)> {
         let (px, py) = self.privy()?;
         let clear = |x: f32, y: f32| {
-            let grid = Grid {
-                room: self,
-                barred: true,
-            };
+            let grid = Grid { surface: self, barred: true, bog: true };
             grid.clear(x, y, HERO_RADIUS + 0.2, Mover::Hero)
         };
         [
@@ -705,10 +702,7 @@ impl Run {
                 occupied.push(s.from);
             }
         }
-        let grid = Grid {
-            room: self.room(),
-            barred: true,
-        };
+        let grid = Grid { surface: self.room(), barred: true, bog: true };
         let candidates: Vec<_> = (0..8)
             .flat_map(|row| {
                 (0..stalls.len())

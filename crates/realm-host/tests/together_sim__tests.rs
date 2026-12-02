@@ -847,7 +847,7 @@ fn native_wish_policy_swap_keeps_active_model_jobs_and_exact_terminal_answers() 
     };
     activate(&mut sim, 1);
     for player in [1, 2] {
-        sim.as_mut().unwrap().asked.push(Asked { cosmetic: false, cosmetic_name: String::new(), fairy: false, star: false,
+        sim.as_mut().unwrap().asked.push(Asked { cosmetic: false, cosmetic_name: String::new(), fairy: false, star: false, spell: false,
             knight: player,
             words: "golden grace".into(),
             steps: 1,
@@ -969,7 +969,7 @@ fn native_wish_policy_swap_keeps_active_model_jobs_and_exact_terminal_answers() 
     sim.save_checkpoint(&checkpoint, 9).unwrap();
     sim.acknowledge_wish(&claims[0], &done).unwrap();
     sim.acknowledge_wish(&claims[1], &changed).unwrap();
-    sim.as_mut().unwrap().asked.push(Asked { cosmetic: false, cosmetic_name: String::new(), fairy: false, star: false,
+    sim.as_mut().unwrap().asked.push(Asked { cosmetic: false, cosmetic_name: String::new(), fairy: false, star: false, spell: false,
         knight: 1,
         words: "reject wish policy".into(),
         steps: 1,
@@ -997,7 +997,7 @@ fn native_wish_policy_swap_keeps_active_model_jobs_and_exact_terminal_answers() 
     sim.acknowledge_wish(&rejected, &declined).unwrap();
     let mut micros = Vec::new();
     for n in 0..12 {
-        sim.as_mut().unwrap().asked.push(Asked { cosmetic: false, cosmetic_name: String::new(), fairy: false, star: false,
+        sim.as_mut().unwrap().asked.push(Asked { cosmetic: false, cosmetic_name: String::new(), fairy: false, star: false, spell: false,
             knight: 1,
             words: format!("bench grace {n}"),
             steps: 1,

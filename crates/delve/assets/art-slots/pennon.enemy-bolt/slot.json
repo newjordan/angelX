@@ -84,7 +84,7 @@
       "half_cell_coverage": 5,
       "opaque_pixels": 57,
       "piece": 0,
-      "sha256": "527ace7a9a9830fe7600de9b1967e3d15c681faf09af207af595565bcc30887e",
+      "sha256": "fd77f12abf171542192793c67dc103a6340163ec54701d50062d2967cd85001b",
       "source_scale": 0.05660377358490566,
       "state": "enemy-bolt"
     },
@@ -312,7 +312,7 @@
       "half_cell_coverage": 5,
       "opaque_pixels": 57,
       "piece": 0,
-      "sha256": "527ace7a9a9830fe7600de9b1967e3d15c681faf09af207af595565bcc30887e",
+      "sha256": "fd77f12abf171542192793c67dc103a6340163ec54701d50062d2967cd85001b",
       "source_scale": 0.05660377358490566,
       "state": "enemy-bolt"
     },

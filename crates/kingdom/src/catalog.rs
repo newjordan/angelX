@@ -200,6 +200,8 @@ pub struct Catalog {
     pub geology: BTreeMap<String, Geology>,
     #[serde(default)]
     pub reserved: Vec<String>,
+    #[serde(default)]
+    pub land: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -721,7 +723,7 @@ impl Catalog {
                 return Err(format!("invalid geology {key}"));
             }
         }
-        if self.reserved.iter().any(|r| !have(r)) {
+        if self.reserved.iter().any(|r| !have(r)) || self.land.iter().any(|r| !have(r)) {
             return Err("invalid reserved goods".into());
         }
         if self.camp_stock.iter().any(|(r, n)| !have(r) || *n > 10_000) {

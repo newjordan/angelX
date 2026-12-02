@@ -228,7 +228,13 @@ pub(super) fn marks(over: &mut Img, run: &Run, origin: (i32, i32), focus: Option
         }
         let name = STOPS[p.stop].name.to_uppercase();
         let w = super::super::super::ink::text_width(&name);
-        taken.push(chrome::label(over, (x + 58 - w / 2, y - 2), &name, 'h', chrome::Tone::SLATE));
+        // A halt's name plate shows whole or not at all (a plate cut at the view's edge read
+        // "GATEHI" in a first session's playback).
+        let at = (x + 58 - w / 2, y - 2);
+        let (rx, ry, rw, rh) = chrome::label_rect(at, &name);
+        if rx >= 0 && ry >= 0 && rx + rw <= over.w && ry + rh <= over.h {
+            taken.push(chrome::label(over, at, &name, 'h', chrome::Tone::SLATE));
+        }
         let near = hero.is_some_and(|h| {
             let (kx, ky) = ((p.keeper.0 as f32 + 0.5) * TILE_UNITS, (p.keeper.1 as f32 + 0.5) * TILE_UNITS);
             (h.x - kx).hypot(h.y - ky) < REACH * TILE_UNITS

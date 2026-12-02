@@ -1,6 +1,7 @@
 //! Ore bodies, the prove line, and a sunk cave node.
 use super::*;
 use crate::rules::caves::mines::{self, PROVE_AT};
+use crate::rules::CELL_CROSS_TICKS;
 use crate::rules::caves::world::{self, MAP_H, MAP_W};
 use crate::rules::home::Home;
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,8 +66,7 @@ fn mark_seen(host: &mut Run, cells: &[(i32, i32)], n: usize) {
 
 fn stand(host: &mut Run, id: u32, x: i16, y: i16) {
     let seat = host.caves.seats.get_mut(&id).unwrap();
-    seat.x = x;
-    seat.y = y;
+    seat.place(i32::from(x), i32::from(y));
 }
 
 fn press(host: &mut Run, id: u32) {
@@ -469,8 +469,13 @@ fn blades_stay_on_after_leaving_and_the_floor_stays_empty() {
     let mut host = Run::new(11, 1, Some("Ash"));
     host.enter_one(1, false);
     let blades = crate::rules::caves::blades_cell(host.caves.seed);
-    stand(&mut host, 1, blades.0 as i16, blades.1 as i16 - 1);
-    host.tick_caves(&BTreeMap::from([(1, Input { move_y: 1, ..Input::default() })]));
+    stand(&mut host, 1, blades.0 as i16, blades.1 as i16 + 1);
+    for _ in 0..(CELL_CROSS_TICKS * 4) {
+        host.tick_caves(&BTreeMap::from([(1, Input { move_y: -1, ..Input::default() })]));
+        if host.caves.seats[&1].footwear == 2 {
+            break;
+        }
+    }
     assert_eq!(host.caves.seats[&1].footwear, 2);
     assert_eq!(host.caves.blades_by, 1);
     let exit = crate::rules::caves::exit_cell(host.caves.seed);

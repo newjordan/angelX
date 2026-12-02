@@ -75,6 +75,7 @@ pub(super) fn pickup_material(card: Option<&Card>) -> (u32, [u8; 3]) {
     use crate::rules::cards::Kind;
     let (shape, material): (u32, [u8; 3]) = match card {
         Some(c) if c.id == "gold" => (3, [238, 184, 62]),
+        Some(c) if c.id == "mana-potion" => (1, [72, 128, 236]),
         Some(c) if c.id.contains("heart") || c.id.contains("heal") || c.id == "potion" => (1, [228, 78, 88]),
         Some(c) if c.id == "gem" || c.id.contains("mana") => (6, [80, 166, 238]),
         Some(c) => {

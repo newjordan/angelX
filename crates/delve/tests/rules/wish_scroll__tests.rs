@@ -44,3 +44,23 @@ fn lamp_line_stays_a_scroll_until_the_hub_switch() {
     assert!(run.players[&1].offer.is_none());
     assert!(!crate::rules::creation::wish_hub_enabled());
 }
+
+#[test]
+fn esc_menu_signal_closes_wish_line_and_place_wish_for_guests() {
+    let mut run = holding(2, 0);
+    run.join_seat(2, "rgb");
+    assert!(run.open_wish_line(2));
+    assert!(run.players[&2].wish_open);
+    run.step(&press(2, Input { activity_menu: true, ..Default::default() }));
+    assert!(!run.players[&2].wish_open, "activity_menu cancels wish_open cleanly");
+
+    run.players.get_mut(&2).unwrap().place_wish = Some(crate::rules::freedom::Place::Safe);
+    run.step(&press(2, Input { activity_menu: true, ..Default::default() }));
+    assert!(
+        run.players[&2].place_wish.is_none(),
+        "activity_menu cancels place_wish so future power wishes are not hijacked"
+    );
+
+    assert!(crate::rules::genie::frees("free the genuie"));
+    assert!(!crate::rules::genie::frees("free arrows"));
+}

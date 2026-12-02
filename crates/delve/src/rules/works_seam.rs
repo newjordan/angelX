@@ -212,6 +212,12 @@ impl Run {
         self.hands.yard.timber = ahead.max(passed);
     }
 
+    pub fn poles_short(&self) -> bool {
+        self.keep_live().is_some_and(|id| {
+            !self.home.industry.scaffold_stands(catalog(), id) && matches!(self.home.industry.site_allowance(catalog(), id, u32::MAX / 200).hold, Hold::Scaffold { .. })
+        })
+    }
+
     pub fn yard_holds(&self, n: u32) -> Option<String> {
         let id = self.keep_live()?;
         let a = self.home.industry.site_allowance(catalog(), id, u32::MAX / 200);

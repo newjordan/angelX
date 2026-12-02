@@ -2,6 +2,16 @@
   "schema": 1,
   "id": "frontier-v1",
   "resources": {
+    "feather": {
+      "name": "Feather",
+      "colour": 14936287,
+      "weight": 1
+    },
+    "antler": {
+      "name": "Shed antler",
+      "colour": 13152649,
+      "weight": 4
+    },
     "timber": {
       "name": "Timber",
       "colour": 10319691,
@@ -1680,6 +1690,17 @@
         "arrow": 12
       },
       "shifts": 1
+    },
+    "fletch-fine": {
+      "name": "Fletch with feathers",
+      "inputs": {
+        "plank": 1,
+        "feather": 2
+      },
+      "outputs": {
+        "arrow": 24
+      },
+      "shifts": 1
     }
   },
   "plans": {
@@ -2721,7 +2742,8 @@
         "hew-joists",
         "frame-centring",
         "rive-shingles",
-        "fletch-arrows"
+        "fletch-arrows",
+        "fletch-fine"
       ],
       "extractor": false,
       "requires": [
@@ -3299,7 +3321,7 @@
       },
       "workers": 0,
       "housing": 0,
-      "storage": 0,
+      "storage": 100,
       "recipes": [],
       "extractor": false,
       "requires": [],
@@ -3311,6 +3333,24 @@
       "hub": true,
       "span": 2,
       "depth": 1
+    },
+    "store-shed": {
+      "name": "Store shed",
+      "glyph": "s",
+      "colour": 9136970,
+      "cost": {
+        "timber": 12
+      },
+      "workers": 0,
+      "housing": 0,
+      "storage": 60,
+      "recipes": [],
+      "extractor": false,
+      "requires": [],
+      "build_seconds": 8,
+      "carriers": 0,
+      "valley": false,
+      "span": 1
     },
     "carters-yard": {
       "name": "Carter's yard",
@@ -4017,6 +4057,7 @@
     "lodge",
     "ditch-gang",
     "depot",
+    "store-shed",
     "carters-yard",
     "swape",
     "quay",
@@ -5360,7 +5401,12 @@
     "ember-edge",
     "runebound-aegis",
     "mooncrystal-staff",
-    "hearth-wardstone"
+    "hearth-wardstone",
+    "antler"
+  ],
+  "land": [
+    "feather",
+    "antler"
   ],
   "patterns": {
     "hamlet": {

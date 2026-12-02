@@ -126,10 +126,10 @@ impl Sessions {
         let free = if watch {
             None
         } else {
-            let wanted = clean_name(name, 0).to_lowercase();
+            let wanted = (!name.trim().is_empty()).then(|| clean_name(name, 0).to_lowercase());
             let free = |seat: usize| self.seats[seat].is_none();
             (0..self.seats.len())
-                .find(|&s| free(s) && self.kept[s].as_deref() == Some(wanted.as_str()))
+                .find(|&s| free(s) && wanted.is_some() && self.kept[s].as_deref() == wanted.as_deref())
                 .or_else(|| (0..self.seats.len()).find(|&s| free(s) && self.kept[s].is_none()))
                 .or_else(|| (0..self.seats.len()).find(|&s| free(s)))
         };

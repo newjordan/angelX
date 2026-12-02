@@ -223,10 +223,7 @@ fn claim_boss_signatures_warn_then_strike_then_offer_recovery() {
             e.hp = e.max_hp / 5;
             e.timer = up.every;
             e.signature.cycle = index as u32;
-            let grid = Grid {
-                room: run.room(),
-                barred: true,
-            };
+            let grid = Grid { surface: run.room(), barred: true, bog: true };
             let heroes = [(e.x + 7.0, e.y + 5.0)];
             let mut begin = foes::Deeds::default();
             assert!(signatures::wind(

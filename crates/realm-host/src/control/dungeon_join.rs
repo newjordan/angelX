@@ -200,15 +200,16 @@ impl Session<'_> {
                 .is_some_and(|v| v[k].as_bool() == Some(true))
         };
         let sanctuary = flag("can_reforge");
+        let can_wish = flag("can_wish");
         if flag("wish_offer") {
             self.dungeon.notice = "The scroll is open: 1, 2 or 3, or Esc.".into();
         } else if knight.is_some() {
             self.dungeon.forge.draft =
-                Some(super::dungeon_reforge::ReforgeDraft::new(me, sanctuary));
+                Some(super::dungeon_reforge::ReforgeDraft::new(me, sanctuary && !can_wish));
             self.dungeon.wish_picked = None;
         } else {
             self.dungeon.notice =
-                "No wish to make now: a cleared room or a Sanctuary opens one.".into();
+                "No wish to make now: earn a wish, rub a lamp, or visit a Sanctuary.".into();
         }
     }
 

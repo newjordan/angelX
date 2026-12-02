@@ -1451,19 +1451,21 @@ pub(crate) struct Pack {
     pub(crate) magic: u8,
     pub(crate) stone: [u8; 4],
     pub(crate) footwear: Footwear,
+    pub(crate) others: u8,
+    pub(crate) holds: u8,
 }
 
 impl Pack {
     pub(crate) fn total(&self) -> u8 {
-        self.stone.iter().sum()
+        self.stone.iter().sum::<u8>().saturating_add(self.others)
     }
 
     pub(crate) fn full(&self) -> bool {
-        self.total() >= CARRY_LIMIT
+        self.total() >= self.holds
     }
 
     pub(crate) fn add(&mut self, kind: u8, n: u8) -> u8 {
-        let room = CARRY_LIMIT.saturating_sub(self.total());
+        let room = self.holds.saturating_sub(self.total());
         let got = n.min(room);
         let i = (kind as usize).min(3);
         self.stone[i] = self.stone[i].saturating_add(got);

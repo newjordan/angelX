@@ -123,7 +123,7 @@ fn a_drowned_knight_wades_the_bog_a_leech_does_not() {
             room.set_for_test(col, row, Tile::Bog);
         }
     }
-    let grid = Grid { room: &room, barred: false };
+    let grid = Grid { surface: &room, barred: false, bog: true };
     let (heroes, mut shots, mut deeds) = ([(30.0, 14.0)], Vec::new(), foes::Deeds::default());
     let mut run = duel(EnemyKind::Drowned, 3.0);
     let mut drowned = run.enemies.remove(0);

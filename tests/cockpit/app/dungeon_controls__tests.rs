@@ -2317,7 +2317,13 @@ fn a_won_room_grants_a_known_wish_at_once_without_leaving_the_game() {
     shooter.calm_for_test();
     shooter.clear_for_test();
     let wishes = held(&app, 1);
-    assert_eq!(wishes, 3, "a delve starts with three wishes held");
+    let hero = &run(&app).players[&1];
+    assert_eq!(
+        (hero.wishes, hero.great_wishes, hero.spell_wish),
+        (3, 1, false),
+        "a delve starts with three wishes and a super wish held, and no spell wish before floor 2"
+    );
+    assert_eq!(wishes, 4);
     app.open_reforge();
     let screen = paint(&mut app, 160, 48);
     assert!(
@@ -2343,7 +2349,13 @@ fn a_won_room_grants_a_known_wish_at_once_without_leaving_the_game() {
         "{:?}",
         hero.deck
     );
+    let hero = &run(&app).players[&1];
     assert_eq!(held(&app, 1), wishes - 1, "the wish spends one held");
+    assert_eq!(
+        (hero.wishes, hero.great_wishes),
+        (2, 1),
+        "a plain wish is the one spent, the super wish kept"
+    );
     app.open_reforge();
     for c in "bounce my shots".chars() {
         press(&mut app, KeyCode::Char(c));
@@ -2463,11 +2475,13 @@ fn look_until(app: &mut App, done: impl Fn(&App) -> bool) {
 #[test]
 fn spoken_words_go_to_the_model_before_the_pick_and_a_late_pick_is_granted_at_once() {
     use angel_realm_host::control::Pick;
+    use crate::delve::together_shooter::genie::Take;
     let _guard = crate::tests::env_lock();
     let (mut app, workspace) = wishing_app("spoken");
     let club = crate::delve::together_grants::Scripted::new(&[STARLIGHT], std::time::Duration::from_millis(100));
     app.realm.dungeon.forge.grants.oracle = Some(crate::app::control::realm::club_oracle(club.clone()));
-    app.realm.dungeon.shooter.edit().unwrap().players.get_mut(&1).unwrap().great_wishes = 1;
+    let hero = &run(&app).players[&1];
+    assert_eq!((hero.wishes, hero.great_wishes), (3, 1), "a delve starts with three wishes and a super wish");
     let wishes = held(&app, 1);
     speak(&mut app, "make my arrows glow like stars");
     assert!(run(&app).players[&1].offer.is_some(), "the scroll is open");
@@ -2482,13 +2496,25 @@ fn spoken_words_go_to_the_model_before_the_pick_and_a_late_pick_is_granted_at_on
     assert_eq!(app.realm.dungeon.forge.learning.len(), 1, "a landed entry waits for the pick");
     assert!(run(&app).players[&1].deck.iter().all(|c| !c.starts_with("wish-starlight")));
     assert_eq!(held(&app, 1), wishes);
-    press(&mut app, KeyCode::Char('1'));
+    let offer = run(&app).players[&1].offer.clone().expect("the scroll is still open");
+    assert_eq!(
+        offer.choices.iter().map(|c| (c.take, c.steps)).collect::<Vec<_>>(),
+        vec![
+            (Take::Said, 1),
+            (Take::Super, 2),
+            (Take::Deal, 1),
+        ],
+        "a plain wish as said, the super wish in the middle, the genie's deal"
+    );
+    press(&mut app, KeyCode::Char('2'));
     app.watch_learning();
     let deck = &run(&app).players[&1].deck;
     assert!(deck.iter().any(|c| c == "wish-starlight-2"), "two steps: {deck:?}");
     assert!(app.realm.dungeon.forge.learning.is_empty());
     assert!(app.realm.dungeon.notice.contains("Starlight Arrows"), "{}", app.realm.dungeon.notice);
     assert_eq!(held(&app, 1), wishes - 1, "one wish spent");
+    let hero = &run(&app).players[&1];
+    assert_eq!((hero.wishes, hero.great_wishes), (3, 0), "the super wish, picked, is the one spent");
     assert_eq!(club.asked.lock().unwrap().len(), 1, "the model was asked once");
     assert!(run(&app).lamp.wishing.is_empty());
     forget(&workspace);
@@ -4390,6 +4416,7 @@ fn wish_grant_timing() {
                     cosmetic_name: String::new(),
                     fairy: false,
                     star: false,
+                    spell: false,
                     knight: k,
                     words: TIMED_WISHES[k as usize - 1].to_string(),
                     steps: 1,
@@ -4612,6 +4639,7 @@ fn a_learned_wish_that_cannot_be_granted_tells_the_knight_why() {
         cosmetic_name: String::new(),
         fairy: false,
         star: false,
+        spell: false,
         knight: 1,
         words: "a firebolt".into(),
         steps: 1,
@@ -4684,6 +4712,7 @@ fn a_wish_in_flight_is_not_granted_a_friends_new_entry() {
             cosmetic_name: String::new(),
             fairy: false,
             star: false,
+            spell: false,
             knight: 1,
             words: words.into(),
             steps: 1,
@@ -4793,7 +4822,7 @@ fn dungeon_wish_upgrades_show_max_and_open_greyed_when_no_wishes_remain() {
     app.open_reforge();
     let screen = paint(&mut app, 160, 48);
     assert!(screen.contains("Firebolt  V  MAX"), "{screen}");
-    assert!(screen.contains("No wishes held: each floor brings two"), "{screen}");
+    assert!(screen.contains(crate::delve::together_shooter::genie::NO_WISHES), "{screen}");
     assert!(app.realm.dungeon.wish_upgrades(1).0.iter().all(|u| !u.available));
     press(&mut app, KeyCode::Char('1'));
     assert!(run(&app).players[&1].offer.is_none());
@@ -4894,10 +4923,13 @@ fn joined_angelx_wish_upgrades_show_its_own_spells_and_reach_the_hosts_scroll() 
     spin(&mut host, &mut friend, &|h, _| run(h).players[&2].deck.contains(&spell.card_id(1)));
     assert_eq!(run(&host).players[&2].wishes, 1);
     assert!(run(&host).players[&1].deck.iter().all(|c| !c.starts_with("wish-firebolt-")));
-    host.dungeon.shooter.edit().unwrap().players.get_mut(&2).unwrap().wishes = 0;
-    spin(&mut host, &mut friend, &|_, f| f.wish_upgrades(2).1 == Some("No wishes held: each floor brings two"));
+    {
+        let hero = host.dungeon.shooter.edit().unwrap().players.get_mut(&2).unwrap();
+        (hero.wishes, hero.great_wishes) = (0, 0);
+    }
+    spin(&mut host, &mut friend, &|_, f| f.wish_upgrades(2).1 == Some(crate::delve::together_shooter::genie::NO_WISHES));
     press(&mut friend, KeyCode::Char('t'));
-    assert!(paint(&mut friend, 160, 48).contains("No wishes held: each floor brings two"));
+    assert!(paint(&mut friend, 160, 48).contains(crate::delve::together_shooter::genie::NO_WISHES));
     press(&mut friend, KeyCode::Char('1'));
     assert!(friend.dungeon.forge.draft.is_some(), "nothing can be picked");
 }

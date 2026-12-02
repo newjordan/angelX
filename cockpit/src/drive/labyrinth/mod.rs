@@ -8,6 +8,7 @@ pub(crate) mod entry;
 mod failed_routes;
 mod projection;
 mod resources;
+pub(crate) mod search_wheel;
 mod store;
 pub(crate) mod workflow;
 
@@ -366,20 +367,30 @@ impl Map {
             return Ok(json!({"path":null,"reason":"endpoint is closed for this route policy"}));
         }
         let edges = std::cell::OnceCell::new();
-        let path = <GameHost as DriveWorld>::shortest_path(
-            self.nodes.len(),
-            start,
-            goal,
-            &mut |at| {
+        let path =
+            <GameHost as DriveWorld>::shortest_path(self.nodes.len(), start, goal, &mut |at| {
                 edges.get_or_init(|| self.adjacency())[at]
                     .iter()
                     .filter_map(|&i| self.node_passage(i).cost(explore).map(|cost| (i, cost)))
                     .collect()
-            },
-        );
+            });
         Ok(json!({"policy":if explore {"explore"} else {"established"},
             "path":path.map(|path| path.into_iter().map(|i| json!({"id":self.nodes[i]["id"],
                 "passage":self.node_passage(i).label(),"tier":self.nodes[i]["tier"]})).collect::<Vec<_>>())}))
+    }
+
+    pub(crate) fn hunt(&self, task: Option<&str>, query: &search_wheel::WheelQuery) -> Value {
+        let root = task.map(store::task_id);
+        let (points, inferred_dir) =
+            search_wheel::extract_eval_points(&self.nodes, root.as_deref());
+        let direction = query.direction.unwrap_or(inferred_dir);
+        let report = search_wheel::analyze_series(
+            &points,
+            direction,
+            query,
+            search_wheel::WheelConfig::default(),
+        );
+        serde_json::to_value(report).unwrap_or(Value::Null)
     }
 
     pub(crate) fn plan(&self, task: Option<&str>, limit: usize) -> Value {
@@ -415,8 +426,20 @@ impl Map {
             })
             .take(12)
             .collect();
-        json!({"doors":doors,"recorded_attempts":attempts,"closed_routes":closed_routes,
-            "warpath":book::d3_roles::pages(legend::MAP,[3,5,6,7])})
+        let mut plan = json!({"doors":doors,"recorded_attempts":attempts,"closed_routes":closed_routes,
+            "warpath":book::d3_roles::pages(legend::MAP,[3,5,6,7])});
+        let (points, inferred_dir) =
+            search_wheel::extract_eval_points(&self.nodes, root.as_deref());
+        if !points.is_empty() {
+            let report = search_wheel::analyze_series(
+                &points,
+                inferred_dir,
+                &search_wheel::WheelQuery::default(),
+                search_wheel::WheelConfig::default(),
+            );
+            plan["hunt"] = serde_json::to_value(report).unwrap_or(Value::Null);
+        }
+        plan
     }
 }
 
@@ -447,8 +470,12 @@ pub(crate) fn context(workspace: &Path, task: &str) -> String {
                         .filter_map(|by|by.as_str()).map(|text|text.chars().take(160).collect::<String>()).collect::<Vec<_>>()
                 });
             }
+            let root = store::task_id(task);
+            let hunt_tail = search_wheel::context_signals(&map.nodes, Some(&root))
+                .map(|signals| format!("\n{}", json!({"hunt_signals": signals})))
+                .unwrap_or_default();
             let text = format!(
-                "\n\n{CONTEXT_MARK}\n{}\n{}\n{doors}",
+                "\n\n{CONTEXT_MARK}\n{}\n{}\n{doors}{hunt_tail}",
                 legend::MAP.cells(),
                 book::d3_roles::pages(legend::DATA, [9])
             );
@@ -464,6 +491,94 @@ pub(crate) fn context(workspace: &Path, task: &str) -> String {
     }
 }
 
+fn parse_hunt_args(args: &[&str]) -> Result<search_wheel::WheelQuery, String> {
+    let mut query = search_wheel::WheelQuery::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--clean-slate" => {
+                query.clean_slate = true;
+                i += 1;
+            }
+            flag => {
+                let value = *args
+                    .get(i + 1)
+                    .ok_or_else(|| format!("hunt option {flag} requires a value"))?;
+                match flag {
+                    "--direction" => {
+                        query.direction = Some(
+                            search_wheel::Direction::parse(value)
+                                .ok_or("hunt --direction must be lower or higher")?,
+                        );
+                    }
+                    "--lane" => {
+                        let n: usize = value
+                            .parse()
+                            .map_err(|_| "hunt --lane must be a positive integer")?;
+                        query.lane = Some(n.max(1));
+                    }
+                    "--elapsed-secs" => {
+                        query.elapsed_secs = Some(
+                            value
+                                .parse::<f64>()
+                                .map_err(|_| "hunt --elapsed-secs must be a number")?,
+                        );
+                    }
+                    "--rem-secs" => {
+                        query.rem_secs = Some(
+                            value
+                                .parse::<f64>()
+                                .map_err(|_| "hunt --rem-secs must be a number")?,
+                        );
+                    }
+                    "--budget-left-pct" => {
+                        query.budget_left_pct = Some(
+                            value
+                                .parse::<f64>()
+                                .map_err(|_| "hunt --budget-left-pct must be a number in 0..=1")?,
+                        );
+                    }
+                    "--req-left-pct" => {
+                        query.req_left_pct = Some(
+                            value
+                                .parse::<f64>()
+                                .map_err(|_| "hunt --req-left-pct must be a number in 0..=1")?,
+                        );
+                    }
+                    "--req-left" => {
+                        query.req_left = Some(
+                            value
+                                .parse::<u32>()
+                                .map_err(|_| "hunt --req-left must be an integer")?,
+                        );
+                    }
+                    "--start-stance" => {
+                        query.start_stance = Some(
+                            value
+                                .parse::<u8>()
+                                .map_err(|_| "hunt --start-stance must be 1, 2, or 3")?,
+                        );
+                    }
+                    "--recovery-stage" => {
+                        query.recovery_stage = Some(
+                            value
+                                .parse::<u8>()
+                                .map_err(|_| "hunt --recovery-stage must be 1..=4")?,
+                        );
+                    }
+                    _ => {
+                        return Err(format!(
+                            "unknown hunt option {flag}; expected --direction|--lane|--elapsed-secs|--rem-secs|--budget-left-pct|--req-left-pct|--req-left|--start-stance|--recovery-stage|--clean-slate"
+                        ));
+                    }
+                }
+                i += 2;
+            }
+        }
+    }
+    Ok(query)
+}
+
 pub(crate) fn command(workspace: &Path, arg: Option<&str>) -> Result<String, String> {
     let parts: Vec<_> = arg.unwrap_or("status").split_whitespace().collect();
     if parts.as_slice() == ["init"] {
@@ -477,10 +592,14 @@ pub(crate) fn command(workspace: &Path, arg: Option<&str>) -> Result<String, Str
         [] | ["status"] | ["check"] => map.status(),
         ["frontier"] => map.frontier(None, 12),
         ["plan"] => map.plan(None, 6),
+        ["hunt", rest @ ..] => {
+            let query = parse_hunt_args(rest)?;
+            map.hunt(None, &query)
+        }
         ["route", from, to] => map.route(from, to, true)?,
         ["route", from, to, "established"] => map.route(from, to, false)?,
         _ => return Err(
-            "usage: /labyrinth [init|status|check|frontier|plan|route <from> <to> [established]]"
+            "usage: /labyrinth [init|status|check|frontier|plan|hunt [opts]|route <from> <to> [established]]"
                 .into(),
         ),
     };

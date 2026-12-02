@@ -233,6 +233,14 @@ impl Session<'_> {
             granted: name,
             failed: failure,
         });
+        if lesson.player != 1
+            && matches!(done.outcome, Outcome::Conflict(_) | Outcome::Stale(_))
+        {
+            self.dungeon.shooter.say(angel_delve::wire::Event::Notice {
+                hear: angel_delve::wire::Hear::Knight(lesson.player),
+                text: line.clone(),
+            });
+        }
         self.dungeon.notice = line;
         if done.authored
             && let (Outcome::Granted(_), Some(wish)) = (&done.outcome, &done.accepted)

@@ -82,7 +82,7 @@
       "half_cell_coverage": 32,
       "opaque_pixels": 420,
       "piece": 10,
-      "sha256": "3ef34a2dd05001552ffc542c1c508f158316c2190a94a7c4a2240587f169b224",
+      "sha256": "633f735480803ea476dd89644b69c1f179f174f8acbeef9be786eb3b321da398",
       "source_scale": 0.08480565371024736,
       "state": "gate"
     },
@@ -101,7 +101,7 @@
       "half_cell_coverage": 35,
       "opaque_pixels": 453,
       "piece": 0,
-      "sha256": "ebab57f8a64a754b967a1dfc7994fd65a264aa9a442e6641bd0620a08c36c58d",
+      "sha256": "b5a82dfb48afe5427a749f65730c9ac7329191b67a98c04fe6f8ee64717555a9",
       "source_scale": 0.08602150537634409,
       "state": "gate"
     },
@@ -120,7 +120,7 @@
       "half_cell_coverage": 36,
       "opaque_pixels": 498,
       "piece": 9,
-      "sha256": "6be11e3789ede8b3340518c7744df4ef31ae9fcd66336f18c7dea8b0fc09e183",
+      "sha256": "a99c6a98498a55c1839bdb807faece73a8cee4d51ffd2a8658c67bcb61b8b7d4",
       "source_scale": 0.0781758957654723,
       "state": "gate"
     },
@@ -139,7 +139,7 @@
       "half_cell_coverage": 35,
       "opaque_pixels": 469,
       "piece": 1,
-      "sha256": "1a3d0ae42a5bc07f4a3129776b5f46d32fdab534793a09f0db481e328b23220f",
+      "sha256": "4a6381bf4368920ef42721cf3f862317b2035a9b39ce84b92858ca51e79efb13",
       "source_scale": 0.08602150537634409,
       "state": "gate"
     },
@@ -158,7 +158,7 @@
       "half_cell_coverage": 35,
       "opaque_pixels": 456,
       "piece": 2,
-      "sha256": "a05a71e817135e11316786b9716298a6a6e908ddda0713068cb5018678d43e53",
+      "sha256": "83d490fa45e2aa0327b15475d1f516f12136c14e50c738c77c8cc5f7b7d122d4",
       "source_scale": 0.08602150537634409,
       "state": "gate"
     },
@@ -177,7 +177,7 @@
       "half_cell_coverage": 30,
       "opaque_pixels": 376,
       "piece": 11,
-      "sha256": "7f72704924d4e07daa982a64cf2131fd8814206709a6bc2199b0d56991362713",
+      "sha256": "0d1610e45e39eb00afa8e12d85c08142d237c8f8485bd7afc166009efac7d57e",
       "source_scale": 0.10572687224669604,
       "state": "gate"
     },

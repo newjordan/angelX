@@ -141,7 +141,9 @@ pub(crate) fn env_first(keys: &[&str]) -> Option<String> {
 
 pub(crate) const DEEPSEEK_API_MODEL_OPTIONS: &[&str] = &["deepseek-v4-pro", "deepseek-flash"];
 
-pub(crate) const GLM_API_MODEL_OPTIONS: &[&str] = &["glm-5.3", "glm-5.3-flash", "glm-5.2"];
+/// `[0]` is the `glm` route's default model; the rest follow as their own links.
+pub(crate) const GLM_API_MODEL_OPTIONS: &[&str] =
+    &["glm-5.3", "glm-5.4", "glm-5.3-flash", "glm-5.2"];
 
 pub(crate) const KIMI_API_MODEL_OPTIONS: &[&str] = &["kimi-k3", "kimi-k3.1"];
 
@@ -237,6 +239,13 @@ pub(crate) fn api_club_enabled(alias: &str) -> bool {
         "grok"
     } else if alias == "openai-api" {
         "openai"
+    } else if alias == CARBON_SEAT
+        || alias == "gemini"
+        || alias == "hydrogen"
+        || alias == "neon"
+        || alias.starts_with("gemini-")
+    {
+        CARBON_SEAT
     } else {
         alias
     };
@@ -252,7 +261,10 @@ pub(crate) fn api_club_enabled(alias: &str) -> bool {
     }
     list.split(',').any(|entry| {
         let entry = entry.trim();
-        entry == "*" || entry.eq_ignore_ascii_case("all") || entry.eq_ignore_ascii_case(family)
+        entry == "*"
+            || entry.eq_ignore_ascii_case("all")
+            || entry.eq_ignore_ascii_case(family)
+            || (family == CARBON_SEAT && entry.eq_ignore_ascii_case("gemini"))
     })
 }
 
@@ -304,7 +316,13 @@ pub(crate) fn optional_sota_http_club(
             http = http.with_deepseek_messages();
         }
     } else if default_url.contains("z.ai") || default_url.contains("bigmodel.cn") {
-        http = http.with_env_namespace("GLM");
+        http = http
+            .with_env_namespace("GLM")
+            .with_provider_contract(ProviderContract::Glm);
+    } else if default_url.contains("moonshot.ai") {
+        http = http.with_env_namespace("KIMI");
+    } else if default_url.contains("api.meta.ai") {
+        http = http.with_env_namespace("META");
     } else if alias == "openrouter" {
         http = http.with_env_namespace("OPENROUTER");
     }
@@ -365,20 +383,58 @@ pub(crate) fn optional_anthropic_http_clubs() -> Vec<(String, Arc<dyn Club>, Arc
 
 pub(crate) const CARBON_SEAT: &str = "carbon";
 
-pub(crate) fn optional_carbon_http_club() -> Option<(String, Arc<dyn Club>, Arc<AtomicBool>)> {
-    if !api_club_enabled(CARBON_SEAT) {
+pub(crate) const GEMINI_API_MODEL_OPTIONS: &[&str] =
+    &["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"];
+
+pub(crate) fn is_gemini_seat_alias(alias: &str) -> bool {
+    alias == CARBON_SEAT || GEMINI_API_MODEL_OPTIONS.contains(&alias)
+}
+
+fn gemini_http_club(
+    alias: &str,
+    model: String,
+) -> Option<(String, Arc<dyn Club>, Arc<AtomicBool>)> {
+    if !api_club_enabled(alias) {
         return None;
     }
     let key = env_first(&["ANGEL_CARBON_KEY", "GEMINI_API_KEY"])?;
-    let model = env_first(&["ANGEL_CARBON_MODEL"]).unwrap_or_else(|| "gemini-4-carbon".to_string());
     let url = env_first(&["ANGEL_CARBON_URL"])
         .unwrap_or_else(|| "https://generativelanguage.googleapis.com/v1beta/openai".to_string());
-    let http = HttpClub::new(CARBON_SEAT, url, model, Some(key)).with_gemini_thought_signatures();
+    let http = HttpClub::new(model.clone(), url, model, Some(key))
+        .with_env_namespace("CARBON")
+        .with_gemini_thought_signatures();
     Some((
-        CARBON_SEAT.to_string(),
+        alias.to_string(),
         Arc::new(http.sota_tuned()),
         Arc::new(AtomicBool::new(true)),
     ))
+}
+
+pub(crate) fn optional_carbon_http_club() -> Option<(String, Arc<dyn Club>, Arc<AtomicBool>)> {
+    let model = env_first(&["ANGEL_CARBON_MODEL"])
+        .unwrap_or_else(|| GEMINI_API_MODEL_OPTIONS[0].to_string());
+    gemini_http_club(CARBON_SEAT, model)
+}
+
+pub(crate) fn optional_carbon_http_clubs() -> Vec<(String, Arc<dyn Club>, Arc<AtomicBool>)> {
+    let Some(primary) = optional_carbon_http_club() else {
+        return Vec::new();
+    };
+    let configured = primary.1.model_identity();
+    let mut links = Vec::with_capacity(GEMINI_API_MODEL_OPTIONS.len());
+    links.push(primary);
+    for model in GEMINI_API_MODEL_OPTIONS {
+        if configured
+            .as_deref()
+            .is_some_and(|pinned| pinned.eq_ignore_ascii_case(model))
+        {
+            continue;
+        }
+        if let Some(link) = gemini_http_club(model, (*model).to_string()) {
+            links.push(link);
+        }
+    }
+    links
 }
 
 pub(crate) fn optional_glm_http_clubs() -> Vec<(String, Arc<dyn Club>, Arc<AtomicBool>)> {
@@ -638,7 +694,8 @@ pub(crate) fn optional_openai_api_for_launch(
     ))
 }
 
-pub(crate) const META_REASONING_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
+pub(crate) const META_REASONING_LEVELS: &[&str] =
+    &["minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub(crate) fn optional_meta_http_club() -> Option<(String, Arc<dyn Club>, Arc<AtomicBool>)> {
     let model = env_first(&["ANGEL_META_MODEL"]).unwrap_or_else(|| "muse-spark-1.3".to_string());
@@ -695,7 +752,7 @@ fn meta_http_club(
                 .and_then(|entry| entry.default_effort)
                 .filter(|effort| META_REASONING_LEVELS.contains(&effort.as_str()))
         });
-    let club = crate::agent::openai_codex::CodexClub::api_key_seat(
+    let mut club = crate::agent::openai_codex::CodexClub::api_key_seat(
         model.clone(),
         model,
         format!("{}/responses", base.trim_end_matches('/')),
@@ -705,7 +762,11 @@ fn meta_http_club(
             .iter()
             .map(|level| level.to_string())
             .collect(),
-        RouteMetadata::default(),
+        RouteMetadata {
+            context_window: Some(1_000_000),
+            input_modalities: vec!["text".to_string(), "image".to_string()],
+            ..RouteMetadata::default()
+        },
     )
     .with_reasoning_summary(
         env_first(&["ANGEL_META_REASONING_SUMMARY"])
@@ -716,6 +777,12 @@ fn meta_http_club(
     .with_reasoning_replay(crate::agent::harness::env_flag("ANGEL_META_REPLAY", true))
     .with_prompt_cache_key()
     .sota_tuned();
+    if let Some(tokens) = env_first(&["ANGEL_META_MAX_TOKENS", "ANGEL_CLUB_MAX_TOKENS"])
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&t| t > 0)
+    {
+        club = club.with_max_output_tokens(tokens);
+    }
     Some((
         alias.to_string(),
         Arc::new(club),

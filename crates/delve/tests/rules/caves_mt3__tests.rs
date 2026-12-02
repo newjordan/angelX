@@ -499,8 +499,7 @@ fn paint_at(field: &Field, x: i32, y: i32) -> crate::render::overworld::ink::Img
     let mut run = crate::rules::Run::new(u64::from(field.seed), 1, Some("Ash"));
     run.caves = field.clone();
     if let Some(seat) = run.caves.seats.get_mut(&1) {
-        seat.x = x as i16;
-        seat.y = (y + 1) as i16;
+        seat.place(x as i32, (y + 1) as i32);
     }
     paint_seat(&run, 1)
 }

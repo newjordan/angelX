@@ -299,3 +299,70 @@ fn bomb_hud_shows_the_current_floors_belt_not_the_absolute_ceiling() {
     let run = field(6);
     assert_eq!(run.hud(1, &hud::Keys::FIRST).unwrap().max_bombs, 12);
 }
+
+#[test]
+fn each_knight_keeps_the_plain_words_of_their_own_take() {
+    let mut run = field(2);
+    run.join_seat(2, "Friend");
+    for hero in run.players.values_mut() {
+        (hero.stone, hero.idle) = (false, false);
+    }
+    run.dungeon.rooms[run.at].items.clear();
+    {
+        let h = run.players.get_mut(&1).unwrap();
+        (h.x, h.y) = (10.0, 14.0);
+    }
+    {
+        let h = run.players.get_mut(&2).unwrap();
+        (h.x, h.y) = (30.0, 14.0);
+    }
+    run.drop_item("potion".into(), 10.0, 14.0, None);
+    run.gather();
+    run.tick += 3;
+    run.drop_item("potion".into(), 30.0, 14.0, None);
+    run.gather();
+    let words = run.book.get("potion").unwrap().text.clone();
+    assert!(!words.is_empty());
+    assert_eq!(run.took.get(&1).map(|t| t.2.clone()), Some(words.clone()), "the first knight's words stand");
+    assert_eq!(run.took.get(&2).map(|t| t.2.clone()), Some(words), "and the friend's beside them");
+    assert!(run.took.get(&1).unwrap().0 < run.took.get(&2).unwrap().0);
+}
+
+#[test]
+fn the_take_plate_says_the_words_on_the_take_tick_and_lets_them_go_after() {
+    use crate::render::overworld::arena::marks::take_to_show;
+    let mut run = field(2);
+    for hero in run.players.values_mut() {
+        (hero.stone, hero.idle, hero.x, hero.y) = (false, false, 10.0, 14.0);
+    }
+    run.dungeon.rooms[run.at].items.clear();
+    run.drop_item("potion".into(), 10.0, 14.0, None);
+    run.gather();
+    let shown = take_to_show(&run, Some(1)).expect("a plate");
+    assert!(shown.3.is_some_and(|w| !w.is_empty()), "the words show on the take tick: {:?}", shown);
+    run.tick += 5;
+    run.found = Some((run.tick, 1, "cast Ember".into()));
+    run.step(&BTreeMap::new());
+    assert!(!run.took.contains_key(&1), "superseded");
+}
+
+#[test]
+fn the_tab_sheet_reads_back_the_last_few_takes_with_their_words() {
+    let mut run = field(2);
+    for hero in run.players.values_mut() {
+        (hero.stone, hero.idle, hero.x, hero.y) = (false, false, 10.0, 14.0);
+    }
+    run.dungeon.rooms[run.at].items.clear();
+    run.drop_item("potion".into(), 10.0, 14.0, None);
+    run.gather();
+    assert_eq!(run.players[&1].recent, vec!["potion".to_string()]);
+    let sheet = crate::client::sheet(&run, 1);
+    let words = crate::rules::carrying::effects_do(run.book.get("potion").unwrap());
+    assert!(sheet.contains("  Potion  in hand · Z"), "{sheet}");
+    assert!(sheet.contains(&words), "{sheet}");
+    assert!(!sheet.contains("LAST TAKEN"), "still carried: not yet gone\n{sheet}");
+    run.players.get_mut(&1).unwrap().hand.clear();
+    let sheet = crate::client::sheet(&run, 1);
+    let (_, taken) = sheet.split_once("LAST TAKEN").expect("read back");
+    assert!(taken.contains("Potion") && taken.contains(&words), "{sheet}");
+}

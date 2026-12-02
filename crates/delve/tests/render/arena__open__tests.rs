@@ -195,18 +195,21 @@ fn open_floor_frame_cost() {
 fn open_floor_seat_frames_pinned() {
     super::super::quick_rig::with_legacy_knight(|| {
         let pinned = [
-            (17u64, 2u32, 15614235350978121210u64),
-            (17, 5, 11999715618831162729u64),
-            (3, 2, 3758677056487941284u64),
-            (9, 8, 14451530309162988504u64),
-            (42, 4, 18029879710025752528u64),
+            (17u64, 2u32, 16339114516211123485u64),
+            (17, 5, 5521196604132303889u64),
+            (3, 2, 540109759935381923u64),
+            (9, 8, 1222339766370455512u64),
+            (42, 4, 1288974574894632768u64),
         ];
-        for (seed, depth, expect) in pinned {
-            let mut run = party(seed, depth);
-            run.join_seat(4, "Ysolde");
-            let (w, h) = seat();
-            let hash = seat_scene(&run, w, h, Some(1)).compose().content_hash();
-            assert_eq!(hash, expect, "seed {seed} depth {depth}");
-        }
+        let got: Vec<(u64, u32, u64)> = pinned
+            .iter()
+            .map(|&(seed, depth, _)| {
+                let mut run = party(seed, depth);
+                run.join_seat(4, "Ysolde");
+                let (w, h) = seat();
+                (seed, depth, seat_scene(&run, w, h, Some(1)).compose().content_hash())
+            })
+            .collect();
+        assert_eq!(got, pinned);
     });
 }

@@ -31,3 +31,20 @@ fn connect_claude_is_the_anthropic_guidance() {
     }
     assert_eq!(connect_text(Some("claude")), text);
 }
+
+#[test]
+fn connect_gemini_covers_carbon_hydrogen_and_neon() {
+    let text = connect_text(Some("gemini"));
+    for needle in [
+        "GEMINI_API_KEY",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+    ] {
+        assert!(text.contains(needle), "{needle}");
+    }
+    assert_eq!(connect_text(Some("carbon")), text);
+    assert_eq!(connect_text(Some("hydrogen")), text);
+    assert_eq!(connect_text(Some("neon")), text);
+    assert!(connect_text(None).contains("gemini"));
+}

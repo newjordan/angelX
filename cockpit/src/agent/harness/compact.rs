@@ -736,10 +736,14 @@ fn auto_compact_chunk_threshold(budget: usize) -> usize {
 pub(crate) fn age_tool_results_at_boundary(history: &mut Vec<ChatMsg>) -> InspectionAging {
     let mut aged = maybe_age_tool_results(history);
     if aged.results > 0 || aged.excerpts_dropped > 0 {
-        // `⡨⠃⠚` inside its bracket, the counts beside it.
+        let label = if env_flag("ANGEL_BOOK_CUES", true) {
+            super::book::d467_receipts::AGING_BOUNDARY.cells()
+        } else {
+            "inspection aging".to_string()
+        };
         let marker = format!(
             "[{} aged={} dropped={} saved={}]",
-            super::book::d467_receipts::AGING_BOUNDARY.cells(),
+            label,
             aged.results,
             aged.excerpts_dropped,
             aged.bytes_saved,
@@ -1156,9 +1160,21 @@ pub(crate) fn compaction_summarizer() -> Option<crate::agent::club::HttpClub> {
     let key = std::env::var("ANGEL_COMPACT_KEY")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    Some(crate::agent::club::HttpClub::new(
-        "compact", url, model, key,
-    ))
+    let club = crate::agent::club::HttpClub::new("compact", url, model, key);
+    // A helper seat reached through a Messages route (a gateway relaying the
+    // task's own model, say) must speak that wire; `ANGEL_COMPACT_API`
+    // names it explicitly, never guessed from the model id.
+    let club = match std::env::var("ANGEL_COMPACT_API")
+        .ok()
+        .map(|api| api.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("anthropic-messages" | "messages" | "anthropic") => club
+            .with_provider_contract(crate::agent::club::ProviderContract::Anthropic)
+            .with_anthropic_messages(None),
+        _ => club,
+    };
+    Some(club)
 }
 
 /// `⠎⠛` heads every auto-recall note; its framing is the ledger page.
@@ -1811,10 +1827,14 @@ pub(crate) fn compaction_summary_window(window: &[ChatMsg]) -> Vec<ChatMsg> {
         .iter()
         .map(|message| {
             if message.role == ChatRole::User {
-                // `⡨⠉⠁` inside its bracket, the digest beside it.
+                let label = if env_flag("ANGEL_BOOK_CUES", true) {
+                    super::book::d467_receipts::TASK_RETAINED.cells()
+                } else {
+                    "task retained".to_string()
+                };
                 ChatMsg::harness(format!(
                     "[{} sha256={}]",
-                    super::book::d467_receipts::TASK_RETAINED.cells(),
+                    label,
                     crate::knowledge::cut::sha256_hex(message.content.as_bytes())
                 ))
             } else {
@@ -1884,7 +1904,9 @@ pub(crate) fn constraint_retention_note(
         }
     }
     note.push_str("\n\n## Constraints\n");
-    note.push_str(&book::z_brevity::CONSTRAINTS.cells());
+    if env_flag("ANGEL_BOOK_CUES", true) {
+        note.push_str(&book::z_brevity::CONSTRAINTS.cells());
+    }
     note.push_str(&excerpts);
     note.push_str("\n[constraints-ledger/v1] ");
     note.push_str(&serde_json::json!({
@@ -1964,8 +1986,110 @@ pub(crate) fn maybe_compact(
         tools,
         registry,
         events,
+        None,
     )
     .0
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WindowYield {
+    reclaimable_tokens: usize,
+    fresh_messages: usize,
+    has_prior_note: bool,
+    bloated_note: bool,
+}
+
+fn is_bloated_compaction_note(message: &ChatMsg) -> bool {
+    crate::agent::compaction::is_compaction_note(message)
+        && message.content.matches("trajectory-sha256:").count()
+            > super::trajectory::MAX_INLINE_PARKED_DIGESTS
+}
+
+fn select_compaction_window(
+    history: &[ChatMsg],
+    keep_recent: usize,
+    keep_recent_tokens: usize,
+) -> Option<(usize, usize)> {
+    crate::agent::compaction::select_window_with_token_tail(
+        history,
+        keep_recent,
+        keep_recent_tokens,
+    )
+    .or_else(|| {
+        (keep_recent_tokens > 0 && history.iter().any(is_bloated_compaction_note))
+            .then(|| {
+                crate::agent::compaction::select_window_with_token_tail(history, keep_recent, 0)
+            })
+            .flatten()
+    })
+}
+
+/// Measure the genuinely reclaimable slice inside `history[sys_end..window_end]`
+/// by discounting continuity carriers (`compaction_note`, `plan_snapshot`,
+/// `handoff_snapshot`, `task_anchors`, and `turn_context_anchor`) that compaction
+/// itself re-emits at `sys_end`.
+fn reclaimable_window_stats(
+    history: &[ChatMsg],
+    sys_end: usize,
+    window_end: usize,
+    budget: usize,
+) -> WindowYield {
+    let window = &history[sys_end..window_end];
+    let total_tokens = estimate_tokens(window);
+    let has_prior_note = window
+        .iter()
+        .any(crate::agent::compaction::is_compaction_note);
+    if !has_prior_note {
+        return WindowYield {
+            reclaimable_tokens: total_tokens,
+            fresh_messages: window.len(),
+            has_prior_note: false,
+            bloated_note: false,
+        };
+    }
+    let bloated_note = window.iter().any(is_bloated_compaction_note);
+    let anchors = compaction_task_anchors(history, sys_end, window_end, budget);
+    let mut remaining_anchors = anchors.as_slice();
+    let mut carrier_tokens = 0usize;
+    let mut carrier_messages = 0usize;
+    for msg in window {
+        let is_carrier = crate::agent::compaction::is_compaction_note(msg)
+            || crate::agent::compaction::is_plan_snapshot(&msg.content)
+            || crate::agent::compaction::is_handoff_snapshot(&msg.content)
+            || crate::app::control::is_turn_context_message(msg)
+            || (msg.role == ChatRole::User
+                && remaining_anchors
+                    .first()
+                    .is_some_and(|anchor| msg.content.as_ref() == anchor.as_str())
+                && {
+                    remaining_anchors = &remaining_anchors[1..];
+                    true
+                });
+        if is_carrier {
+            carrier_tokens =
+                carrier_tokens.saturating_add(estimate_tokens(std::slice::from_ref(msg)));
+            carrier_messages = carrier_messages.saturating_add(1);
+        }
+    }
+    WindowYield {
+        reclaimable_tokens: total_tokens.saturating_sub(carrier_tokens),
+        fresh_messages: window.len().saturating_sub(carrier_messages),
+        has_prior_note: true,
+        bloated_note,
+    }
+}
+
+fn measured_compaction_yields_enough(
+    yield_stats: WindowYield,
+    budget: usize,
+    measured_used: Option<usize>,
+) -> bool {
+    let min_yield = (budget / 10).max(256);
+    let measured_min_yield = (budget / 20).max(256);
+    let enough_messages = measured_used.is_some()
+        && yield_stats.fresh_messages >= 6
+        && (!yield_stats.has_prior_note || yield_stats.reclaimable_tokens >= measured_min_yield);
+    yield_stats.bloated_note || yield_stats.reclaimable_tokens >= min_yield || enough_messages
 }
 
 /// [`maybe_compact`] reporting `(compacted, rewritten)`. A failed pass can still
@@ -1981,12 +2105,15 @@ fn maybe_compact_measured(
     tools: &[ToolDef],
     registry: &ToolRegistry,
     events: &mpsc::Sender<TurnEvent>,
+    measured_used: Option<usize>,
 ) -> (bool, bool) {
     let store = &registry.store;
     let session_id = &registry.session_id;
     // Count the tool schemas as part of the request — they ride along on every
     // call and can be a large, otherwise-invisible slice of the window.
-    if budget == 0 || estimate_tokens(history) + estimate_tool_tokens(tools) <= budget {
+    let current_used =
+        measured_used.unwrap_or_else(|| estimate_tokens(history) + estimate_tool_tokens(tools));
+    if budget == 0 || current_used <= budget {
         return (false, false);
     }
     // Over budget → we're about to summarize the window. Strip any auto-recall note
@@ -1995,19 +2122,16 @@ fn maybe_compact_measured(
     // the window and get baked into the durable summary. Recall is background
     // reference (refreshed per turn by maybe_auto_recall), not summary material.
     let rewritten = remove_auto_recall_notes(history);
-    let Some((sys_end, window_end)) = crate::agent::compaction::select_window_with_token_tail(
-        history,
-        keep_recent,
-        keep_recent_tokens,
-    ) else {
+    let Some((sys_end, window_end)) =
+        select_compaction_window(history, keep_recent, keep_recent_tokens)
+    else {
         return (false, rewritten); // only preamble + protected tail, or too small to be worth it
     };
     // Anti-thrash: don't spend a summarizer call to reclaim a trivial slice. If the
     // compactable middle is a small fraction of the budget (e.g. a huge protected
     // tail keeps us over budget no matter what), skip until it actually grows.
-    let window_tokens = estimate_tokens(&history[sys_end..window_end]);
-    let min_yield = (budget / 10).max(256);
-    if window_tokens < min_yield {
+    let yield_stats = reclaimable_window_stats(history, sys_end, window_end, budget);
+    if !measured_compaction_yields_enough(yield_stats, budget, measured_used) {
         return (false, rewritten);
     }
     let _ = events.send(TurnEvent::Notice("compacting context…".to_string()));
@@ -2072,18 +2196,20 @@ fn maybe_compact_measured(
         &task_anchors,
         &history[window_end..],
     );
-    history.splice(
-        sys_end..window_end,
-        compaction_replacement(
-            note,
-            task_anchors,
-            result.plan_snapshot,
-            result.handoff_snapshot,
-            turn_context_anchor,
-            recovery_context,
-            book_memory,
-        ),
+    let replacement = compaction_replacement(
+        note,
+        task_anchors,
+        result.plan_snapshot,
+        result.handoff_snapshot,
+        turn_context_anchor,
+        recovery_context,
+        book_memory,
     );
+    let tail_start = sys_end + replacement.len();
+    history.splice(sys_end..window_end, replacement);
+    for msg in &mut history[tail_start..] {
+        msg.responses_replay = None;
+    }
     let done = if live && n > 0 {
         let store = Arc::clone(store);
         let drawers = result.drawers;
@@ -2137,6 +2263,31 @@ pub(crate) fn maybe_compact_for_turn(
     registry: &ToolRegistry,
     events: &mpsc::Sender<TurnEvent>,
 ) -> bool {
+    maybe_compact_for_turn_with_used(
+        club,
+        history,
+        budget,
+        keep_recent,
+        keep_recent_tokens,
+        tools,
+        registry,
+        events,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn maybe_compact_for_turn_with_used(
+    club: &dyn Club,
+    history: &mut Vec<ChatMsg>,
+    budget: usize,
+    keep_recent: usize,
+    keep_recent_tokens: usize,
+    tools: &[ToolDef],
+    registry: &ToolRegistry,
+    events: &mpsc::Sender<TurnEvent>,
+    measured_used: Option<usize>,
+) -> bool {
     let _span = super::turn::background::span("compaction_ms");
     let (compacted, rewritten) = maybe_compact_for_turn_measured(
         club,
@@ -2147,6 +2298,7 @@ pub(crate) fn maybe_compact_for_turn(
         tools,
         registry,
         events,
+        measured_used,
     );
     if rewritten {
         super::turn::background::observe(history);
@@ -2164,6 +2316,7 @@ fn maybe_compact_for_turn_measured(
     tools: &[ToolDef],
     registry: &ToolRegistry,
     events: &mpsc::Sender<TurnEvent>,
+    measured_used: Option<usize>,
 ) -> (bool, bool) {
     #[cfg(test)]
     COMPACTION_ENTRIES.with(|entries| entries.set(entries.get().saturating_add(1)));
@@ -2180,25 +2333,26 @@ fn maybe_compact_for_turn_measured(
             tools,
             registry,
             events,
+            measured_used,
         );
         rewritten |= changed;
         if compacted {
             return (true, true);
         }
     }
-    if budget == 0 || estimate_tokens(history) + estimate_tool_tokens(tools) <= budget {
+    let current_used =
+        measured_used.unwrap_or_else(|| estimate_tokens(history) + estimate_tool_tokens(tools));
+    if budget == 0 || current_used <= budget {
         return (false, rewritten);
     }
     rewritten |= remove_auto_recall_notes(history);
-    let Some((sys_end, window_end)) = crate::agent::compaction::select_window_with_token_tail(
-        history,
-        keep_recent,
-        keep_recent_tokens,
-    ) else {
+    let Some((sys_end, window_end)) =
+        select_compaction_window(history, keep_recent, keep_recent_tokens)
+    else {
         return (false, rewritten);
     };
-    let window_tokens = estimate_tokens(&history[sys_end..window_end]);
-    if window_tokens < (budget / 10).max(256) {
+    let yield_stats = reclaimable_window_stats(history, sys_end, window_end, budget);
+    if !measured_compaction_yields_enough(yield_stats, budget, measured_used) {
         return (false, rewritten);
     }
 
@@ -2243,18 +2397,20 @@ fn maybe_compact_for_turn_measured(
         &task_anchors,
         &history[window_end..],
     );
-    history.splice(
-        sys_end..window_end,
-        compaction_replacement(
-            note,
-            task_anchors,
-            result.plan_snapshot,
-            result.handoff_snapshot,
-            turn_context_anchor,
-            recovery_context,
-            book_memory,
-        ),
+    let replacement = compaction_replacement(
+        note,
+        task_anchors,
+        result.plan_snapshot,
+        result.handoff_snapshot,
+        turn_context_anchor,
+        recovery_context,
+        book_memory,
     );
+    let tail_start = sys_end + replacement.len();
+    history.splice(sys_end..window_end, replacement);
+    for msg in &mut history[tail_start..] {
+        msg.responses_replay = None;
+    }
     let elapsed_ms = started.elapsed().as_millis();
     let done = if live && n > 0 {
         let store = Arc::clone(&registry.store);
@@ -2272,6 +2428,159 @@ fn maybe_compact_for_turn_measured(
         "{done}; operator task/answer contract retention recorded"
     )));
     (true, true)
+}
+
+/// Drops signed thinking blocks from earlier completed turns (strictly before
+/// the last standalone `User` turn boundary). Within the active tool-use turn
+/// after that user message, thinking blocks are kept verbatim so provider wire
+/// contracts (e.g. Anthropic Messages tool-use replay) remain intact.
+fn shed_prior_turn_reasoning(history: &mut [ChatMsg]) -> usize {
+    let last_standalone_user = history
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(idx, msg)| {
+            msg.role == ChatRole::User
+                && (*idx == 0 || history[idx - 1].role != ChatRole::Tool)
+        })
+        .map(|(idx, _)| idx);
+    let Some(cutoff) = last_standalone_user else {
+        return 0;
+    };
+    let mut dropped = 0usize;
+    for msg in &mut history[..cutoff] {
+        if msg.role == ChatRole::Assistant && msg.private_reasoning.take().is_some() {
+            dropped += 1;
+        }
+    }
+    dropped
+}
+
+/// Model-free, zero-credit compaction for gateway budget-reservation refusals.
+///
+/// Unlike [`maybe_compact_for_turn`], this never calls a metered LLM summarizer
+/// (which would hit the same gateway that just refused credit), works even when
+/// routine autocompact is disabled, drops thinking payloads from earlier
+/// completed turns, and progressively tightens the retained recent window until
+/// the request fits `target` or cannot shrink further without breaking tool
+/// pairing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compact_for_reservation_local(
+    history: &mut Vec<ChatMsg>,
+    target: usize,
+    keep_recent: usize,
+    keep_recent_tokens: usize,
+    tools: &[ToolDef],
+    registry: &ToolRegistry,
+    events: &mpsc::Sender<TurnEvent>,
+) -> bool {
+    let before = estimate_tokens(history) + estimate_tool_tokens(tools);
+    if target == 0 || before <= target {
+        return false;
+    }
+    let mut rewritten = remove_auto_recall_notes(history);
+    let shed = shed_prior_turn_reasoning(history);
+    if shed > 0 {
+        rewritten = true;
+    }
+    let aged = age_tool_results_at_boundary(history);
+    if aged.results > 0 || aged.excerpts_dropped > 0 {
+        rewritten = true;
+    }
+
+    let passes = [
+        (keep_recent.max(2), keep_recent_tokens.min(target / 2)),
+        (keep_recent.clamp(2, 4), keep_recent_tokens.min(target / 4)),
+        (2usize, 0usize),
+    ];
+    for (keep_msgs, keep_toks) in passes {
+        let now = estimate_tokens(history) + estimate_tool_tokens(tools);
+        if now <= target {
+            break;
+        }
+        let Some((sys_end, window_end)) = crate::agent::compaction::select_window_with_token_tail(
+            history, keep_msgs, keep_toks,
+        ) else {
+            continue;
+        };
+        if estimate_tokens(&history[sys_end..window_end]) == 0 {
+            continue;
+        }
+        let mut task_anchors = compaction_task_anchors(history, sys_end, window_end, target);
+        if task_anchors.is_empty()
+            && let Some(opening_user) = history[sys_end..window_end]
+                .iter()
+                .find(|m| m.role == ChatRole::User && !m.content.trim().is_empty())
+        {
+            let max_bytes = (target / 4).saturating_mul(4).clamp(1_024, 8_192);
+            let text = opening_user.content.as_ref();
+            let anchor = if text.len() <= max_bytes {
+                text.to_string()
+            } else {
+                let mut end = max_bytes;
+                while end > 0 && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}\n…[task briefing truncated for credit reservation]", &text[..end])
+            };
+            task_anchors.push(anchor);
+        }
+        let turn_context_anchor = compaction_turn_context_anchor(history, sys_end, window_end);
+        let wing = crate::agent::compaction::project_wing_for(registry.current_workspace());
+        let source = crate::agent::compaction::provenance(&registry.session_id, "reservation-compact");
+        let live = registry.store.is_live();
+        let Some(result) = crate::agent::compaction::compact_window_fast(
+            &compaction_summary_window(&history[sys_end..window_end]),
+            &wing,
+            &source,
+            target,
+            live,
+        ) else {
+            continue;
+        };
+        let recovery_context =
+            crate::agent::club::recovery_context_refs(&history[sys_end..window_end]);
+        let book_memory = book::continuity::compaction_memory(&history[sys_end..window_end]);
+        let Ok(note) = park_compaction_window(&history[sys_end..window_end], &result.inline_note)
+        else {
+            continue;
+        };
+        let note = constraint_retention_note(
+            note,
+            &history[sys_end..window_end],
+            &task_anchors,
+            &history[window_end..],
+        );
+        history.splice(
+            sys_end..window_end,
+            compaction_replacement(
+                note,
+                task_anchors,
+                result.plan_snapshot,
+                result.handoff_snapshot,
+                turn_context_anchor,
+                recovery_context,
+                book_memory,
+            ),
+        );
+        rewritten = true;
+    }
+
+    if fit_tool_results_to_budget(history, target, tools) > 0 {
+        rewritten = true;
+    }
+    if rewritten {
+        super::turn::background::observe(history);
+    }
+    let after = estimate_tokens(history) + estimate_tool_tokens(tools);
+    if after < before {
+        let _ = events.send(TurnEvent::Notice(format!(
+            "compacted locally for credit reservation ({before} → {after} estimated tokens, target {target}, model-free)"
+        )));
+        true
+    } else {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2491,15 +2800,13 @@ pub(crate) fn maybe_start_bg_compact(
     // Same pre-selection as the sync path (see maybe_compact for why a recall
     // note must never bake into a durable summary).
     remove_auto_recall_notes(history);
-    let Some((sys_end, window_end)) = crate::agent::compaction::select_window_with_token_tail(
-        history,
-        keep_recent,
-        keep_recent_tokens,
-    ) else {
+    let Some((sys_end, window_end)) =
+        select_compaction_window(history, keep_recent, keep_recent_tokens)
+    else {
         return;
     };
-    let window_tokens = estimate_tokens(&history[sys_end..window_end]);
-    if window_tokens < (budget / 10).max(256) {
+    let yield_stats = reclaimable_window_stats(history, sys_end, window_end, budget);
+    if !yield_stats.bloated_note && yield_stats.reclaimable_tokens < (budget / 10).max(256) {
         return;
     }
     let window: Vec<ChatMsg> = history[sys_end..window_end].to_vec();

@@ -105,10 +105,7 @@ fn furnace_breath_holds_the_door_open_past_its_recovery() {
     let up = boss(&run).windups[usize::from(inhale)].clone();
     assert_eq!(vent_for(boss(&run), &up), VENT);
     let open = signatures::spent_for(&up) + VENT;
-    let grid = Grid {
-        room: &run.dungeon.rooms[run.at],
-        barred: true,
-    };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: true, bog: true };
     let e = &mut run.enemies[0];
     (e.stage, e.timer, e.signature.windup) = (signatures::DAZED, signatures::spent_for(&up), inhale);
     let b = &run.bosses[e.boss.unwrap() as usize];

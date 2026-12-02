@@ -653,7 +653,7 @@ fn rafterwake_marks_name_what_happened_and_a_strike_holds_the_room() {
     }
     assert!(seen.contains(&Kind::Hop), "{seen:?}");
     assert!(seen.iter().any(|k| matches!(k, Kind::Land { .. })), "{seen:?}");
-    let mut r = game(2);
+    let mut r = game(1);
     let s = r.rafterwake.as_mut().unwrap();
     let d = s.lanes.get_mut(&1).unwrap();
     d.height = 400;
@@ -668,7 +668,7 @@ fn rafterwake_marks_name_what_happened_and_a_strike_holds_the_room() {
     let s = r.rafterwake.as_ref().unwrap();
     let d = &s.lanes[&1];
     assert!(d.show.marks.iter().any(|m| matches!(m.kind, Kind::Strike { left: 5 })), "{:?}", d.show.marks);
-    assert!(r.hitstop.left > 0 || r.hitstop.held, "a crushing hit holds the room");
+    assert!(r.hitstop.left > 0 || r.hitstop.held, "alone, a crushing hit holds the room");
 }
 
 #[test]

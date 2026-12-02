@@ -115,13 +115,13 @@ fn a_freedom_wish_spent_in_the_safe_room_stands_there_and_gives_at_once() {
     assert_eq!(offer.choices[0].head, "A Feast Table");
     assert_eq!(offer.choices[0].gives, freedom::kind(freedom::Gift::Feast).unwrap().does);
     assert_eq!(run.players[&1].freedom_wishes, 1, "nothing is spent by asking");
-    let hand = run.players[&1].hand.len();
+    run.players.get_mut(&1).unwrap().flask = 0;
     assert_eq!(run.choose(1, 0).unwrap(), "A Feast Table");
     let hero = &run.players[&1];
     assert_eq!(hero.freedom_wishes, 0);
     assert_eq!((hero.wishes, hero.great_wishes), (wishes, great), "a freedom wish spends no other");
     assert!(hero.offer.is_none() && hero.place_wish.is_none());
-    assert_eq!(hero.hand.len(), (hand + 1).min(cards::HAND), "the feast's potion, at once");
+    assert_eq!(hero.flask, crate::rules::flask::FULL, "the feast fills the flask, at once");
     assert_eq!(
         run.home.wished.safe,
         [freedom::Upgrade { gift: freedom::Gift::Feast, words: "a feast of roast boar".into(), by: "You".into() }]
@@ -175,6 +175,7 @@ fn the_safe_room_gives_its_gifts_once_a_floor() {
         for hero in run.players.values_mut() {
             hero.hp = hero.max_hp / 3;
             hero.hand.clear();
+            hero.flask = 0;
             hero.spell_cooldowns = [90; cards::SPELL_SLOTS];
         }
         run.descend_for_test();
@@ -188,7 +189,8 @@ fn the_safe_room_gives_its_gifts_once_a_floor() {
     assert_eq!(b.hp, (a.hp + b.max_hp / freedom::HEARTH_SHARE).min(b.max_hp), "the hearth mends a fifth more");
     assert!(b.spell_cooldowns.iter().all(|&c| c == 0), "the spring readies every spell");
     assert!(a.spell_cooldowns.iter().any(|&c| c > 0));
-    assert_eq!(b.hand.iter().filter(|c| *c == "potion").count(), 1, "the feast's potion");
+    assert_eq!(b.flask, crate::rules::flask::FULL, "the feast fills the flask");
+    assert!(a.flask < crate::rules::flask::FULL);
     assert!(gifted.freedom.charted && gifted.freedom.rested && gifted.freedom.given);
     assert!(plain.freedom == Default::default(), "nothing wished, nothing written");
     let charted = gifted.floor_map(Some(1)).nodes.len();
@@ -200,9 +202,10 @@ fn the_safe_room_gives_its_gifts_once_a_floor() {
     run.enter(next, Some((door + 2) % 4));
     assert!(run.players[&1].invulnerable >= freedom::RESTED_WARD - 1);
     assert!(!run.freedom.rested, "one ward a floor");
+    run.players.get_mut(&1).unwrap().flask = 0;
     run.enter(0, Some(door));
     assert_eq!(run.room().kind, RoomKind::Sanctuary);
-    assert_eq!(run.players[&1].hand.iter().filter(|c| *c == "potion").count(), 1, "once a floor");
+    assert_eq!(run.players[&1].flask, 0, "once a floor");
 }
 
 #[test]
@@ -273,7 +276,7 @@ fn rolling_the_scroll_up_or_walking_out_keeps_the_freedom_wish() {
 fn the_wish_line_opens_for_a_freedom_wish_without_a_plain_one() {
     let mut run = sanctuary();
     for hero in run.players.values_mut() {
-        (hero.wishes, hero.great_wishes, hero.fairy_wishes) = (0, 0, 0);
+        (hero.wishes, hero.great_wishes, hero.fairy_wishes, hero.spell_wish) = (0, 0, 0, false);
     }
     holds(&mut run, 1, 1);
     assert!(!run.wish_line_opens(1));

@@ -565,6 +565,7 @@ fn stacked_wishes_flip_bench() {
     eprintln!("  steady-key flips: {flips} (every {every} ticks)");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "a bench: run it in release with --nocapture"]
 fn stacked_wishes_rss_is_retention_not_live() {

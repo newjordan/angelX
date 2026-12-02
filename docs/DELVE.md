@@ -73,6 +73,7 @@ The host plays **inside the expanded cockpit mini-viz**. No browser is needed.
 | Bomb | X | U |
 | Take weapon | P | H |
 | Cast spells | 1 2 3 4 | 5 6 7 and backslash (`\`) |
+| Drink your flask | B | Insert |
 | Quaff the first card in hand | Z | ] |
 | Ultimate | R | Y |
 | Floor map (held) | N | — |
@@ -89,8 +90,8 @@ visited room, and hidden otherwise; a vault behind a cracked wall stays off
 the map until the wall is blown. The map is the seat's own screen only: the
 run and the network never hear of it.
 
-Quaff plays the first potion or other hand card; the hand shifts left, so
-repeated taps work through it. Spells occupy four separate slots and recharge.
+Quaff plays the first card in hand (a mana potion, a dish, an old save's
+red potion); the hand shifts left, so repeated taps work through it. Spells occupy four separate slots and recharge.
 Empty spell slots stay hidden; until one is learned the HUD says “spells: none
 yet”. The built-in spells have drop weights 10 (Cabbage Storm), 9 (Hedge Maze)
 and 8 (The Imposture), so ordinary delves find them more often.
@@ -103,8 +104,8 @@ invitation links behind the explicit hosting choice. **E** reads a LOCAL RESEARC
 marker; elsewhere it interacts with the game.
 
 The browser uses the first knight's keys. On a gamepad, **Y** interacts,
-**Start** keeps vigil, **R3** quaffs, and **LT + d-pad up / left / right / down**
-casts spells 1 / 2 / 3 / 4. **F** remains the action key during running sports
+**Start** keeps vigil, **R3** quaffs, **LT + RT** drinks the flask, and
+**LT + d-pad up / left / right / down** casts spells 1 / 2 / 3 / 4. **F** remains the action key during running sports
 and mini-games. Hold progress uses filled and empty block bars.
 
 ## The world above the Delve
@@ -1167,8 +1168,32 @@ they can be tuned in one place. Side-on halls (see below) add one thing:
   it where it is, with its name and "P TAKE" over it. Press **P** beside it
   (a couch friend's key is **H**, and their sword is on **[**) to swap: your old
   weapon is set down where the new one lay, so you can swap back. Everything
-  else (gold, potions, hearts, bombs, mail, shields) is still taken by
+  else (gold, mana potions, hearts, bombs, mail, shields) is still taken by
   walking over it.
+- **The flask.** Red potions no longer lie about the floors: every knight
+  carries one flask of their own, full at the start, shown on the skills
+  bar beside the ultimate (its red liquid climbs as it fills; a red meter
+  along its rim, gold when full). It fills a drop a tick on its own (empty
+  to full in two minutes), a gulp for each monster you fell (about twenty
+  fill it), a sip for each a friend fells beside you, and half a flask when
+  a guardian falls. **B** drinks all of it once it holds a quarter: it mends
+  in proportion to what it holds (a half-full flask 20), and a full one 50, so
+  waiting for the gold rim pays. It is a draught like any other, cut in a
+  fight (`stakes`). A potion bought from the peddler or a wayfarer, poured at
+  the alehouse, served by Mort or found in a lost pack goes into the flask
+  (a safe room's Feast Table fills it to the brim);
+  the rack's and Maud's start-of-delve potions, and any an old save holds,
+  stay in hand, and Z drinks them.
+- **Mana potions.** A rare blue draught (under half as common as the red
+  potions were): it drops, is taken into the hand, and Z drinks it to fill
+  the ultimate at once. While the ultimate is already full it waits in hand.
+- **The way to the boss.** Five minutes on a floor with its guardian still
+  unfound, a gold arrow, "TO THE BOSS", points the way at the edge of the
+  view: toward the doorway of the shortest walk (on an open map, toward the
+  next chamber), never over your own knight. While the boss door is shut
+  and nobody carries the Boss Key it says "TO THE KEY" and leads there (or
+  to the chiefs who hold it) first. It goes once the guardian's hall is
+  found or the guardian has fallen.
 
 ## Ultimates
 
@@ -2288,8 +2313,10 @@ says so on the status line.
   close and open the door to newcomers; `/dungeon kick <knight>` frees one
   seat; `/dungeon kick` ends them all.
 - In the browser: WASD moves, the arrows aim, F fires, Space rolls, Q is the
-  sword, E interacts, X throws a bomb, 1–4 cast spells, Z quaffs, R is the
-  ultimate, C climbs on a friend's shoulders, and a gamepad works.
+  sword, E interacts, X throws a bomb, 1–4 cast spells, B drinks your flask
+  (LT+RT on a pad), Z quaffs the first card (a mana potion fills the
+  ultimate), R is the ultimate, C climbs on a friend's shoulders, and a
+  gamepad works.
 - Behind a public `https` door (a tunnel or a relay), set
   `ANGEL_DUNGEON_PUBLIC_URL` to it and the link names it, so a friend
   anywhere needs nothing installed; the page and the socket share the

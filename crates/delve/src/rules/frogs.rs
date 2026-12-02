@@ -224,10 +224,7 @@ impl Run {
         if self.frogs.wild.is_empty() {
             return;
         }
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         let spoken: Vec<u32> = self
             .frogs
             .wild

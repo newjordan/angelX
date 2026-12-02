@@ -7,6 +7,9 @@ const DEFAULT_HTTP_RETRIES: u32 = 1;
 const DEFAULT_HTTP_RATELIMIT_RETRIES: u32 = 5;
 const DEFAULT_HTTP_RATELIMIT_BACKOFF_MS: u64 = 1_000;
 const DEFAULT_HTTP_RATELIMIT_BACKOFF_CAP_SECS: u64 = 30;
+// With the rate-limit backoff (1 s doubling, 30 s cap, jittered) this rides out
+// about three minutes of a full provider queue before the turn sees the error.
+const DEFAULT_HTTP_QUEUE_RETRIES: u32 = 10;
 
 thread_local! {
     static READ_FLOOR: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -78,6 +81,7 @@ pub(crate) struct HttpPolicy {
     pub(crate) rate_limit_retries: u32,
     pub(crate) rate_limit_backoff_base: Duration,
     pub(crate) rate_limit_backoff_cap: Duration,
+    pub(crate) queue_retries: u32,
     pub(crate) jitter: f64,
 }
 
@@ -102,6 +106,7 @@ impl HttpPolicy {
                 "ANGEL_HTTP_RATELIMIT_BACKOFF_CAP",
                 DEFAULT_HTTP_RATELIMIT_BACKOFF_CAP_SECS,
             ),
+            queue_retries: env_u32("ANGEL_HTTP_QUEUE_RETRIES", DEFAULT_HTTP_QUEUE_RETRIES),
             jitter: env_f64("ANGEL_HTTP_JITTER", 0.5).clamp(0.0, 1.0),
         }
     }
@@ -124,6 +129,14 @@ pub(crate) fn is_permanent_transport_configuration(kind: ureq::ErrorKind) -> boo
 
 pub(crate) fn provider_vetoes_retry(header: Option<&str>) -> bool {
     header.is_some_and(|value| value.trim().eq_ignore_ascii_case("false"))
+}
+
+/// A 429 saying the provider's serving queue is full (Cerebras:
+/// `"code":"queue_exceeded"`). It is capacity, not this request: the same
+/// bytes are served once the queue drains, so it is retried even when the
+/// provider also sends `x-should-retry: false`.
+pub(crate) fn is_provider_queue_full(code: u16, body: &str) -> bool {
+    code == 429 && body.contains("\"queue_exceeded\"")
 }
 
 pub(crate) fn provider_status_label(code: u16, vetoed: bool) -> String {
@@ -151,6 +164,119 @@ pub(crate) fn is_quota_exhausted(body: &str) -> bool {
 
 pub(crate) fn error_indicates_quota_exhausted(err: &str) -> bool {
     err.contains("quota exhausted") || (err.contains("429") && is_quota_exhausted(err))
+}
+
+pub(crate) fn error_indicates_refusal(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("stop_reason refusal")
+        || e.contains("stop_reason\":\"refusal\"")
+        || e.contains("\"type\":\"refusal\"")
+        || e.contains("\"type\": \"refusal\"")
+}
+
+pub(crate) fn error_indicates_gateway_stop(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("\"run_action\":\"stop\"") || e.contains("\"run_action\": \"stop\"")
+}
+
+pub(crate) fn error_indicates_gateway_retryable(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("\"retryable\":true") || e.contains("\"retryable\": true")
+}
+
+pub(crate) fn error_indicates_reservation_exceeds(err: &str) -> bool {
+    (reservation_refusal(err).is_some() || err.to_ascii_lowercase().contains("_reservation_"))
+        && !error_indicates_gateway_stop(err)
+        && !error_indicates_gateway_retryable(err)
+}
+
+pub(crate) const RESERVATION_LIMIT_LOWERED: &str = "[output limit lowered to ";
+
+pub(crate) fn error_notes_lower_output_limit(err: &str) -> bool {
+    err.contains(RESERVATION_LIMIT_LOWERED)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReservationRefusal {
+    pub(crate) available: f64,
+    pub(crate) required: f64,
+    pub(crate) reserved_tokens: Option<u64>,
+    pub(crate) retryable: bool,
+}
+
+const RESERVATION_FIT_SHARE: f64 = 0.5;
+const RESERVATION_MIN_KEEP: f64 = 0.05;
+const RESERVATION_OUTPUT_FLOOR: u64 = 8192;
+
+fn reservation_fit_share() -> f64 {
+    std::env::var("ANGEL_RESERVATION_FIT_SHARE")
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|share| share.is_finite() && *share > 0.0 && *share <= 1.0)
+        .unwrap_or(RESERVATION_FIT_SHARE)
+}
+
+pub(crate) fn reservation_output_floor() -> u64 {
+    std::env::var("ANGEL_RESERVATION_OUTPUT_FLOOR")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|floor| *floor > 0)
+        .unwrap_or(RESERVATION_OUTPUT_FLOOR)
+}
+
+pub(crate) fn reservation_refusal(err: &str) -> Option<ReservationRefusal> {
+    let start = err.find('{')?;
+    let body = serde_json::Deserializer::from_str(&err[start..])
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
+    let layers = [Some(&body), body.get("diagnostic"), body.get("error")];
+    let field = |key: &str| {
+        layers
+            .iter()
+            .flatten()
+            .find_map(|layer| layer.get(key).filter(|value| !value.is_null()))
+    };
+    let code = field("code")?.as_str()?.to_ascii_lowercase();
+    if !code.contains("reservation") {
+        return None;
+    }
+    let amount = |key: &str| {
+        field(key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    let required = amount("required_reservation_usd").filter(|value| *value > 0.0)?;
+    Some(ReservationRefusal {
+        available: amount("available_usd")?,
+        required,
+        reserved_tokens: field("reserved_tokens").and_then(serde_json::Value::as_u64),
+        retryable: field("retryable")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+impl ReservationRefusal {
+    pub(crate) fn keep_fraction(&self) -> f64 {
+        (reservation_fit_share() * self.available / self.required).clamp(RESERVATION_MIN_KEEP, 1.0)
+    }
+
+    pub(crate) fn output_limit(&self, sent: u64, floor: u64) -> u64 {
+        let scaled = (sent as f64 * self.keep_fraction()) as u64;
+        scaled.max(floor).min(sent)
+    }
+
+    pub(crate) fn context_budget(&self, estimated: usize) -> usize {
+        ((estimated as f64 * self.keep_fraction()) as usize).max(256)
+    }
+
+    pub(crate) fn smaller_than(&self, earlier: &Self) -> bool {
+        match (self.reserved_tokens, earlier.reserved_tokens) {
+            (Some(now), Some(before)) => now < before,
+            _ => self.required < earlier.required,
+        }
+    }
 }
 
 pub(crate) fn error_indicates_certificate_rejected(err: &str) -> bool {
@@ -376,3 +502,7 @@ mod reset_duration_stress;
 #[cfg(test)]
 #[path = "../../../../tests/cockpit/club/retry__liveness_defaults.rs"]
 mod liveness_defaults;
+
+#[cfg(test)]
+#[path = "../../../../tests/cockpit/club/retry__reservation_tests.rs"]
+mod reservation_tests;

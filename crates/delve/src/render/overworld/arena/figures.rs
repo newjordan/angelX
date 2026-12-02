@@ -640,13 +640,17 @@ pub(super) fn figures_with(cv: &mut Img, run: &Run, view: (i32,i32), focus: Opti
                 let bob = [0, 1, 2, 1][(tick / 6 % 4) as usize];
                 cv.stamp(&skull, x - skull.w / 2, y - im.h - CARRIED_SKULL_GAP - skull.h - bob);
             }
-            if let Some(stone) = hero.block.as_deref() {
-                let block = super::kingdom::shaft::carried_img(stone);
+            let carried = hero.block.as_deref().map(super::kingdom::shaft::carried_img).or_else(|| hero.log.map(super::super::woods_art::carried));
+            if let Some(block) = carried {
                 let sag = (tick / 7 % 2) as i32;
                 let crown = (0..im.h)
                     .find(|&row| (0..im.w).any(|col| im.get(col, row).is_some()))
                     .unwrap_or(0);
-                cv.stamp(&block, x - block.w / 2, y - im.h + crown - block.h + 11 + sag);
+                let (bx, by) = (x - block.w / 2, y - im.h + crown - block.h + 11 + sag);
+                cv.stamp(&block, bx, by);
+                if let Some(&worth) = run.kingdom.woods.gems.get(&id) {
+                    crate::render::overworld::woods_art::gem_glint(cv, (bx + block.w - 2, by + 1), worth, u64::from(tick));
+                }
             }
             if hero.has_rune(crate::rules::runes::RuneKind::Invisibility) {
                 im = runes::veiled(&im);

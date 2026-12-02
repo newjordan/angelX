@@ -178,6 +178,9 @@ fn a_whole_round_keeps_its_show_valid_and_exact_on_the_wire_and_a_crack_holds_th
         run.join_seat(id, &format!("Seat {id}"));
     }
     run.step(&BTreeMap::from([(1, drop_key())]));
+    for id in 2..=4 {
+        run.set_away(id, true);
+    }
     let mut held = 0;
     let mut stage_seen = false;
     for t in 0..LENGTH {
@@ -199,7 +202,7 @@ fn a_whole_round_keeps_its_show_valid_and_exact_on_the_wire_and_a_crack_holds_th
         }
     }
     assert!(stage_seen, "a bot cracked the kiln a stage");
-    assert!(held >= 3, "the room held still for a crack: {held} held ticks");
+    assert!(held >= 3, "alone, the room held still for a crack: {held} held ticks");
     let s = run.cinder.as_ref().unwrap();
     assert!(s.won && s.left == 0);
     assert!(s.done > 0, "the round noted when it ended");

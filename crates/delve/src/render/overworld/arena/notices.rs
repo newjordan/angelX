@@ -141,13 +141,23 @@ fn sanctuary_sign(cv: &mut Img, run: &Run) {
                 (_, _, Some(crate::rules::identity::Ask::Body)) => "WHAT ARE YOU?",
                 (_, _, Some(crate::rules::identity::Ask::Weapon)) => "YOUR WEAPON?",
                 (_, _, Some(crate::rules::identity::Ask::Ultimate)) => "YOUR ULTIMATE?",
-                (true, _, _) => "A SUPER WISH",
+                _ if w.spell && w.given == 0 => "A SPELL WISH",
+                (true, 3, _) => "3 WISHES + A SUPER",
+                (true, 0, _) => "A SUPER WISH",
                 (_, 3, _) => "THREE WISHES",
                 (_, 2, _) => "TWO WISHES",
                 _ => "A WISH",
             };
-            let hint = if ask.is_some() { "T: WISH IT" } else if w.great { "T: TWO STEPS AT ONCE" } else { "T TO MAKE THEM" };
-            let card = if w.given > 0 && !w.great && !run.identity { u64::from(crate::rules::floor_plates::DURATION) } else { 0 };
+            let hint = if ask.is_some() {
+                "T: WISH IT"
+            } else if w.spell && w.given == 0 {
+                "T: A GREAT SPELL, THIS FLOOR ONLY"
+            } else if w.great && w.given == 0 {
+                "T: TWO STEPS AT ONCE"
+            } else {
+                "T TO MAKE THEM"
+            };
+            let card = if (w.given > 0 || w.spell) && !run.identity { u64::from(crate::rules::floor_plates::DURATION) } else { 0 };
             (w.opened + card, title, hint, if ask.is_some() { 5 } else { 3 })
         }
         _ => return,

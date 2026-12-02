@@ -409,8 +409,27 @@ pub struct Home {
     pub cave_seed: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mines: BTreeMap<u8, super::caves::mines::SunkMine>,
+    #[serde(default, skip_serializing_if = "super::caves::delving::Delving::is_empty")]
+    pub strata: super::caves::delving::Delving,
+    /// Track carried on the world map: the same roll the caves carry, above
+    /// any one cave's strata. Spent laying world lines, refilled by tearing
+    /// them up.
+    #[serde(default, skip_serializing_if = "u16_is_zero")]
+    pub world_track: u16,
+    /// Lines laid on the world map between places: mouths, the works. The
+    /// kingdom's book, shared by every cave.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worldlines: Vec<super::caves::worldrails::WorldLine>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub world_laying: std::collections::BTreeMap<u32, (i16, i16)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub world_honours: std::collections::BTreeSet<String>,
     #[serde(skip)]
     pub delve_paid: bool,
+}
+
+fn u16_is_zero(n: &u16) -> bool {
+    *n == 0
 }
 
 fn u64_is_zero(n: &u64) -> bool {
@@ -537,6 +556,16 @@ struct SavedHome {
     pub cave_seed: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mines: BTreeMap<u8, super::caves::mines::SunkMine>,
+    #[serde(default, skip_serializing_if = "super::caves::delving::Delving::is_empty")]
+    pub strata: super::caves::delving::Delving,
+    #[serde(default)]
+    world_track: u16,
+    #[serde(default)]
+    worldlines: Vec<super::caves::worldrails::WorldLine>,
+    #[serde(default)]
+    world_laying: std::collections::BTreeMap<u32, (i16, i16)>,
+    #[serde(default)]
+    world_honours: std::collections::BTreeSet<String>,
 }
 
 impl Home {
@@ -544,6 +573,7 @@ impl Home {
         &mut self,
         seed: u64,
         mines: &BTreeMap<u8, super::caves::mines::SunkMine>,
+        strata: &super::caves::delving::Delving,
     ) {
         if self.cave_seed == 0 {
             self.cave_seed = seed;
@@ -551,12 +581,13 @@ impl Home {
         for (key, mine) in mines {
             self.mines.entry(*key).or_insert_with(|| mine.clone());
         }
+        self.strata.meet(strata);
     }
 }
 
 impl<'de> Deserialize<'de> for Home {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let SavedHome { industry, kingdom_gear, stockyard, raised, bomrekedan, mut squires_lodge, squires, mut squire_guild, mut squire_academy, lane_squires, squire_company, squire_hall, siege_campaign_begun, roundtable, wardrobe, privy_wall, wished, sky, college, levels, deepest, landing, feats, boxes, opened, goblins, trophies, bestiary, residents, knights, questlines, bounties, bounties_paid, raids, round, song, hire, stable, ranch, barony, goods, holdings, salvage, countryside, deep, recruit_ults, rites, wayfarers, trades, cave_seed, mines } = SavedHome::deserialize(deserializer)?;
+        let SavedHome { industry, kingdom_gear, stockyard, raised, bomrekedan, mut squires_lodge, squires, mut squire_guild, mut squire_academy, lane_squires, squire_company, squire_hall, siege_campaign_begun, roundtable, wardrobe, privy_wall, wished, sky, college, levels, deepest, landing, feats, boxes, opened, goblins, trophies, bestiary, residents, knights, questlines, bounties, bounties_paid, raids, round, song, hire, stable, ranch, barony, goods, holdings, salvage, countryside, deep, recruit_ults, rites, wayfarers, trades, cave_seed, mines, strata, world_track, worldlines, world_laying, world_honours } = SavedHome::deserialize(deserializer)?;
         let squires = match squires {
             SavedHomeSquires::Guild(guild) => { squire_guild = guild; Default::default() },
             SavedHomeSquires::Yard(yard) => yard,
@@ -566,7 +597,7 @@ impl<'de> Deserialize<'de> for Home {
                 Default::default()
             }
         };
-        Ok(Self { industry, kingdom_gear, stockyard, raised, bomrekedan, squires_lodge, squires, squire_guild, squire_academy, lane_squires, squire_company, squire_hall, siege_campaign_begun, roundtable, wardrobe, privy_wall, wished, sky, college, levels, deepest, landing, feats, boxes, opened, goblins, trophies, bestiary, residents, knights, questlines, bounties, bounties_paid, raids, round, song, hire, stable, ranch, barony, goods, holdings, salvage, countryside, deep, recruit_ults, rites, wayfarers, trades, cave_seed, mines, delve_paid: false })
+        Ok(Self { industry, kingdom_gear, stockyard, raised, bomrekedan, squires_lodge, squires, squire_guild, squire_academy, lane_squires, squire_company, squire_hall, siege_campaign_begun, roundtable, wardrobe, privy_wall, wished, sky, college, levels, deepest, landing, feats, boxes, opened, goblins, trophies, bestiary, residents, knights, questlines, bounties, bounties_paid, raids, round, song, hire, stable, ranch, barony, goods, holdings, salvage, countryside, deep, recruit_ults, rites, wayfarers, trades, cave_seed, mines, strata, world_track, worldlines, world_laying, world_honours, delve_paid: false })
     }
 }
 
@@ -833,9 +864,10 @@ impl Run {
         let stockyard = std::mem::take(&mut self.home.stockyard);
         let rites = std::mem::take(&mut self.home.rites);
         let cave_seed = self.home.cave_seed;
-    let mines = self.home.mines.clone();
-    self.home = home;
-    self.home.keep_cave(cave_seed, &mines);
+        let mines = self.home.mines.clone();
+        let strata = std::mem::take(&mut self.home.strata);
+        self.home = home;
+        self.home.keep_cave(cave_seed, &mines, &strata);
         self.home.rites.merge(&rites);
         if industry.rev > self.home.industry.rev { self.home.industry = industry; }
         if kingdom_gear.rev > self.home.kingdom_gear.rev { self.home.kingdom_gear = kingdom_gear; }

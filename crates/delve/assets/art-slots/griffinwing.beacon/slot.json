@@ -47,7 +47,7 @@
       "half_cell_coverage": 368,
       "opaque_pixels": 5507,
       "piece": 1,
-      "sha256": "04e6e1389b2e3dcf0d46f29cd6c098fc68bf20a67bd3a9a10f6414da1761950d",
+      "sha256": "bc873948af144d7c99fc99936ad0c4a07e0aad4f01adc502f4cb02e640e3e6c5",
       "source_scale": 0.21768707482993196,
       "state": "lit"
     },
@@ -66,7 +66,7 @@
       "half_cell_coverage": 369,
       "opaque_pixels": 5524,
       "piece": 2,
-      "sha256": "c3bdf5e832bc551159fcc1a321efdf901477434732fcc7efaf447afb70b1a5d8",
+      "sha256": "f653eb95215cc27cc6eae395827b20f41f97de39b8e11017d53f4eb6fa68220d",
       "source_scale": 0.21768707482993196,
       "state": "lit"
     },
@@ -85,7 +85,7 @@
       "half_cell_coverage": 368,
       "opaque_pixels": 5522,
       "piece": 3,
-      "sha256": "be235475bd8302a25a03fdf20be408f328c06b2ff93126d764d21d557ec55b1d",
+      "sha256": "0bfde64362d141b6ccfd6c0e8e1739711840a424750088ee246811e531490e23",
       "source_scale": 0.21768707482993196,
       "state": "lit"
     },
@@ -104,7 +104,7 @@
       "half_cell_coverage": 369,
       "opaque_pixels": 5531,
       "piece": 4,
-      "sha256": "c8d8c1b2f24857ec5ac4e5264980e11a6b9c9526b736be6f09c688c8c4df5ad6",
+      "sha256": "6749dc949ab91ad57b551837e0e8c8e9d9eeb4fc0cbebfc94c262951d4c1d830",
       "source_scale": 0.21768707482993196,
       "state": "lit"
     },
@@ -123,7 +123,7 @@
       "half_cell_coverage": 368,
       "opaque_pixels": 5528,
       "piece": 0,
-      "sha256": "3d9601514b710afb2c56ffaef7ffd224dc073aad4e3d2d1376cc0f3247fd6fcf",
+      "sha256": "c53918dd35dfc19cfea00e31226ec4dbf5eda48599423bbd22c212eca1f0bfdb",
       "source_scale": 0.21768707482993196,
       "state": "unlit"
     },
@@ -142,7 +142,7 @@
       "half_cell_coverage": 368,
       "opaque_pixels": 5507,
       "piece": 1,
-      "sha256": "04e6e1389b2e3dcf0d46f29cd6c098fc68bf20a67bd3a9a10f6414da1761950d",
+      "sha256": "bc873948af144d7c99fc99936ad0c4a07e0aad4f01adc502f4cb02e640e3e6c5",
       "source_scale": 0.21768707482993196,
       "state": "lit"
     },
@@ -161,7 +161,7 @@
       "half_cell_coverage": 369,
       "opaque_pixels": 5524,
       "piece": 2,
-      "sha256": "c3bdf5e832bc551159fcc1a321efdf901477434732fcc7efaf447afb70b1a5d8",
+      "sha256": "f653eb95215cc27cc6eae395827b20f41f97de39b8e11017d53f4eb6fa68220d",
       "source_scale": 0.21768707482993196,
       "state": "lit"
     },
@@ -180,7 +180,7 @@
       "half_cell_coverage": 368,
       "opaque_pixels": 5522,
       "piece": 3,
-      "sha256": "be235475bd8302a25a03fdf20be408f328c06b2ff93126d764d21d557ec55b1d",
+      "sha256": "0bfde64362d141b6ccfd6c0e8e1739711840a424750088ee246811e531490e23",
       "source_scale": 0.21768707482993196,
       "state": "lit"
     },
@@ -199,7 +199,7 @@
       "half_cell_coverage": 369,
       "opaque_pixels": 5531,
       "piece": 4,
-      "sha256": "c8d8c1b2f24857ec5ac4e5264980e11a6b9c9526b736be6f09c688c8c4df5ad6",
+      "sha256": "6749dc949ab91ad57b551837e0e8c8e9d9eeb4fc0cbebfc94c262951d4c1d830",
       "source_scale": 0.21768707482993196,
       "state": "lit"
     },
@@ -218,7 +218,7 @@
       "half_cell_coverage": 368,
       "opaque_pixels": 5528,
       "piece": 0,
-      "sha256": "3d9601514b710afb2c56ffaef7ffd224dc073aad4e3d2d1376cc0f3247fd6fcf",
+      "sha256": "c53918dd35dfc19cfea00e31226ec4dbf5eda48599423bbd22c212eca1f0bfdb",
       "source_scale": 0.21768707482993196,
       "state": "unlit"
     }

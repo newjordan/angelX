@@ -59,14 +59,15 @@ fn the_surface_says_only_what_stands_on_it() {
     let works = |line: &str| {
         line.starts_with("KEEP ")
             || line.starts_with("REALM ")
-            || line.starts_with("NO TRADE")
+            || line.starts_with("[4] WORKS")
+            || line.starts_with("POLES ")
             || line.contains("HOLD E TO TAKE UP")
             || ["TALLY", "HOLD N TO STAND BACK", "1"].contains(&line)
     };
     let says = |line: &str| {
         houses.iter().any(|h| h == line)
             || line.starts_with("DEEPEST ")
-            || ["THE DELVE", "DELVE", "DOWN", "E ENTER", "[4] KINGDOM WORKS"].contains(&line)
+            || ["THE DELVE", "THE CAVES", "DELVE", "DOWN", "E ENTER", "[4] KINGDOM WORKS"].contains(&line)
             || works(line)
     };
     let mut spots: Vec<(i32, i32)> = vec![t::KEEP_STAND, t::delve_stand(), (100, 76)];

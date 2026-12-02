@@ -165,11 +165,13 @@ impl Run {
         });
         if cards.is_empty() { return; }
         let arrival = self.dungeon.open.as_ref().filter(|o| o.map == 0).map(|o| o.arrival);
+        let feet = self.feet_in(0);
         let room = &mut self.dungeon.rooms[0];
         let (cx, cy) = arrival.map_or((room.width() / 2.0, room.height() - 9.0), |(x, y)| (x, y - 6.0));
         room.chest = Some(layout::Chest { x: cx, y: cy, open: false });
         for (n, card) in cards.into_iter().enumerate() {
-            room.items.push(Item { card: card.into(), x: cx - 4.5 + (n % 4) as f32 * 3.0, y: cy + 3.0 + (n / 4) as f32 * 2.5, held_off: None, took: Vec::new(), dropped: 0, owner: None });
+            let (x, y) = super::spoils::rest_spot(room, (cx - 4.5 + (n % 4) as f32 * 3.0, cy + 3.0 + (n / 4) as f32 * 2.5), &feet);
+            room.items.push(Item { card: card.into(), x, y, held_off: None, took: Vec::new(), dropped: 0, owner: None });
         }
     }
 

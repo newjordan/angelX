@@ -1088,7 +1088,7 @@ fn projected_home(
         home.sky = run.home.sky.clone();
     }
     home.countryside.games.merge(&run.home.countryside.games);
-    home.keep_cave(run.home.cave_seed, &run.home.mines);
+    home.keep_cave(run.home.cave_seed, &run.home.mines, &run.home.strata);
     home
 }
 fn observed_bytes(seen: Option<&HomeObserved>) -> Result<usize, String> {

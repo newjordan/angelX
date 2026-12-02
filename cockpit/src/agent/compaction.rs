@@ -302,7 +302,7 @@ pub(crate) fn configured_compact_chunk_tokens() -> usize {
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(12_000)
-        .clamp(1_024, 64_000)
+        .clamp(1_024, 160_000)
 }
 
 fn collect_compaction_state(window: &[ChatMsg]) -> CompactionState {
@@ -413,6 +413,17 @@ fn finish_compaction(
 const FAST_EXCERPT_CHARS: usize = 1_600;
 const FAST_SECTION_CHARS: usize = 6_000;
 
+fn is_compaction_trailer_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with(WORKSPACE_LEDGER_PREFIX)
+        || trimmed.starts_with(VERIFICATION_LEDGER_PREFIX)
+        || trimmed.starts_with(INVOKED_SKILLS_PREFIX)
+        || trimmed.starts_with(PLAN_PROOF_PREFIX)
+        || trimmed.starts_with("[constraints-ledger/v1] ")
+        || trimmed.starts_with("[trajectory-sha256:")
+        || trimmed.starts_with("[parked-evidence-omitted: ")
+}
+
 fn fast_sections(
     window: &[ChatMsg],
     workspace: &WorkspaceLedger,
@@ -430,7 +441,12 @@ fn fast_sections(
                 .iter()
                 .position(|(known, _)| known.eq_ignore_ascii_case(&name))
             {
-                sections[index] = bounded_excerpt(&content, FAST_SECTION_CHARS);
+                let cleaned: String = content
+                    .lines()
+                    .filter(|line| !is_compaction_trailer_line(line))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                sections[index] = bounded_section_lines(&cleaned, FAST_SECTION_CHARS);
             }
         }
     }
@@ -473,6 +489,11 @@ fn fast_sections(
         );
     }
 
+    if (!workspace.modified.is_empty() || !workspace.read.is_empty())
+        && let Some(files_idx) = SECTIONS.iter().position(|(known, _)| *known == "Files")
+    {
+        sections[files_idx].clear();
+    }
     for path in &workspace.modified {
         append_fast_section(&mut sections, "Files", &format!("- modified `{path}`"));
     }
@@ -525,8 +546,17 @@ fn append_fast_section(sections: &mut [String], name: &str, content: &str) {
         return;
     };
     let newest = bounded_excerpt(content, FAST_SECTION_CHARS);
+    if newest.is_empty() {
+        return;
+    }
     if sections[index].is_empty() {
         sections[index] = newest;
+        return;
+    }
+    if sections[index]
+        .lines()
+        .any(|line| line.trim() == newest.trim())
+    {
         return;
     }
     let newest_chars = newest.chars().count();
@@ -535,8 +565,46 @@ fn append_fast_section(sections: &mut [String], name: &str, content: &str) {
         return;
     }
     let older_budget = FAST_SECTION_CHARS - newest_chars - 1;
-    let older = bounded_excerpt(&sections[index], older_budget);
-    sections[index] = format!("{older}\n{newest}");
+    let older = bounded_section_lines(&sections[index], older_budget);
+    sections[index] = if older.is_empty() {
+        newest
+    } else {
+        format!("{older}\n{newest}")
+    };
+}
+
+fn bounded_section_lines(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    if lines.len() == 1 {
+        return bounded_excerpt(lines[0], max_chars);
+    }
+    let mut kept_rev: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for &line in lines.iter().rev() {
+        let line_chars = line.chars().count();
+        let sep = usize::from(!kept_rev.is_empty());
+        if used.saturating_add(sep).saturating_add(line_chars) <= max_chars {
+            kept_rev.push(line.to_string());
+            used = used.saturating_add(sep).saturating_add(line_chars);
+        } else {
+            if kept_rev.is_empty() {
+                kept_rev.push(bounded_excerpt(line, max_chars));
+            }
+            break;
+        }
+    }
+    kept_rev.reverse();
+    kept_rev.join("\n")
 }
 
 fn bounded_excerpt(text: &str, max_chars: usize) -> String {
@@ -1312,7 +1380,12 @@ pub(crate) fn is_compaction_note(message: &ChatMsg) -> bool {
 }
 
 fn render_inline_note(drawers: &[Drawer], palace_live: bool) -> String {
-    let mut s = if palace_live {
+    let book_cues = std::env::var("ANGEL_BOOK_CUES")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+        .unwrap_or(true);
+    let mut s = if !book_cues {
+        format!("{LEGACY_COMPACTION_NOTE_HEADER}]\n")
+    } else if palace_live {
         format!("{COMPACTION_NOTE_HEADER}⠃{COMPACTION_NOTE_HEADER}⠉\n")
     } else {
         format!("{COMPACTION_NOTE_HEADER}⠁\n")

@@ -18,30 +18,66 @@ use std::cell::Cell;
 pub(crate) const OMITTED: &[(Route, usize)] =
     &[(m_method::REPAIR_BATCH, 3), (w_workflow::RESPONSE, 1)];
 
+/// Clean GLM seat profile (`ANGEL_GLM_CLEAN_SEAT=1`): strips irrelevant
+/// competition-loop submission boilerplate from `m_method::RAPID` and the
+/// forced per-tool-call caveman line from `w_workflow::RESPONSE` /
+/// `m_method::REPAIR_BATCH`.
+pub(crate) const OMITTED_GLM: &[(Route, usize)] = &[
+    (m_method::RAPID, 2),
+    (m_method::RAPID, 3),
+    (m_method::RAPID, 4),
+    (m_method::RAPID, 5),
+    (m_method::REPAIR_BATCH, 3),
+    (w_workflow::RESPONSE, 1),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeatFilter {
+    None,
+    Claude,
+    GlmClean,
+}
+
 thread_local! {
-    static ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static ACTIVE: Cell<SeatFilter> = const { Cell::new(SeatFilter::None) };
 }
 
 pub(crate) fn enabled() -> bool {
     crate::agent::harness::env_flag("ANGEL_SEAT_PROFILE", true)
 }
 
-pub(crate) fn omitting<T>(f: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
+pub(crate) fn glm_clean_enabled() -> bool {
+    crate::agent::harness::env_flag("ANGEL_GLM_CLEAN_SEAT", false)
+}
+
+fn with_filter<T>(filter: SeatFilter, f: impl FnOnce() -> T) -> T {
+    struct Restore(SeatFilter);
     impl Drop for Restore {
         fn drop(&mut self) {
             ACTIVE.with(|active| active.set(self.0));
         }
     }
-    let _restore = Restore(ACTIVE.with(|active| active.replace(true)));
+    let _restore = Restore(ACTIVE.with(|active| active.replace(filter)));
     f()
 }
 
+pub(crate) fn omitting<T>(f: impl FnOnce() -> T) -> T {
+    with_filter(SeatFilter::Claude, f)
+}
+
+pub(crate) fn omitting_glm<T>(f: impl FnOnce() -> T) -> T {
+    with_filter(SeatFilter::GlmClean, f)
+}
+
 pub(crate) fn omitted(route: Route, text: &str) -> bool {
-    ACTIVE.with(Cell::get)
-        && OMITTED
-            .iter()
-            .any(|&(omit, index)| omit == route && book_page(omit, index) == Some(text))
+    let table = match ACTIVE.with(Cell::get) {
+        SeatFilter::None => return false,
+        SeatFilter::Claude => OMITTED,
+        SeatFilter::GlmClean => OMITTED_GLM,
+    };
+    table
+        .iter()
+        .any(|&(omit, index)| omit == route && book_page(omit, index) == Some(text))
 }
 
 pub(crate) fn kept(sub: &ResolvedSub) -> impl Iterator<Item = &str> + '_ {
@@ -58,8 +94,12 @@ fn book_page(route: Route, index: usize) -> Option<&'static str> {
         .copied()
 }
 
-pub(crate) fn strip_ledger_reads(messages: &[ChatMsg], outbound: &mut [serde_json::Value]) {
-    let lines: Vec<String> = OMITTED
+fn strip_ledger_reads_for(
+    table: &[(Route, usize)],
+    messages: &[ChatMsg],
+    outbound: &mut [serde_json::Value],
+) {
+    let lines: Vec<String> = table
         .iter()
         .filter_map(|&(route, index)| {
             Some(ledger::page_line(route, index, book_page(route, index)?))
@@ -82,6 +122,14 @@ pub(crate) fn strip_ledger_reads(messages: &[ChatMsg], outbound: &mut [serde_jso
             wire["content"] = serde_json::Value::String(kept);
         }
     }
+}
+
+pub(crate) fn strip_ledger_reads(messages: &[ChatMsg], outbound: &mut [serde_json::Value]) {
+    strip_ledger_reads_for(OMITTED, messages, outbound);
+}
+
+pub(crate) fn strip_ledger_reads_glm(messages: &[ChatMsg], outbound: &mut [serde_json::Value]) {
+    strip_ledger_reads_for(OMITTED_GLM, messages, outbound);
 }
 
 #[cfg(test)]

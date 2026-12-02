@@ -52,7 +52,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 3,
-      "sha256": "7ccb6521e350f22af2439acb4a027c11b23745db71f1959c7f584b84efd1232f",
+      "sha256": "c52bcde4976ab0262a6e68f76f12a7a231e40b89b118a9136dd6e64f2705f65d",
       "source_scale": 0.13704496788008566,
       "state": "bone"
     },
@@ -71,7 +71,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 2,
-      "sha256": "0945ba596734e9b9f4747449a25b4ee3426dbefe1619103a05532d25c84d9b57",
+      "sha256": "0879bd7c1ce54e07a46d9e480c11f38f379b01878f26338eeb603c569b042ba7",
       "source_scale": 0.13733905579399142,
       "state": "causeway"
     },
@@ -90,7 +90,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 4,
-      "sha256": "f802283b15b30752366b28b7159c92e19cd30f7a96ebbf65eafdb130fcae86f9",
+      "sha256": "f1886c26ec523b110096d39de9c42ffcd796e244db1411ffb062aef42dc7c6b4",
       "source_scale": 0.13733905579399142,
       "state": "lava"
     },
@@ -109,7 +109,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 5,
-      "sha256": "fa1d8cb1233be674eaded380723c2a92ad15036e4a5734e6eb61211c197f1419",
+      "sha256": "26e030e970199377790a258d1aad1596913285ac19598b05e74e1f231b0dcbcc",
       "source_scale": 0.13733905579399142,
       "state": "mist"
     },
@@ -128,7 +128,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 0,
-      "sha256": "3e951e7edd22e6d91e2365deb442543a7c522f32e2e70dd7c6e27a0b5687a82b",
+      "sha256": "e9ccc1998d87b5ee31029d1112f399a9ab0b5bc99b9ac8e0c1b2c04ab180ad38",
       "source_scale": 0.13733905579399142,
       "state": "rock"
     },
@@ -147,7 +147,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 1,
-      "sha256": "2e48ba09f9c54d1ee7b0005369bb162613c9560d84e63bd574d6988234fe080f",
+      "sha256": "b13f81bbcdffcf95d825c6d6bfe125ab9b3a0fae0de005643216ec9d64c45aef",
       "source_scale": 0.13733905579399142,
       "state": "stone"
     },
@@ -166,7 +166,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 3,
-      "sha256": "7ccb6521e350f22af2439acb4a027c11b23745db71f1959c7f584b84efd1232f",
+      "sha256": "c52bcde4976ab0262a6e68f76f12a7a231e40b89b118a9136dd6e64f2705f65d",
       "source_scale": 0.13704496788008566,
       "state": "bone"
     },
@@ -185,7 +185,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 2,
-      "sha256": "0945ba596734e9b9f4747449a25b4ee3426dbefe1619103a05532d25c84d9b57",
+      "sha256": "0879bd7c1ce54e07a46d9e480c11f38f379b01878f26338eeb603c569b042ba7",
       "source_scale": 0.13733905579399142,
       "state": "causeway"
     },
@@ -204,7 +204,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 4,
-      "sha256": "f802283b15b30752366b28b7159c92e19cd30f7a96ebbf65eafdb130fcae86f9",
+      "sha256": "f1886c26ec523b110096d39de9c42ffcd796e244db1411ffb062aef42dc7c6b4",
       "source_scale": 0.13733905579399142,
       "state": "lava"
     },
@@ -223,7 +223,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 5,
-      "sha256": "fa1d8cb1233be674eaded380723c2a92ad15036e4a5734e6eb61211c197f1419",
+      "sha256": "26e030e970199377790a258d1aad1596913285ac19598b05e74e1f231b0dcbcc",
       "source_scale": 0.13733905579399142,
       "state": "mist"
     },
@@ -242,7 +242,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 0,
-      "sha256": "3e951e7edd22e6d91e2365deb442543a7c522f32e2e70dd7c6e27a0b5687a82b",
+      "sha256": "e9ccc1998d87b5ee31029d1112f399a9ab0b5bc99b9ac8e0c1b2c04ab180ad38",
       "source_scale": 0.13733905579399142,
       "state": "rock"
     },
@@ -261,7 +261,7 @@
       "half_cell_coverage": 256,
       "opaque_pixels": 4096,
       "piece": 1,
-      "sha256": "2e48ba09f9c54d1ee7b0005369bb162613c9560d84e63bd574d6988234fe080f",
+      "sha256": "b13f81bbcdffcf95d825c6d6bfe125ab9b3a0fae0de005643216ec9d64c45aef",
       "source_scale": 0.13733905579399142,
       "state": "stone"
     }

@@ -157,10 +157,7 @@ fn rubble_a_breaking_charge_runs_into_a_pillar_and_through_it() {
     e.signature.rails = vec![signatures::Rail { a: (28.0, 15.0), b: (46.0, 15.0) }];
     let mut shatters = Vec::new();
     for _ in 0..45 {
-        let grid = Grid {
-            room: &run.dungeon.rooms[run.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: true, bog: true };
         let e = &mut run.enemies[0];
         let mut deeds = foes::Deeds::default();
         signatures::wind(e, &run.bosses[index], &[(12.0, 20.0)], &grid, 17, &mut deeds);

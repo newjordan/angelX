@@ -23,6 +23,7 @@ pub enum Slot {
     Card,
     Spell,
     Ult,
+    Flask,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,6 +125,20 @@ const BOMB: &[&str] = &[
     ".xUUUUuxux..",
     "..xUUUuxx...",
     "...xxxxx....",
+];
+
+const FLASK: &[&str] = &[
+    "....oOOo....",
+    ".....UP.....",
+    ".....VV.....",
+    "....UVVU....",
+    "...Uc77VU...",
+    "..UV7777VU..",
+    "..U7c7777u..",
+    "..U677778u..",
+    "..u777787x..",
+    "...u7788x...",
+    "....xxxx....",
 ];
 
 const SWORD: &[&str] = &[
@@ -407,6 +422,17 @@ impl Run {
             fill: (hero.ult_charge as f32 / ults::ULT_FULL as f32).clamp(0.0, 1.0),
             count: 0,
             art: fit(ULT),
+            pips: 0,
+            wear: None,
+            high: 0,
+        });
+        out.push(Icon {
+            slot: Slot::Flask,
+            key: keys.flask.into(),
+            name: "Flask".into(),
+            fill: hero.flask_share(),
+            count: 0,
+            art: fit(FLASK),
             pips: 0,
             wear: None,
             high: 0,

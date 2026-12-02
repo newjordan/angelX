@@ -85,7 +85,7 @@
       "half_cell_coverage": 45,
       "opaque_pixels": 622,
       "piece": 0,
-      "sha256": "f09ad7a11f85e32b243217551759d0b2da559a774d8d0e78fd8f12b35245ef9f",
+      "sha256": "4013cbd7fa43b642f55b2f2aaa9f331efa52ee40b61837bc062a0158b70c5b22",
       "source_scale": 0.0967741935483871,
       "state": "odoor"
     },
@@ -104,7 +104,7 @@
       "half_cell_coverage": 42,
       "opaque_pixels": 601,
       "piece": 10,
-      "sha256": "bef032beed15720e406715c5040607d9795bffe943289465a111fe435f079edc",
+      "sha256": "ad06eb64f989d40e0c95686ad1d8010b1633ce9a8304b227fae4b5af0bebddff",
       "source_scale": 0.08633093525179857,
       "state": "odoor"
     },
@@ -161,7 +161,7 @@
       "half_cell_coverage": 45,
       "opaque_pixels": 625,
       "piece": 1,
-      "sha256": "3799015eccaac4cae2cd8535f7f478a328a851e8788cd2ca18ba58f0fb051406",
+      "sha256": "bed7c56590ffee2e9eec84ee42aae5159f433f94b78f1427178b34e9a9371b97",
       "source_scale": 0.09716599190283401,
       "state": "odoor"
     },
@@ -180,7 +180,7 @@
       "half_cell_coverage": 45,
       "opaque_pixels": 622,
       "piece": 2,
-      "sha256": "b65014ceeea9c194aaa2d79caaa31c3a3dc15e3c3e1dde4c86a51480c106313d",
+      "sha256": "12a7fe858b232fe0be2ce5880df377f926042b782bb1658093b24710c92f1ce1",
       "source_scale": 0.0967741935483871,
       "state": "odoor"
     },
@@ -199,7 +199,7 @@
       "half_cell_coverage": 42,
       "opaque_pixels": 600,
       "piece": 11,
-      "sha256": "40ee67c1e77945d35888fcc347c30b4092736fc19d886c0662b7c91ed3375e24",
+      "sha256": "3fb3f204f148d84b1c9fc8117eda46e3cb2dc41a168d33f7805e5e20e0eb933e",
       "source_scale": 0.14035087719298245,
       "state": "odoor"
     },
@@ -218,7 +218,7 @@
       "half_cell_coverage": 32,
       "opaque_pixels": 458,
       "piece": 7,
-      "sha256": "4f3f96b351cb329c23055251c82d1e18cd70e19297b83be38ad517e5f1522bc3",
+      "sha256": "53c91bb7fad178ea6d75969fe57da49fb2732aef3c6dc645c012ae6c4e866a30",
       "source_scale": 0.11347517730496454,
       "state": "odoor"
     },
@@ -237,7 +237,7 @@
       "half_cell_coverage": 30,
       "opaque_pixels": 446,
       "piece": 8,
-      "sha256": "602acd385ed848029444ccd90da5efe4c9715dd7df03cbbdfeb63e9bee24e0ad",
+      "sha256": "364ce4998e625f98df6b810163cc487f3009789863ac9774a078666c46970ca1",
       "source_scale": 0.11267605633802817,
       "state": "odoor"
     },
@@ -256,7 +256,7 @@
       "half_cell_coverage": 36,
       "opaque_pixels": 493,
       "piece": 9,
-      "sha256": "d045dfd126fd0221c2ad8048b5a62a96e742d2ed8ca2cacc1d08889d56dcd270",
+      "sha256": "70b801e28abb60fa7652be5ba75ef8ca4b95e0e9c7d389b7fe3dabd8659d09dc",
       "source_scale": 0.1016949152542373,
       "state": "odoor"
     },

@@ -305,8 +305,8 @@
       "half_cell_coverage": 20,
       "opaque_pixels": 251,
       "piece": 0,
-      "seat_mask_sha256": "1ad15051bc139487b03d7b590a9ec936d0093778e5849de984bd845fd68a0e83",
-      "sha256": "4328d9687b3544734b9579072024aed1b5347e54d0b90b507a78c5cdad57c284",
+      "seat_mask_sha256": "86d9f3c0d300e45cdce3c9e24773d1127d002be1955b74e5358b4c608cfbe709",
+      "sha256": "c19e552cae0f28c61744b5a81f886a2da13428ea0f82dd7c9cef9733743322d8",
       "source_scale": 0.069164265129683,
       "state": "watch"
     },
@@ -545,8 +545,8 @@
       "half_cell_coverage": 20,
       "opaque_pixels": 251,
       "piece": 0,
-      "seat_mask_sha256": "1ad15051bc139487b03d7b590a9ec936d0093778e5849de984bd845fd68a0e83",
-      "sha256": "4328d9687b3544734b9579072024aed1b5347e54d0b90b507a78c5cdad57c284",
+      "seat_mask_sha256": "86d9f3c0d300e45cdce3c9e24773d1127d002be1955b74e5358b4c608cfbe709",
+      "sha256": "c19e552cae0f28c61744b5a81f886a2da13428ea0f82dd7c9cef9733743322d8",
       "source_scale": 0.069164265129683,
       "state": "watch"
     }

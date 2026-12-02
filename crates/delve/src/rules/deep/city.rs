@@ -154,6 +154,7 @@ impl Run {
             ask: None,
             target: None,
             star: false,
+            spell: false,
             line: format!("A wish for {}: none of your own spent.", culture.people()),
             choices: read(&kept)
                 .into_iter()

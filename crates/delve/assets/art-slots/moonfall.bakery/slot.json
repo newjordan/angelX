@@ -37,7 +37,7 @@
       "half_cell_coverage": 231,
       "opaque_pixels": 3402,
       "piece": 0,
-      "sha256": "f5f414d1e96fa728253124bc71892a689f7c4ace663059af57af2421dc34ec7b",
+      "sha256": "56b07a1b8208567e23dcf95baa01d8fe0f59b81815f3821a3bfa93fa891adf8e",
       "source_scale": 0.11603053435114503,
       "state": "day"
     },
@@ -57,7 +57,7 @@
       "opaque_pixels": 3395,
       "piece": 2,
       "reviewed_processing_sha256": "8abc6d599b98d8a801ba0053ca9f86fca609cdd9caccea53783bb9c86b2c9f84",
-      "sha256": "30d46ecdb6d87f07d3dbaf3efea8295dc023d8527062d275c0f7d4725c46340e",
+      "sha256": "4920e38756f0c439f70bf9eb27d978c29d7f160091324d634977067a1097567a",
       "source_scale": 0.11603053435114503,
       "state": "lit"
     },
@@ -76,7 +76,7 @@
       "half_cell_coverage": 226,
       "opaque_pixels": 3379,
       "piece": 1,
-      "sha256": "b7a313608e842c118b875ee95be44f4d0c6f9db7697111ee82886d7eb1b89d3c",
+      "sha256": "41aa57c5e35a6ec7f44330a063ac365668f8e86927180ad2cd2567de4eddc1f4",
       "source_scale": 0.11603053435114503,
       "state": "night"
     },
@@ -95,7 +95,7 @@
       "half_cell_coverage": 231,
       "opaque_pixels": 3402,
       "piece": 0,
-      "sha256": "f5f414d1e96fa728253124bc71892a689f7c4ace663059af57af2421dc34ec7b",
+      "sha256": "56b07a1b8208567e23dcf95baa01d8fe0f59b81815f3821a3bfa93fa891adf8e",
       "source_scale": 0.11603053435114503,
       "state": "day"
     },
@@ -115,7 +115,7 @@
       "opaque_pixels": 3395,
       "piece": 2,
       "reviewed_processing_sha256": "8abc6d599b98d8a801ba0053ca9f86fca609cdd9caccea53783bb9c86b2c9f84",
-      "sha256": "30d46ecdb6d87f07d3dbaf3efea8295dc023d8527062d275c0f7d4725c46340e",
+      "sha256": "4920e38756f0c439f70bf9eb27d978c29d7f160091324d634977067a1097567a",
       "source_scale": 0.11603053435114503,
       "state": "lit"
     },
@@ -134,7 +134,7 @@
       "half_cell_coverage": 226,
       "opaque_pixels": 3379,
       "piece": 1,
-      "sha256": "b7a313608e842c118b875ee95be44f4d0c6f9db7697111ee82886d7eb1b89d3c",
+      "sha256": "41aa57c5e35a6ec7f44330a063ac365668f8e86927180ad2cd2567de4eddc1f4",
       "source_scale": 0.11603053435114503,
       "state": "night"
     }

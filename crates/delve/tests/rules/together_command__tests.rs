@@ -37,6 +37,7 @@ fn busy() -> Input {
         team: true,
         ride: true,
         cycle: true,
+        flask: true,
         skip_plate: true,
         again: true,
     }

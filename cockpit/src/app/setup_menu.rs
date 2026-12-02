@@ -111,6 +111,14 @@ pub(crate) const PROVIDERS: &[Provider] = &[
         site: "https://cloud.cerebras.ai",
         model_var: Some("ANGEL_CEREBRAS_MODEL"),
     },
+    Provider {
+        driver: "carbon",
+        name: "Google Gemini",
+        key_var: "GEMINI_API_KEY",
+        url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        site: "https://aistudio.google.com/apikey",
+        model_var: None,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +200,24 @@ pub(crate) const ENV_SEATS: &[EnvSeat] = &[
         driver: "claude-opus-5-5",
         name: "Claude Opus 5.5",
         vars: &["ANGEL_ANTHROPIC_KEY", "ANTHROPIC_API_KEY"],
+        model_vars: &[],
+    },
+    EnvSeat {
+        driver: "carbon",
+        name: "Gemini 4 Carbon",
+        vars: &["ANGEL_CARBON_KEY", "GEMINI_API_KEY"],
+        model_vars: &[],
+    },
+    EnvSeat {
+        driver: "gemini-4-hydrogen",
+        name: "Gemini 4 Hydrogen",
+        vars: &["ANGEL_CARBON_KEY", "GEMINI_API_KEY"],
+        model_vars: &[],
+    },
+    EnvSeat {
+        driver: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        vars: &["ANGEL_CARBON_KEY", "GEMINI_API_KEY"],
         model_vars: &[],
     },
 ];

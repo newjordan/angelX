@@ -293,7 +293,7 @@
       "half_cell_coverage": 28,
       "opaque_pixels": 366,
       "piece": 0,
-      "sha256": "280333c946aa2de7d99dbcc92521c3a589ddc51de5d1ea4967c37ac712049c2d",
+      "sha256": "36090c0c8e208373db17e7c6b9582f051244d399a21aff3d3b5f62421fa7a986",
       "source_scale": 0.0975609756097561,
       "state": "repair"
     },
@@ -521,7 +521,7 @@
       "half_cell_coverage": 28,
       "opaque_pixels": 366,
       "piece": 0,
-      "sha256": "280333c946aa2de7d99dbcc92521c3a589ddc51de5d1ea4967c37ac712049c2d",
+      "sha256": "36090c0c8e208373db17e7c6b9582f051244d399a21aff3d3b5f62421fa7a986",
       "source_scale": 0.0975609756097561,
       "state": "repair"
     }

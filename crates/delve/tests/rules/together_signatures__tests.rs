@@ -35,10 +35,7 @@ fn arena(id: &str) -> Run {
     run
 }
 fn act_one(run: &mut Run) -> Deeds {
-    let grid = Grid {
-        room: &run.dungeon.rooms[run.at],
-        barred: true,
-    };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: true, bog: true };
     let e = &mut run.enemies[0];
     e.age += 1;
     let b = &run.bosses[e.boss.unwrap() as usize];
@@ -49,10 +46,7 @@ fn act_one(run: &mut Run) -> Deeds {
 #[test]
 fn signatures_rip_directions_replay_and_favour_clear_corridors() {
     let run = arena(RIPPER);
-    let grid = Grid {
-        room: run.room(),
-        barred: true,
-    };
+    let grid = Grid { surface: run.room(), barred: true, bog: true };
     let mut e = run.enemies[0].clone();
     e.x = 6.0;
     e.y = 6.0;
@@ -250,10 +244,7 @@ fn signatures_engine_footprint_sets_wall_clearance_and_charge_damage() {
         radius,
         run.bosses[run.enemies[0].boss.unwrap() as usize].radius
     );
-    let grid = Grid {
-        room: run.room(),
-        barred: true,
-    };
+    let grid = Grid { surface: run.room(), barred: true, bog: true };
     assert!(grid.clear(24.0, 14.0, radius, Mover::Walker));
     assert!(!grid.clear(4.0, 14.0, radius, Mover::Walker));
     run.enemies[0].stage = DASH;
@@ -317,10 +308,7 @@ fn signatures_engine_fits_native_chambers_and_moves_without_clipping_stone() {
         let mut moved = false;
         for _ in 0..300 {
             let (x, y, radius) = engine(&run);
-            let grid = Grid {
-                room: run.room(),
-                barred: run.barred(),
-            };
+            let grid = Grid { surface: run.room(), barred: run.barred(), bog: true };
             assert!(
                 grid.clear(x, y, radius, Mover::Walker),
                 "seed {seed}: engine clips stone"

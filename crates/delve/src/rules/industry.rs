@@ -193,10 +193,7 @@ impl Run {
             (f32::from(economy::GATE.1) + 0.5) * TILE_UNITS,
         );
         let room = &self.dungeon.rooms[self.at];
-        let grid = Grid {
-            room,
-            barred: false,
-        };
+        let grid = Grid { surface: room, barred: false, bog: true };
         let mut leave = false;
         for (&id, h) in &mut self.players {
             let Some(input) = inputs.get(&id).filter(|i| i.valid()) else {
@@ -783,16 +780,24 @@ impl Run {
         out
     }
     pub(super) fn tick_industry(&mut self, inputs: &BTreeMap<u32, Input>, previous_tick: u64) {
+        self.note_swings(inputs);
         if self.tick / u64::from(HZ) > previous_tick / u64::from(HZ) && self.active() {
             self.home.industry.advance_second(catalog());
             self.deliver_coin();
+            self.deliver_timber();
             self.seam_second();
+            if (self.tick / u64::from(HZ)).is_multiple_of(super::caves::SHIFT_SECONDS) {
+                self.cut_heads();
+                self.feed_works();
+            }
+            self.drain_pithead();
         }
         if self.tick > previous_tick && self.active() {
             self.tick_ore_pressure();
             self.tick_stir();
         }
         self.tick_carry(inputs);
+        self.tick_axes(inputs);
         self.reset_claim_capacity_notice();
         let deposits = self.industry_deposits();
         for d in deposits {
@@ -806,7 +811,7 @@ impl Run {
             }
             self.tick_stir_claim(&d);
             self.tick_ore_sentries(&d);
-            self.tick_quarry_face(&d);
+            self.tick_quarry_face(&d, inputs);
             self.tick_claim_guardian(&d, inputs);
             if d.clear
                 && self.claim_guardian_defeated(&d.id)

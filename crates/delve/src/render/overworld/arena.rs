@@ -182,7 +182,7 @@ pub(crate) mod pfx;
 mod ranged_events;
 mod wishfx;
 mod lifted;
-mod marks;
+pub(crate) mod marks;
 mod guardian_bar;
 mod signatures;
 mod merchant;
@@ -449,7 +449,7 @@ use notices::{
     verdict, way_on_marker,
 };
 pub use presence::presence_marks;
-use presence::{CARRIED_SKULL_GAP, fellowship_arrow, hold_line};
+use presence::{CARRIED_SKULL_GAP, boss_arrow, fellowship_arrow, hold_line};
 pub(super) use scenery::during_live;
 pub use scenery::{frame_for_live, prepare_entry, wire_scenery};
 use scenery::{
@@ -915,6 +915,11 @@ fn screen_marks(cv: &mut Img, run: &Run, focus: Option<u32>, legible: bool, orig
         }
     });
     screen.add(Layer::Screen, |cv| fellowship_arrow(cv, run, focus, origin));
+    screen.add(Layer::Screen, |cv| {
+        if legible {
+            boss_arrow(cv, run, focus, origin);
+        }
+    });
     screen.add(Layer::Screen, |cv| kingdom::missions::spots(cv, run, focus, origin));
     screen.add(Layer::Screen, |cv| heat_board(cv, run));
     screen.add(Layer::Screen, |cv| team::panel(cv, run, focus));
@@ -1058,6 +1063,9 @@ pub fn warm_first_shown() {
         let run = crate::rules::Run::new(1, 1, None);
         let _wide = frame_for(&run, 384, 216, Some(1));
         let _native = frame_for(&run, NATIVE_W, NATIVE_H, Some(1));
+        // A knight's first wished cast would otherwise pay the wish-strip
+        // bake (all 49 sheets) mid-frame; warm it with the first frame.
+        let _strips = wishstrips::strips();
     });
 }
 

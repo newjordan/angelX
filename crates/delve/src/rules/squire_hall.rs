@@ -69,7 +69,7 @@ pub const LABELS: [&str; 9] = [
     "Next", "Hire", "Build", "Select", "Rest", "Build", "Train", "Roster", "Build",
 ];
 fn clear_line(room: &Room, a: (f32, f32), b: (f32, f32)) -> bool {
-    let grid = Grid { room, barred: true };
+    let grid = Grid { surface: room, barred: true, bog: true };
     let steps = ((b.0 - a.0).hypot(b.1 - a.1) * 2.0).ceil().max(1.0) as u32;
     (1..steps).all(|i| {
         let t = i as f32 / steps as f32;
@@ -246,10 +246,7 @@ impl Run {
             else {
                 continue;
             };
-            let grid = Grid {
-                room: self.room(),
-                barred: true,
-            };
+            let grid = Grid { surface: self.room(), barred: true, bog: true };
             let at = hireling::beside(&grid, (hero.x, hero.y));
             let mut c = if let Some(i) = old
                 .iter()
@@ -547,10 +544,7 @@ impl Run {
         if delta.0.hypot(delta.1) > 1.0 {
             let u = unit(delta.0, delta.1);
             let step = HERO_SPEED / HZ as f32 * pace;
-            let grid = Grid {
-                room: self.room(),
-                barred: true,
-            };
+            let grid = Grid { surface: self.room(), barred: true, bog: true };
             (c.body.x, c.body.y) = grid.slide(
                 (c.body.x, c.body.y),
                 (u.0 * step, u.1 * step),

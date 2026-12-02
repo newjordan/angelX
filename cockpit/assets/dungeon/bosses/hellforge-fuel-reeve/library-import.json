@@ -52,7 +52,7 @@
       "edge_agreement": 1.0,
       "key_colour_agreement": 0.9876543209876543,
       "opaque_pixels": 1053,
-      "sha256": "5d9b8822081ad1c6ff92bff6c545e7cca13b9620f46d4af6c990c22068344cd4",
+      "sha256": "d1dc9e3d288e8ca36bbd3b96968d38db3792c7a26a4e5b5a7efe48f38e2a57ea",
       "silhouette_iou": 1.0,
       "size": [
         41,
@@ -64,7 +64,7 @@
       "edge_agreement": 1.0,
       "key_colour_agreement": 0.9898477157360406,
       "opaque_pixels": 1182,
-      "sha256": "95bf54787d0f5d41559434ad58f82523cfd4fcae24058a5a3b91e6072a4639f6",
+      "sha256": "5332fdb1a35075c8439ea19f23b7a85237f578ebbf0caa4b7f4ea832319be92a",
       "silhouette_iou": 1.0,
       "size": [
         41,

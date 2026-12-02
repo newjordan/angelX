@@ -45,7 +45,7 @@ fn at(run: &Run, id: u32) -> (f32, f32) {
 }
 
 fn ground(run: &Run, (x, y): (f32, f32)) -> bool {
-    let grid = Grid { room: run.room(), barred: run.barred() };
+    let grid = Grid { surface: run.room(), barred: run.barred(), bog: true };
     ground_at(&grid, (x, y))
 }
 

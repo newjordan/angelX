@@ -75,10 +75,7 @@ impl Run {
         // that reaches both breaks no oath; it ends it.
         self.tick_oathbound();
         let arcade = self.arcade();
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let depth = self.dungeon.depth;
         // Where each knight stood before this tick's step, for how fast it
         // runs: a pattern's lead aims where a knight is going.
@@ -186,6 +183,19 @@ impl Run {
                 hero.cycle_hand();
             }
             hero.cycle_key = input.cycle;
+            // The flask key: its press drinks the knight's own flask.
+            if input.flask && !hero.flask_key {
+                match hero.drink_flask() {
+                    Ok(mended) => {
+                        draughts.push((hero.x, hero.y));
+                        self.sounds.push("potion");
+                        self.found = Some((self.tick, *id, format!("drank the flask (+{mended})")));
+                    }
+                    Err(flask::Refusal::Dry) => self.seat_sounds.push((*id, "mana_empty")),
+                    Err(_) => {}
+                }
+            }
+            hero.flask_key = input.flask;
             let pressed = input.ult && !hero.ult_key;
             hero.ult_key = input.ult;
             if pressed
@@ -280,7 +290,7 @@ impl Run {
                 .and_then(|m| {
                     // A roll is a burst along the lanes, steered by the keys.
                     let way = if (mx, my) != (0.0, 0.0) { (mx, my) } else { (dx, dy) };
-                    m.glide(*id, grid.room, (hero.x, hero.y), way, speed * DT)
+                    m.glide(*id, grid.room(), (hero.x, hero.y), way, speed * DT)
                 })
             {
                 // In the Wax Maze a knight glides its lanes, and faces the
@@ -391,7 +401,7 @@ impl Run {
                 if nova > before {
                     blast_owner = *id;
                 }
-                let bounds = (grid.room.width(), grid.room.height());
+                let bounds = (grid.room().width(), grid.room().height());
                 for effect in &card.effects {
                     match effect {
                         cards::Effect::Cast(shape) => {
@@ -463,12 +473,20 @@ impl Run {
                     .as_ref()
                     .is_some_and(|h| h.kind == hireling::AllyKind::Beaumains);
                 let own = minions::summoner(hero);
+                // A mana potion waits in hand while the ultimate is full:
+                // drunk then, it would be wasted.
+                let mana_only = self.book.get(&hero.hand[slot - 1]).is_some_and(|c| {
+                    !c.effects.is_empty() && c.effects.iter().all(|e| matches!(e, cards::Effect::Mana(_)))
+                });
                 if summon.is_some() && beaumains && !own {
                     self.found = Some((
                         self.tick,
                         *id,
                         "Beaumains will not share the road with it".into(),
                     ));
+                } else if mana_only && hero.ult_charge >= ults::ULT_FULL {
+                    self.found = Some((self.tick, *id, "your ultimate is already full".into()));
+                    self.seat_sounds.push((*id, "mana_empty"));
                 } else {
                     let id_card = hero.hand.remove(slot - 1);
                     if let Some(card) = self.book.get(&id_card) {
@@ -489,9 +507,12 @@ impl Run {
                         if card
                             .effects
                             .iter()
-                            .any(|e| matches!(e, cards::Effect::Heal(_)))
+                            .any(|e| matches!(e, cards::Effect::Heal(_) | cards::Effect::Mana(_)))
                         {
                             draughts.push((hero.x, hero.y));
+                        }
+                        if card.effects.iter().any(|e| matches!(e, cards::Effect::Mana(_))) {
+                            self.sounds.push("potion");
                         }
                         self.found = Some((self.tick, *id, format!("played {}", card.name)));
                         self.sounds.push("play_card");

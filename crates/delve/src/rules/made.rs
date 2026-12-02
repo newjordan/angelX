@@ -206,7 +206,7 @@ impl Run {
         ) else {
             return;
         };
-        let Some(grid) = self.dungeon.rooms.get(index).map(|room| Grid { room, barred: false }) else {
+        let Some(grid) = self.dungeon.rooms.get(index).map(|room| Grid { surface: room, barred: false, bog: true }) else {
             return;
         };
         let at = super::hireling::beside(&grid, lead.1);

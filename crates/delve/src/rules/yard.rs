@@ -147,10 +147,7 @@ impl Run {
                 let (dx, dy) = (hero.x - x, hero.y - y);
                 let d = dx.hypot(dy).max(0.01);
                 let to = (hero.x + dx / d * TILE_UNITS * 1.2, hero.y + dy / d * TILE_UNITS * 1.2);
-                let grid = Grid {
-                    room: &self.dungeon.rooms[at],
-                    barred,
-                };
+let grid = Grid { surface: &self.dungeon.rooms[at], barred, bog: true };
                 let was = (hero.x, hero.y);
                 (hero.x, hero.y) = grid.halted(was, (to.0 - was.0, to.1 - was.1));
                 self.sounds.push("swing");

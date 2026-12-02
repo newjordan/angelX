@@ -10,6 +10,13 @@ fn boss() -> Run {
     r.enemies[0].age = TELEGRAPH + 1;
     r
 }
+fn boss_alone() -> Run {
+    let mut r = boss();
+    for id in 2..=4 {
+        r.set_away(id, true);
+    }
+    r
+}
 fn shot(r: &mut Run, kind: Shot, empowered: bool, damage: u32) {
     let e = &r.enemies[0];
     r.projectiles.push(Projectile {
@@ -135,7 +142,7 @@ fn hitstop_plain_shots_are_free_but_empowered_and_ultimate_shots_hold_two_ticks(
         (Shot::Arrow, true, 2),
         (Shot::Sacred, false, 2),
     ] {
-        let mut r = boss();
+        let mut r = boss_alone();
         shot(&mut r, kind, empowered, 1);
         r.step(&BTreeMap::new());
         assert_eq!(r.hitstop.left, ticks, "{kind:?}/{empowered}");
@@ -148,7 +155,7 @@ fn hitstop_plain_shots_are_free_but_empowered_and_ultimate_shots_hold_two_ticks(
 
 #[test]
 fn hitstop_bombs_phase_changes_and_staggers_use_the_tuned_durations() {
-    let mut r = boss();
+    let mut r = boss_alone();
     r.tune.hitstop_heavy = 5;
     r.step(&BTreeMap::from([(
         1,
@@ -158,12 +165,12 @@ fn hitstop_bombs_phase_changes_and_staggers_use_the_tuned_durations() {
         },
     )]));
     assert_eq!(r.hitstop.left, 5);
-    let mut r = boss();
+    let mut r = boss_alone();
     r.enemies[0].hp = r.enemies[0].max_hp / 10;
     r.bosses[0].rage = 0.5;
     r.step(&BTreeMap::new());
     assert_eq!(r.hitstop.left, 4);
-    let mut r = boss();
+    let mut r = boss_alone();
     shot(&mut r, Shot::Sacred, false, 1);
     r.projectiles.last_mut().unwrap().traits.stun = 8;
     r.step(&BTreeMap::new());
@@ -218,7 +225,7 @@ fn hitstop_four_players_coalesce_impacts_and_cooldown_uses_transport_ticks() {
 
 #[test]
 fn hitstop_save_and_wire_keep_countdown_and_buffer_without_client_motion() {
-    let mut r = boss();
+    let mut r = boss_alone();
     shot(&mut r, Shot::Arrow, false, 1);
     let before = r.pose();
     hold(&mut r, Impact::Heavy);
@@ -309,4 +316,19 @@ fn hitstop_frozen_wire_keeps_fast_projectile_identity() {
         let next = publisher.publish(&r).unwrap();
         assert_eq!(first.field("projectiles"), next.field("projectiles"));
     }
+}
+
+#[test]
+fn together_only_a_bosss_fall_holds_the_world_so_a_friends_walk_never_snaps_back() {
+    for impact in [Impact::Heavy, Impact::EliteKill, Impact::Melee, Impact::MeleeKill] {
+        let mut r = boss();
+        hold(&mut r, impact);
+        assert!(!r.hitstop.frozen(), "no hold together");
+    }
+    let mut r = boss();
+    hold(&mut r, Impact::BossKill);
+    assert!(r.hitstop.frozen(), "the boss's fall holds");
+    let mut r = boss_alone();
+    hold(&mut r, Impact::Heavy);
+    assert!(r.hitstop.frozen(), "alone, it holds");
 }

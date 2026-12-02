@@ -84,7 +84,7 @@
       "half_cell_coverage": 31,
       "opaque_pixels": 424,
       "piece": 4,
-      "sha256": "1981c1005227784bdb1cc4854e09e58aae704c1e9723b607eb9c5ed21a0ba02a",
+      "sha256": "f19c9e6a62846b1d63ad0241aa71b444985bf1a356fc9f8e347fbd98d2d0eced",
       "source_scale": 0.11914893617021277,
       "state": "diamond"
     },
@@ -103,7 +103,7 @@
       "half_cell_coverage": 37,
       "opaque_pixels": 479,
       "piece": 8,
-      "sha256": "c5ac86a3b32e1e099640814690eeddc75732c3f80380fff23e1419f9e645f0ab",
+      "sha256": "4636b4e8a69bcb486cb5ff9301ae45d63c28878854df5572ed2c8989309aa156",
       "source_scale": 0.11570247933884298,
       "state": "petals"
     },
@@ -293,7 +293,7 @@
       "half_cell_coverage": 32,
       "opaque_pixels": 451,
       "piece": 0,
-      "sha256": "4332065eb6453610adfb64bd4cbe281108ed7d72701f5e211571fecc066b00b2",
+      "sha256": "e20ca62947fcb9b0484ef3e2684c35748d8be2afd3903168bd2b3ff2c70a0b6c",
       "source_scale": 0.12121212121212122,
       "state": "ring"
     },
@@ -312,7 +312,7 @@
       "half_cell_coverage": 31,
       "opaque_pixels": 424,
       "piece": 4,
-      "sha256": "1981c1005227784bdb1cc4854e09e58aae704c1e9723b607eb9c5ed21a0ba02a",
+      "sha256": "f19c9e6a62846b1d63ad0241aa71b444985bf1a356fc9f8e347fbd98d2d0eced",
       "source_scale": 0.11914893617021277,
       "state": "diamond"
     },
@@ -331,7 +331,7 @@
       "half_cell_coverage": 37,
       "opaque_pixels": 479,
       "piece": 8,
-      "sha256": "c5ac86a3b32e1e099640814690eeddc75732c3f80380fff23e1419f9e645f0ab",
+      "sha256": "4636b4e8a69bcb486cb5ff9301ae45d63c28878854df5572ed2c8989309aa156",
       "source_scale": 0.11570247933884298,
       "state": "petals"
     },
@@ -521,7 +521,7 @@
       "half_cell_coverage": 32,
       "opaque_pixels": 451,
       "piece": 0,
-      "sha256": "4332065eb6453610adfb64bd4cbe281108ed7d72701f5e211571fecc066b00b2",
+      "sha256": "e20ca62947fcb9b0484ef3e2684c35748d8be2afd3903168bd2b3ff2c70a0b6c",
       "source_scale": 0.12121212121212122,
       "state": "ring"
     }

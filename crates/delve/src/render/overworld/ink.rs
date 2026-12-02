@@ -606,6 +606,9 @@ impl Img {
     #[inline]
     fn touch(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let t = &mut self.touched;
+        if x >= t.0 && y >= t.1 && x + w <= t.2 && y + h <= t.3 {
+            return;
+        }
         *t = (t.0.min(x), t.1.min(y), t.2.max(x + w), t.3.max(y + h));
     }
 
@@ -1051,6 +1054,14 @@ impl Img {
     /// (black paper when shown).
     pub fn words(&self) -> &[u32] {
         &self.px
+    }
+
+    /// The packed words to paint on directly (a pass over every pixel, as
+    /// the hillside's weather grades the ground): all of it counts as
+    /// touched.
+    pub fn words_mut(&mut self) -> &mut [u32] {
+        self.touch(0, 0, self.span.2, self.span.3);
+        &mut self.px
     }
 
     /// An image of packed words, as `words` gives them (a client's frame).

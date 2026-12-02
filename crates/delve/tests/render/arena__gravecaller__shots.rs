@@ -69,3 +69,46 @@ fn gravecaller_wall_aura_and_corpse_bar_render_in_a_native_seat() {
     assert_eq!(run.minions.raised.iter().filter(|m| m.kind == AllyKind::Skeleton).count(), 5);
     assert!(run.minions.raised.iter().any(|m| m.kind == AllyKind::Colossus));
 }
+
+#[test]
+fn a_golem_shows_its_bond_its_health_and_its_fall() {
+    let mut run = fight_with(false, &[]);
+    assert!(run.take_up(1, GRAVECALLER));
+    run.floor_plates.clear();
+    run.dare = None;
+    let hero = run.players.get_mut(&1).unwrap();
+    (hero.x, hero.y, hero.aim_x, hero.aim_y) = (20.0, 24.0, 1.0, 0.0);
+    (hero.stone, hero.idle) = (false, false);
+    foe_at(&mut run, EnemyKind::Skeleton, (40.0, 12.0), u32::MAX / 2);
+    run.phase = Phase::Fighting;
+    run.minions.graves.insert(1, Grave { corpses: 50, ..Default::default() });
+    for _ in 0..crate::rules::minions::GOLEM_HOLD {
+        run.step(&BTreeMap::from([(1, Input { vigil: true, ..Default::default() })]));
+    }
+    run.found = None;
+    let tick = run.tick;
+    let golem = run.minions.raised.iter_mut().find(|m| m.kind.golem()).expect("a bone golem");
+    (golem.x, golem.y, golem.rising) = (26.0, 22.0, 0);
+    golem.hp = golem.max_hp * 3 / 5;
+    let (gx, gy) = (golem.x, golem.y);
+    let (w, h) = super::super::party::seat_size();
+    let calm = super::super::seat_scene(&run, w as i32, h as i32, Some(1)).compose();
+    let grave = run.minions.graves.get_mut(&1).unwrap();
+    grave.soaked = Some(crate::rules::minions::Soak { tick, took: 24 });
+    grave.slam = Some(Pulse { tick: tick - 3, x: gx, y: gy });
+    let scene = super::super::seat_scene(&run, w as i32, h as i32, Some(1)).compose();
+    assert_ne!(calm.rgba_scaled(1), scene.rgba_scaled(1), "the flare and the slam are seen");
+    save("gravecaller_golem_bond", &scene, 3);
+    let hud = run.hud(1, &crate::rules::hud::Keys::FIRST).unwrap();
+    assert_eq!(hud.golem.as_ref().unwrap().name, "Bone golem");
+    let band = super::super::party::hud_band(&run, Some(1));
+    save("gravecaller_golem_band", &band, 3);
+    run.minions.raised.retain(|m| !m.kind.golem());
+    run.minions.graves.get_mut(&1).unwrap().crumbled = Some(Pulse { tick: tick - 6, x: gx, y: gy });
+    assert!(run.hud(1, &crate::rules::hud::Keys::FIRST).unwrap().golem.is_none());
+    let fallen = super::super::seat_scene(&run, w as i32, h as i32, Some(1)).compose();
+    save("gravecaller_golem_fallen", &fallen, 3);
+    let down = super::super::party::hud_band(&run, Some(1));
+    assert_ne!(band.rgba_scaled(1), down.rgba_scaled(1), "the band says it is down");
+    save("gravecaller_golem_band_down", &down, 3);
+}

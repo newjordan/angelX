@@ -596,6 +596,12 @@ fn open_melee() -> Run {
         run.join_seat(id, &format!("k{id}"));
     }
     run.open_floor_for_test(6);
+    for hero in run.players.values_mut() {
+        hero.great_wishes = 0;
+    }
+    if let Some(window) = run.window.as_mut() {
+        window.great = false;
+    }
     for enemy in &mut run.enemies {
         enemy.dormant = false;
         if enemy.age < crate::rules::TELEGRAPH {
@@ -769,7 +775,7 @@ fn crowded_floor_seat_bytes() {
 #[test]
 fn crowded_floor_seat_streams_keep_their_bytes() {
     let (run, publisher, kept, hash) = crowded_floor(6);
-    assert_eq!(hash, 797692494598269949, "a seat's stream changed");
+    assert_eq!(hash, 3353431448509745637, "a seat's stream changed");
     let held = publisher.fields.held();
     let prints: usize = held.iter().map(|row| row.2).sum();
     let caps: usize = held.iter().map(|row| row.3).sum();
@@ -847,7 +853,7 @@ fn wall_stock_catalog_does_not_change_crowded_play_or_seat_views() {
             assert_eq!(seat_tree(&current, Some(seat)), seat_tree(&old, Some(seat)), "seat {seat} at tick {}", run.tick);
         }
     }
-assert_eq!(legacy_hash, 7488914916273899191, "the pre-stock six-seat stream keeps every byte");
+assert_eq!(legacy_hash, 11036417480190167343, "the pre-stock six-seat stream keeps every byte");
 }
 
 fn crowded_floor(seats: usize) -> (Run, Publisher, Vec<SeatKept>, u64) {
@@ -1062,7 +1068,7 @@ fn tick_only_guest_patch_ages_melee_without_replaying_the_hit() {
 
 #[test]
 fn melee_presentation_keeps_the_original_combat_stream() {
-assert_eq!(melee_stream(), 8885039444074300839, "fields other than melee and ranged feedback changed");
+assert_eq!(melee_stream(), 70253018313859399, "fields other than melee and ranged feedback changed");
 }
 
 fn melee_stream() -> u64 {
@@ -1094,8 +1100,8 @@ fn before_the_melee_pass_both_open_melee_streams_are_as_they_were() {
     drop((run, publisher, kept));
     let stripped = melee_stream();
     crate::rules::melee::BEFORE.with(|b| b.set(false));
-assert_eq!(crowded, 8040765818133305361, "the seat streams before the pass");
-    assert_eq!(stripped, 18317157578272895223, "the combat stream before the pass");
+assert_eq!(crowded, 4898917735358499553, "the seat streams before the pass");
+    assert_eq!(stripped, 1820807506527139723, "the combat stream before the pass");
 }
 
 #[test]

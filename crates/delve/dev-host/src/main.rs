@@ -70,9 +70,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 mod night;
+mod record;
 mod works;
 
 static IDLE_BOTS: AtomicBool = AtomicBool::new(false);
+/// Set by SIGTERM or SIGINT on a night host: the next tick writes the night's
+/// last checkpoint and the host exits (`Night::final_save`).
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scene {
@@ -94,6 +102,11 @@ enum Scene {
     BookHop,
     Drift,
     Live,
+    Cave,
+    Mouth,
+    Strata,
+    Gate,
+    Woods,
     Works(&'static str),
 }
 
@@ -106,6 +119,40 @@ impl Scene {
             Scene::Night => { let mut run = Run::new(7, 1, None); run.come_to_the_gate(); run.walk_kingdom(None); run },
             Scene::First => Run::new(7, 1, None),
             Scene::Live => angel_delve::first_session::live_start_first(1, 1),
+            Scene::Cave => {
+                let mut run = Run::new(7, 1, None);
+                run.enter_cave(false);
+                run
+            }
+            Scene::Mouth => {
+                let mut run = Run::at_home(7, 1, None, Default::default(), Default::default());
+                let m = angel_delve::rules::caves::sites::home_mouth_tile();
+                run.walk_kingdom(Some((i32::from(m.0), i32::from(m.1))));
+                for hero in run.players.values_mut() {
+                    hero.stone = false;
+                }
+                run
+            }
+            Scene::Strata => {
+                let mut run = Run::new(7, 1, None);
+                run.caves.sunk = 5;
+                run.home.strata.sunk = 5;
+                run.enter_cave(false);
+                run.move_to_layer(1, 3);
+                run
+            }
+            Scene::Woods => {
+                let mut run = Run::at_home(7, 1, None, Default::default(), Default::default());
+                let (bx, by) = angel_delve::rules::timber::block_spot();
+                let tile = angel_delve::rules::TILE_UNITS;
+                run.walk_kingdom(Some(((bx / tile) as i32 + 1, (by / tile) as i32 + 2)));
+                run
+            }
+            Scene::Gate => {
+                let mut run = Run::at_home(7, 1, None, Default::default(), Default::default());
+                run.come_to_the_gate();
+                run
+            }
             Scene::Works(name) => works::run(name),
             Scene::Volley => {
                 let mut run = testing::fight();
@@ -151,6 +198,9 @@ struct DevDelve {
     newbie: Option<angel_delve::first_session::Driver>,
     watched: bool,
     night: Option<night::Night>,
+    rec: Option<record::Recorder>,
+    rec_tick: u32,
+    replaying: bool,
 }
 
 impl DevDelve {
@@ -205,8 +255,11 @@ impl DevDelve {
     }
 
     fn new(scene: Scene, boss: &str, snapshot_hz: u32) -> DevDelve {
-        let run = scene.run(boss);
-        DevDelve { squad_fixture: false, room: run.at, run, scene, snapshot_hz, publisher: wire::Publisher::default(), tune: Default::default(), freeze_count: 0, frozen_ticks: 0, freeze_streak: 0, longest_freeze: 0, beat_every: None, grant_after: None, granting: Vec::new(), newbie: None, watched: false, night: None }
+        let mut run = scene.run(boss);
+        if let Some(tick) = std::env::var("ANGEL_DEV_TICK").ok().and_then(|t| t.trim().parse::<u64>().ok()) {
+            run.tick = tick;
+        }
+        DevDelve { squad_fixture: false, room: run.at, run, scene, snapshot_hz, publisher: wire::Publisher::default(), tune: Default::default(), freeze_count: 0, frozen_ticks: 0, freeze_streak: 0, longest_freeze: 0, beat_every: None, grant_after: None, granting: Vec::new(), newbie: None, watched: false, night: None, rec: None, rec_tick: 0, replaying: false }
     }
 
     fn keep_fighting(&mut self) {
@@ -218,6 +271,57 @@ impl DevDelve {
         }
     }
 
+    fn play_again(&mut self) {
+        let old = &self.run;
+        let people: Vec<(u32, String, Option<String>, Option<String>)> =
+            old.players.iter().map(|(&id, h)| (id, h.name.clone(), h.knight.clone(), h.suit.clone())).collect();
+        let mut home = old.home.clone();
+        home.delve_paid = false;
+        home.deepest = home.deepest.max(old.dungeon.depth);
+        let seed = old.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(old.raid_id);
+        let mut treasury = old.treasury.clone();
+        if self.night.is_some() {
+            for haul in &old.bank {
+                for (&spoil, &n) in &haul.spoils.0 {
+                    treasury.add(spoil, n);
+                }
+            }
+        }
+        let mut next = Run::at_home(seed, old.raid_id.wrapping_add(1), None, home, treasury);
+        if self.night.is_some() {
+            next.book = old.book.clone();
+            next.ladders = old.ladders.clone();
+            next.makers = old.makers.clone();
+        }
+        next.open_floors = old.open_floors;
+        next.naked_start = old.naked_start;
+        next.identity = false;
+        for (id, name, knight, suit) in people {
+            if id == 1 {
+                next.rename_host(&name);
+            } else {
+                next.join_seat(id, &name);
+            }
+            if let Some(k) = knight.as_deref() {
+                if next.take_up(id, k) {
+                    next.dress_picked(id);
+                }
+            }
+            if let Some(suit) = suit {
+                next.wear_suit(id, &suit);
+            }
+            if self.night.is_some()
+                && let (Some(was), Some(now)) = (self.run.players.get(&id), next.players.get_mut(&id))
+            {
+                carry_over(was, now);
+                now.rebonus(&next.book);
+            }
+        }
+        next.walk_alehouse();
+        self.room = next.at;
+        self.run = next;
+    }
+
     fn drop_outboxes(&mut self) {
         self.run.bank.clear();
         self.run.orders.clear();
@@ -226,6 +330,32 @@ impl DevDelve {
         self.run.triumph = None;
         self.run.cues.clear();
     }
+}
+
+fn carry_over(was: &angel_delve::rules::Hero, now: &mut angel_delve::rules::Hero) {
+    now.carried = was.carried.clone();
+    now.hand = was.hand.clone();
+    now.deck = was.deck.clone();
+    now.spells = was.spells.clone();
+    now.spell_tiers = was.spell_tiers.clone();
+    now.module_spells = was.module_spells.clone();
+    now.bar = was.bar.clone();
+    now.weapon = was.weapon.clone();
+    now.arm = was.arm.clone();
+    now.armor = was.armor;
+    now.owned = was.owned.clone();
+    now.forged = was.forged.clone();
+    now.guard = was.guard.clone();
+    now.guard_card = was.guard_card.clone();
+    now.temper = was.temper;
+    now.pockets = was.pockets.clone();
+    now.talisman = was.talisman;
+    now.ult = was.ult.clone();
+    now.bomb_capacity = was.bomb_capacity.max(now.bomb_capacity);
+    now.bombs = now.bomb_capacity;
+    let won = was.max_hp.saturating_sub(was.boon.plus).saturating_add(was.boon.cut);
+    now.max_hp = won.max(now.max_hp);
+    now.hp = now.max_hp;
 }
 
 fn seed_squad(run: &mut Run) {
@@ -277,6 +407,7 @@ impl GameServer for DevDelve {
     }
 
     fn join(&mut self, seat: u32, name: &str, events: &mut Events) {
+        if let Some(r) = &mut self.rec { r.event(self.rec_tick, serde_json::json!({"join": seat, "name": name})); }
         let knight = wire::knight_of(seat);
         if self.squad_fixture {
             if let Some(h) = self.run.players.get(&knight) {
@@ -291,14 +422,29 @@ impl GameServer for DevDelve {
         } else {
             self.run.join_seat(knight, name);
         }
+        if matches!(self.scene, Scene::Cave | Scene::Strata) {
+            self.run.enter_one(knight, false);
+        }
+        if matches!(self.scene, Scene::Strata) && knight != 1 {
+            self.run.move_to_layer(knight, 3);
+        }
+        if matches!(self.scene, Scene::Mouth) {
+            let m = angel_delve::rules::caves::sites::home_mouth_tile();
+            if let Some(hero) = self.run.players.get_mut(&knight) {
+                hero.x = (f32::from(m.0) + 0.5) * angel_delve::rules::TILE_UNITS;
+                hero.y = (f32::from(m.1) + 0.7) * angel_delve::rules::TILE_UNITS;
+                hero.stone = false;
+            }
+        }
         if self.squad_fixture { seed_squad(&mut self.run); }
         events.all(Event::Notice { hear: Hear::All, text: format!("{name} joined the party") }.to_vec());
     }
 
     fn leave(&mut self, seat: u32, events: &mut Events) {
+        if let Some(r) = &mut self.rec { r.event(self.rec_tick, serde_json::json!({"leave": seat})); }
         let knight = wire::knight_of(seat);
         let name = self.run.players.get(&knight).map(|h| h.name.clone()).unwrap_or_default();
-        if self.night.is_some() { return; }
+        if self.night.is_some() || self.replaying { return; }
         if knight != 1 {
             self.run.leave(knight);
         }
@@ -306,6 +452,7 @@ impl GameServer for DevDelve {
     }
 
     fn action(&mut self, seat: Option<u32>, kind: u32, body: &[u8], events: &mut Events) {
+        if let Some(r) = &mut self.rec { r.event(self.rec_tick, serde_json::json!({"action": kind, "seat": seat, "b": record::hex(body)})); }
         let Some(knight) = seat.map(wire::knight_of) else { return };
         if kind == 9 {
             if let Ok(json) = serde_json::from_slice::<serde_json::Value>(body)
@@ -356,7 +503,32 @@ impl GameServer for DevDelve {
         self.run.latch_input_age.insert(wire::knight_of(seat), ticks);
     }
 
+    fn presence(&mut self, tick: u32, seats: &[angel_serve::Presence]) {
+        if let Some(r) = &mut self.rec { r.presence(tick, seats); }
+        if self.night.is_none() && !self.replaying {
+            return;
+        }
+        for (seat, here) in seats.iter().enumerate() {
+            let knight = wire::knight_of(seat as u32);
+            if self.run.players.contains_key(&knight) {
+                self.run.set_away(knight, !here.playing);
+            }
+        }
+    }
+
     fn step(&mut self, tick: u32, cmds: &[Option<DelveCmd>], events: &mut Events) {
+        if STOP.load(Ordering::Relaxed) {
+            if let Some(night) = &self.night {
+                match night.final_save(&self.run) {
+                    Ok(()) => eprintln!("night: last checkpoint written at run.tick {}; the host stops", self.run.tick),
+                    Err(e) => eprintln!("night: last checkpoint FAILED ({e}); the host stops"),
+                }
+            }
+            if let Some(r) = &mut self.rec { r.flush(); }
+            std::process::exit(0);
+        }
+        self.rec_tick = tick;
+        if let Some(r) = &mut self.rec { r.step(tick, cmds); }
         if self.newbie.is_some() && !self.watched {
             return;
         }
@@ -386,7 +558,19 @@ impl GameServer for DevDelve {
         } else {
             self.run.step(&inputs);
         }
+        if matches!(self.scene, Scene::Live) {
+            for (seat, cmd) in cmds.iter().enumerate() {
+                if cmd.is_some_and(|c| c.input().again) {
+                    self.run.ask_again(wire::knight_of(seat as u32));
+                }
+            }
+            if self.run.again_due() {
+                self.play_again();
+                events.all(Event::Notice { hear: Hear::All, text: "THE PARTY WENT BACK TO THE SOZZLED GRIFFIN".into() }.to_vec());
+            }
+        }
         if let Some(night) = &mut self.night { night.tick(&mut self.run); } else { self.stand_in_grants(); }
+        angel_delve::rules::caves::plans::disk::tend(&mut self.run);
         if self.run.tick == before.0 && self.run.hitstop.held {
             self.frozen_ticks += 1;
             self.freeze_streak += 1;
@@ -465,6 +649,7 @@ struct Args {
     grant_after: Option<u32>,
     newbie: Option<u64>,
     night_dir: Option<PathBuf>,
+    replay: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
@@ -490,6 +675,7 @@ fn args() -> Result<Args, String> {
         grant_after: None,
         newbie: None,
         night_dir: None,
+        replay: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -521,8 +707,13 @@ fn args() -> Result<Args, String> {
                     "book-hop" => Scene::BookHop,
                     "drift" => Scene::Drift,
                     "live" => Scene::Live,
+                    "cave" => Scene::Cave,
+                    "mouth" => Scene::Mouth,
+                    "strata" => Scene::Strata,
+                    "gate" => Scene::Gate,
+                    "woods" => Scene::Woods,
                     other if works::scene(other).is_some() => Scene::Works(works::scene(other).unwrap_or("works")),
-                    other => return Err(format!("no scene {other}: fight, boss, kingdom, night, first, volley, cinder, latch, mossbell, brasswake, rafterwake, pennon, forest, lanternward, moonfall, bannerpeak, griffinwing, lightgallop, hall, book-hop or drift")),
+                    other => return Err(format!("no scene {other}: fight, boss, kingdom, night, first, volley, cinder, latch, mossbell, brasswake, rafterwake, pennon, forest, lanternward, moonfall, bannerpeak, griffinwing, lightgallop, hall, book-hop, drift, live, cave, mouth, strata, gate, woods or a works scene")),
                 }
             }
             "--boss" => a.boss = value()?,
@@ -536,6 +727,7 @@ fn args() -> Result<Args, String> {
             "--snapshot" => a.snapshot = Some(PathBuf::from(value()?)),
             "--newbie" => a.newbie = Some(value()?.parse().map_err(|_| "--newbie takes a seed")?),
             "--night-dir" => a.night_dir = Some(PathBuf::from(value()?)),
+            "--replay" => a.replay = Some(PathBuf::from(value()?)),
             "--grant-after" => a.grant_after = Some(value()?.parse().map_err(|_| "--grant-after takes seconds")?),
             "--squad-fixture" => a.squad_fixture = true,
             "--idle-bots" => a.idle_bots = true,
@@ -575,6 +767,9 @@ fn run() -> Result<(), String> {
         open_floors: std::env::var("ANGEL_DELVE_OPEN").map_or(true, |v| v != "0"),
     });
     angel_delve::world3d::room::set_mode(angel_delve::world3d::room::Mode::from_env(std::env::var("ANGEL_WORLD3D").ok().as_deref()));
+    if let Some(path) = &a.replay {
+        return replay(path);
+    }
     let mut config = ServeConfig::new(SocketAddr::new(a.bind, a.port));
     if let Some(dir) = &a.bundle {
         config.bundle = Some(ClientBundle::from_dir(dir).map_err(|e| format!("bundle {}: {e}", dir.display()))?);
@@ -587,13 +782,23 @@ fn run() -> Result<(), String> {
     let mut game = DevDelve::new(a.scene, &a.boss, a.snapshot_hz);
     if let Some(dir) = &a.night_dir {
         let (night, saved) = night::Night::open(dir)?;
+        // A stopped night host saves first (a kill still loses nothing older than SAVE_EVERY).
+        unsafe {
+            libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
+            libc::signal(libc::SIGINT, on_stop as *const () as libc::sighandler_t);
+        }
         if let Some(saved) = saved {
             if a.newbie.is_some() { return Err("--newbie cannot overwrite a night checkpoint".into()); }
             game.run = saved;
             game.room = game.run.at;
             game.tune = game.run.tune;
+            config.names = game.run.players.iter().filter(|(k, h)| **k >= 1 && !h.name.is_empty()).map(|(k, h)| (k - 1, h.name.clone())).collect();
         }
         game.night = Some(night);
+        game.tune.hitstop = 0;
+        if std::env::var_os("ANGEL_NIGHT_RECORD").is_some() {
+            game.rec = Some(record::Recorder::open(dir, &game.run).map_err(|e| format!("night record: {e}"))?);
+        }
     }
     if let Some(path) = &a.snapshot {
         if a.night_dir.is_some() && game.night.as_ref().is_some_and(|n| n.recovered()) {
@@ -872,6 +1077,7 @@ mod squad_fixture_tests {
     use super::*;
     #[test]
     fn opt_in_squad_uses_all_kinds_and_does_not_change_default_scene() {
+        angel_delve::scripted::install(angel_live::shipped::engine);
         let mut game = DevDelve::new(Scene::Fight, angel_delve::rules::signatures::ENGINE, HZ);
         assert!(!game.squad_fixture);
         assert!(game.run.home.squires_lodge.rosters.is_empty());
@@ -886,4 +1092,69 @@ mod squad_fixture_tests {
         seed_squad(&mut game.run);
         assert_eq!(game.run.home.squires_lodge, before);
     }
+}
+
+/// `--replay <night>/record/<secs>.jsonl`: a recorded night played on this
+/// binary's rules, as a night host plays (no hit-stop, knights kept on leaving),
+/// with the stand-in granting wishes. Prints the run every 30 s and its wipes.
+fn replay(path: &std::path::Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("replay {}: {e}", path.display()))?;
+    let mut lines = text.lines();
+    let head: serde_json::Value = serde_json::from_str(lines.next().ok_or("replay: empty record")?).map_err(|e| format!("replay head: {e}"))?;
+    let start = path.with_file_name(head["start"].as_str().ok_or("replay: no start")?);
+    let run: Run = serde_json::from_slice(&std::fs::read(&start).map_err(|e| format!("replay {}: {e}", start.display()))?)
+        .map_err(|e| format!("replay start: {e}"))?;
+    let recs: Vec<serde_json::Value> = lines.filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let tick_of = |r: &serde_json::Value| r["t"].as_u64().unwrap_or(0) as u32;
+    let (first, last) = (recs.first().map_or(0, tick_of), recs.last().map_or(0, tick_of));
+    let mut game = DevDelve::new(Scene::Live, angel_delve::rules::signatures::ENGINE, HZ);
+    game.run = run;
+    game.room = game.run.at;
+    game.tune = game.run.tune;
+    game.tune.hitstop = 0;
+    game.replaying = true;
+    let seats = wire::SEATS as usize;
+    let mut cmds: Vec<Option<DelveCmd>> = vec![None; seats];
+    let mut pres = vec![angel_serve::Presence::default(); seats];
+    let (mut i, mut wipes, mut was, mut deepest) = (0, 0, game.run.phase, game.run.dungeon.depth);
+    println!("replay {} ticks {first}..{last} ({} s), {} records, from run.tick {}", path.display(), (last - first) / HZ, recs.len(), game.run.tick);
+    for tick in first..=last {
+        let mut events = Events::default();
+        while i < recs.len() && tick_of(&recs[i]) == tick {
+            let r = &recs[i];
+            i += 1;
+            if let Some(s) = r["s"].as_u64() {
+                if let Some(slot) = cmds.get_mut(s as usize) {
+                    *slot = r["c"].as_str().and_then(record::unhex).and_then(|b| DelveCmd::decode(&b));
+                }
+            } else if let Some(s) = r["join"].as_u64() {
+                game.join(s as u32, r["name"].as_str().unwrap_or(""), &mut events);
+            } else if let Some(s) = r["leave"].as_u64() {
+                game.leave(s as u32, &mut events);
+            } else if let Some(kind) = r["action"].as_u64() {
+                let body = r["b"].as_str().and_then(record::unhex).unwrap_or_default();
+                game.action(r["seat"].as_u64().map(|s| s as u32), kind as u32, &body, &mut events);
+            } else if let Some(list) = r["presence"].as_array() {
+                for (s, v) in list.iter().enumerate().take(seats) {
+                    let bit = |n: usize| v[n].as_u64().unwrap_or(0) != 0;
+                    pres[s] = angel_serve::Presence { seated: bit(0), connected: bit(1), playing: bit(2), applied: v[3].as_u64().unwrap_or(0) as u32 };
+                }
+                game.presence(tick, &pres);
+            }
+        }
+        game.step(tick, &cmds, &mut events);
+        if game.run.phase == Phase::Wiped && was != Phase::Wiped {
+            wipes += 1;
+            println!("replay wipe {wipes} at {} s on floor {}", (tick - first) / HZ, game.run.dungeon.depth);
+        }
+        was = game.run.phase;
+        deepest = deepest.max(game.run.dungeon.depth);
+        if (tick - first).is_multiple_of(30 * HZ) {
+            let party: Vec<String> = game.run.players.values().map(|h| format!("{} {}hp{}", h.name, h.hp, if h.away { " away" } else { "" })).collect();
+            println!("replay {} s: run.tick {} {:?} floor {} room {} | {}", (tick - first) / HZ, game.run.tick, game.run.phase, game.run.dungeon.depth, game.run.at, party.join(", "));
+        }
+    }
+    let at: Vec<String> = game.run.players.values().map(|h| format!("{} {}hp ({:.1},{:.1})", h.name, h.hp, h.x, h.y)).collect();
+    println!("replay done: {} s, wipes {wipes}, deepest floor {deepest}, run.tick {} {:?} room {} | {}", (last - first) / HZ, game.run.tick, game.run.phase, game.run.at, at.join(", "));
+    Ok(())
 }

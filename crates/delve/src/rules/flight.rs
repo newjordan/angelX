@@ -255,7 +255,7 @@ impl Run {
     /// moves, steers, and meets walls, shields, images, knights and
     /// monsters; what they struck is gathered for what follows.
     pub(super) fn shots_fly(&mut self, sortie: &mut Sortie) -> Struck {
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: sortie.barred };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: sortie.barred, bog: true };
         let side = sortie.side;
         let loosed = self.projectiles.len();
         let mut fresh = std::mem::take(&mut sortie.shots);

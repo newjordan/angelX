@@ -179,6 +179,8 @@ impl Thinking {
         requested_route: RouteIdentity,
         loop_owner: Option<String>,
     ) -> Self {
+        // A loop iteration may continue the conversation its predecessor finished.
+        let convo = crate::drive::loop_carry::next_conversation(loop_owner.as_deref(), convo);
         let idle_timeout_secs = crate::agent::club::model_defaults::budgets(
             &club.model_identity().unwrap_or_default(),
             club.env_namespace().unwrap_or(club.label()),
@@ -315,6 +317,98 @@ impl Thinking {
                 });
         if let Err(error) = spawn_result {
             let _ = tx.send(Err(format!("could not start agent worker: {error}")));
+        }
+        Self {
+            started: Instant::now(),
+            club_label,
+            cancel,
+            club: Some(ui_club),
+            spawn_usage,
+            requested_route,
+            rx,
+            event_rx,
+            last_stream_at: Instant::now(),
+            idle_timeout_secs,
+            idle_warned_50: false,
+            idle_warned_80: false,
+            steer_idle_interrupt_secs,
+            steer_interrupt_fired: false,
+            draining: false,
+        }
+    }
+
+    /// Run an operator turn through the unmodified `agy acp` subprocess when
+    /// an `agy-acp` seat is selected in `/model`. `angelX` acts purely as an
+    /// interactive ACP frontend while `agy acp` owns its own loop and tools.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_acp(
+        club_label: String,
+        club: Arc<dyn Club>,
+        acp: crate::agent::agy_acp::AgyAcpSession,
+        workspace: std::path::PathBuf,
+        convo: Arc<[ChatMsg]>,
+        session: Session,
+        requested_route: RouteIdentity,
+    ) -> Self {
+        let idle_timeout_secs = configured_turn_idle_timeout_secs();
+        let steer_idle_interrupt_secs = configured_steer_idle_interrupt_secs();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let ui_club = Arc::clone(&club);
+        let spawn_usage = Arc::new(OnceLock::new());
+        let worker_spawn_usage = Arc::clone(&spawn_usage);
+        let (tx, rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel::<TurnEvent>();
+        let worker_tx = tx.clone();
+        let worker_route = requested_route.clone();
+        let spawn_result = std::thread::Builder::new()
+            .name("agy-acp-turn".to_string())
+            .spawn(move || {
+                let _ = worker_spawn_usage.set(SpawnUsageSnapshot {
+                    usage_before: club.token_usage(),
+                    cache_before: club.cache_usage(),
+                });
+                let result = run_worker_guarded(|| {
+                    let mut convo = convo.to_vec();
+                    let prompt = crate::agent::agy_acp::extract_latest_user_prompt(&convo)
+                        .ok_or_else(|| "agy acp: no user prompt found for this turn".to_string())?;
+                    let model_base = worker_route
+                        .model
+                        .as_deref()
+                        .unwrap_or("gemini-4-neon");
+                    let model_id = crate::agent::agy_acp::resolve_acp_model_id(
+                        model_base,
+                        worker_route.reasoning_effort.as_deref(),
+                    );
+                    let output = acp.run_turn(
+                        &workspace,
+                        &model_id,
+                        &prompt,
+                        &worker_cancel,
+                        &event_tx,
+                    )?;
+                    club.record_external_usage(
+                        output.usage.input_tokens,
+                        output.usage.output_tokens,
+                        output.usage.thought_tokens,
+                        output.usage.cached_read_tokens,
+                        output.usage.cached_write_tokens,
+                    );
+                    if !output.reply.is_empty() {
+                        convo.push(ChatMsg::assistant(output.reply.as_str()));
+                    }
+                    let _ = session.checkpoint(&convo);
+                    let stop_reason = if output.stop_reason.eq_ignore_ascii_case("cancelled") {
+                        TurnStopReason::Interrupt
+                    } else {
+                        TurnStopReason::Answer
+                    };
+                    Ok((convo, output.reply, worker_route, stop_reason))
+                });
+                let _ = worker_tx.send(result);
+            });
+        if let Err(error) = spawn_result {
+            let _ = tx.send(Err(format!("could not start agy acp worker: {error}")));
         }
         Self {
             started: Instant::now(),

@@ -330,6 +330,8 @@
   }
 
   const legacyPresenter = () => makePresenter(canvas, want === 'webgl1' || want === '2d' ? want : null);
+  // An adapter that draws on the CPU, by its name.
+  const SOFTWARE_GPU = /swiftshader|llvmpipe|softpipe|lavapipe|software|basic render driver|\bcpu\)?$/i;
 
   // The presenter to start with. Never rejects: every way of not getting the
   // renderer ends in present.js's.
@@ -349,6 +351,16 @@
     if (build) {
       try {
         const p = await makeGpuPresenter(canvas, await loadRenderer(build), backend);
+        // A GPU that is the CPU in disguise (SwiftShader, llvmpipe: a Linux
+        // browser that blocklisted its card): the renderer drew 25 frames a
+        // second there where the page's own presenter drew 60 (2026-11-19, a
+        // player on a Linux desktop). Unless a way was asked for, take that.
+        if (!want && SOFTWARE_GPU.test(p.adapter || '')) {
+          console.info('angelX: the GPU here is software (' + p.adapter + '): drawing with the page\'s own presenter');
+          p.dispose();
+          freshCanvas();
+          return legacyPresenter();
+        }
         console.info('angelX: drawing with the ' + p.kind.slice(4) + ' renderer' + (p.adapter ? ' (' + p.adapter + ')' : ''));
         gpuActive = true;
         return p;
@@ -423,11 +435,26 @@
     fill();
     sheetTimer = setInterval(fill, 400);
   }
+  // A tap of the key opens it to read and the next tap shuts it; held, it
+  // is a peek, gone when the key is let go. Shut, nothing of it is on the
+  // picture.
+  const PEEK_MS = 300;
+  let sheetDownAt = 0, sheetOpenedHere = false;
   window.addEventListener('keydown', e => {
     const s = A.controls && A.controls.sheet;
-    if (!s || e.code !== s.key || e.repeat || e.ctrlKey || e.metaKey || !gameHasKeys()) return;
+    if (!s || e.code !== s.key || e.ctrlKey || e.metaKey || !gameHasKeys()) return;
     e.preventDefault();
+    if (e.repeat) return;
+    sheetOpenedHere = sheetBox.hidden;
+    sheetDownAt = performance.now();
     showSheet(sheetBox.hidden);
+  }, true);
+  window.addEventListener('keyup', e => {
+    const s = A.controls && A.controls.sheet;
+    if (!s || e.code !== s.key) return;
+    e.preventDefault();
+    if (sheetOpenedHere && !sheetBox.hidden && performance.now() - sheetDownAt >= PEEK_MS) showSheet(false);
+    sheetOpenedHere = false;
   }, true);
 
   // A game's choices to tap (`angel_choices`: one label a line, such as the
@@ -473,6 +500,14 @@
     sayForm.hidden = true;
     clearInterval(picksTimer);
     sayInput.blur();
+  }
+  function cancelSay() {
+    const wasOpen = !sayForm.hidden;
+    closeSay();
+    if (wasOpen && x && x.angel_choose) {
+      x.angel_choose(99);
+      flush();
+    }
   }
   // What the line says, sent as the action its words go as.
   function sendSay(said) {
@@ -556,7 +591,7 @@
     if (e.code === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      closeSay();
+      cancelSay();
       return;
     }
     if (e.target !== sayInput) return;
@@ -570,8 +605,7 @@
   });
   sayForm.addEventListener('focusout', e => {
     if (!sayForm.contains(e.relatedTarget)) {
-      sayForm.hidden = true;
-      clearInterval(picksTimer);
+      cancelSay();
     }
   });
   sayForm.addEventListener('submit', e => {
@@ -959,6 +993,9 @@
 
   let raf = 0;
   let lastT = 0, second = 0, secondFrames = 0;
+  // When a frame last ran, and whether the page is stalled since (the
+  // guard after the hidden-page handling).
+  let frameAt = performance.now(), stalled = false;
   // Missed display frames: a gap well past the display's own interval. The
   // interval (60, 120, 144 Hz alike) is learned from the gaps themselves:
   // once a second, the 20th percentile of the last SAMPLES gaps, leaving out
@@ -974,6 +1011,8 @@
   }
   function frame(t) {
     raf = requestAnimationFrame(frame);
+    frameAt = performance.now();
+    stalled = false;
     if (crashed) return;
     // The dev panel's frame-rate cap: a frame due sooner is skipped whole
     // (the next one sends whatever commands came due meanwhile), and the
@@ -1037,6 +1076,9 @@
     } catch (e) {
       crash(e);
     }
+    // Stamped again at the frame's end: one long frame is a slow frame, not
+    // a stall (the guard below).
+    frameAt = performance.now();
   }
 
   // ---- paintings ----
@@ -1157,12 +1199,38 @@
     } else {
       clearInterval(hiddenTimer);
       hiddenTimer = 0;
+      // Back: the first frame is a moment away, not a stall.
+      frameAt = performance.now();
       lastHeard = Math.max(lastHeard, performance.now() - SILENCE_MS / 2);
       if (!raf) raf = requestAnimationFrame(frame);
       sound.resume();
       wakeLock();
     }
   });
+
+  // Not hidden, yet no frames: a window the compositor stopped drawing (on
+  // another workspace, covered) without telling the page it is hidden.
+  // Only frames send, so the link went quiet: the server held snapshots
+  // back for want of an `applied`, the page heard nothing and dropped
+  // itself every ten seconds, snapping its knight back. Until a frame
+  // runs, do as a hidden page does and keep the pings going (their pongs
+  // are never held back). The keys stay: a window that lost focus let go
+  // of them already (input.js, on blur), and a slow frame should not.
+  setInterval(() => {
+    if (!running || crashed || document.hidden || hiddenTimer) return;
+    const now = performance.now();
+    if (now - frameAt < 600) return;
+    try {
+      if (!stalled) {
+        stalled = true;
+        A.stalls = (A.stalls || 0) + 1;
+      }
+      x.angel_idle(now);
+      flush();
+    } catch (e) {
+      crash(e);
+    }
+  }, 250);
 
   let lock = null;
   function wakeLock() {

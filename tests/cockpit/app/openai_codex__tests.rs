@@ -2736,3 +2736,133 @@ fn responses_shared_parse_preserves_replay_raw_gate_and_reset() {
     }
     assert_eq!(collector.finish()[0]["type"], "message");
 }
+
+#[test]
+fn responses_error_preserves_gateway_contract_fields() {
+    let stop_body = r#"{"error":{"message":"Budget exhausted"},"code":"model_budget_exhausted","run_action":"stop","retryable":false}"#;
+    let stop_err = describe_response_error(402, stop_body, false);
+    assert!(
+        crate::agent::club::error_indicates_gateway_stop(&stop_err),
+        "gateway stop must survive Responses error formatting: {stop_err}"
+    );
+    let resv_body = r#"{"error":{"message":"Reservation exceeds remaining budget"},"code":"model_reservation_exceeds_remaining_budget","run_action":"continue","available_usd":0.52,"required_reservation_usd":0.81}"#;
+    let resv_err = describe_response_error(400, resv_body, false);
+    assert!(
+        crate::agent::club::error_indicates_reservation_exceeds(&resv_err),
+        "gateway reservation must survive Responses error formatting: {resv_err}"
+    );
+    let parsed = crate::agent::club::reservation_refusal(&resv_err)
+        .expect("reservation refusal fields must parse from Responses error");
+    assert!((parsed.required - 0.81).abs() < 1e-6, "{parsed:?}");
+    assert!((parsed.available - 0.52).abs() < 1e-6, "{parsed:?}");
+}
+
+#[test]
+fn openrouter_provider_routing_applies_only_to_openrouter_urls() {
+    let _guard = crate::tests::env_lock();
+    let keys = [
+        "ANGEL_OPENROUTER_PROVIDER_ORDER",
+        "ANGEL_OPENROUTER_PROVIDER_ONLY",
+        "ANGEL_OPENROUTER_PROVIDER_IGNORE",
+        "ANGEL_OPENROUTER_ALLOW_FALLBACKS",
+        "ANGEL_OPENROUTER_PROVIDER_SORT",
+    ];
+    let saved: Vec<(&str, Option<String>)> = keys
+        .iter()
+        .map(|k| (*k, std::env::var(k).ok()))
+        .collect();
+    for k in keys {
+        unsafe { std::env::remove_var(k) };
+    }
+
+    assert!(
+        crate::agent::club::openrouter_provider_routing("http://gateway:8080/model/openrouter/v1/responses")
+            .is_none(),
+        "unset env vars must omit provider routing"
+    );
+
+    unsafe {
+        std::env::set_var("ANGEL_OPENROUTER_PROVIDER_ORDER", "OpenAI, Azure");
+        std::env::set_var("ANGEL_OPENROUTER_PROVIDER_IGNORE", "Amazon Bedrock");
+        std::env::set_var("ANGEL_OPENROUTER_ALLOW_FALLBACKS", "true");
+    }
+
+    assert!(
+        crate::agent::club::openrouter_provider_routing("https://api.openai.com/v1/responses")
+            .is_none(),
+        "non-OpenRouter endpoints must never receive OpenRouter provider field"
+    );
+    assert!(
+        crate::agent::club::openrouter_provider_routing("https://chatgpt.com/backend-api/codex/responses")
+            .is_none(),
+        "ChatGPT endpoints must never receive OpenRouter provider field"
+    );
+
+    let gw_routing = crate::agent::club::openrouter_provider_routing(
+        "http://gateway:8080/model/openrouter/v1/responses",
+    )
+    .expect("gateway openrouter route must emit provider routing");
+    assert_eq!(gw_routing["order"], serde_json::json!(["OpenAI", "Azure"]));
+    assert_eq!(gw_routing["ignore"], serde_json::json!(["Amazon Bedrock"]));
+    assert_eq!(gw_routing["allow_fallbacks"], serde_json::json!(true));
+
+    let direct_routing = crate::agent::club::openrouter_provider_routing(
+        "https://openrouter.ai/api/v1/responses",
+    )
+    .expect("direct openrouter route must emit provider routing");
+    assert_eq!(direct_routing, gw_routing);
+
+    for (k, v) in saved {
+        match v {
+            Some(val) => unsafe { std::env::set_var(k, val) },
+            None => unsafe { std::env::remove_var(k) },
+        }
+    }
+}
+
+#[test]
+fn request_wall_secs_allows_inflight_drain_past_hop_margin() {
+    let _guard = crate::tests::env_lock();
+    let keys = [
+        "ANGEL_DEADLINE_EPOCH",
+        "ANGEL_DEADLINE_MARGIN_SECS",
+        "ANGEL_DEADLINE_DRAIN_FLOOR_SECS",
+    ];
+    let saved: Vec<(&str, Option<String>)> = keys
+        .iter()
+        .map(|k| (*k, std::env::var(k).ok()))
+        .collect();
+    for k in keys {
+        unsafe { std::env::remove_var(k) };
+    }
+
+    assert_eq!(crate::agent::harness::request_wall_secs_for(0), 0);
+    assert_eq!(crate::agent::harness::request_wall_secs_for(120), 120);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    unsafe {
+        std::env::set_var("ANGEL_DEADLINE_EPOCH", (now + 240).to_string());
+        std::env::set_var("ANGEL_DEADLINE_MARGIN_SECS", "90");
+        std::env::set_var("ANGEL_DEADLINE_DRAIN_FLOOR_SECS", "15");
+    }
+    let hop_budget = crate::agent::harness::configured_turn_deadline_secs_for(true);
+    let wall = crate::agent::harness::request_wall_secs_for(hop_budget);
+    assert!(
+        (145..=151).contains(&hop_budget),
+        "hop_budget={hop_budget}"
+    );
+    assert!(
+        (220..=226).contains(&wall),
+        "wall={wall} should allow drain past hop_budget={hop_budget}"
+    );
+
+    for (k, v) in saved {
+        match v {
+            Some(val) => unsafe { std::env::set_var(k, val) },
+            None => unsafe { std::env::remove_var(k) },
+        }
+    }
+}

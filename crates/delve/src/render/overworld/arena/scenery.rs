@@ -68,6 +68,9 @@ pub fn prepare_entry(run: &Run, focus: Option<u32>) {
     let (w, h) = (NATIVE_W, NATIVE_H);
     let _ = frame_for(run, w as i32, h as i32, focus);
     let _ = frame_for_live(run, w as i32, h as i32, focus);
+    // The kingdom's surface is a step from the pub: its realm atlas (the whole landscape, 0.43 s
+    // native on 11-21) is baked with the first room, not on a guest's first step outside.
+    let _ = crate::render::overworld::kingdom::atlas(&run.kingdom.wishes);
 }
 
 pub fn frame_for_live(run: &Run, w: i32, h: i32, focus: Option<u32>) -> Img {
@@ -139,6 +142,7 @@ struct LiveScenery {
 #[cfg(target_arch = "wasm32")]
 struct Staged {
     flicker: u64,
+    steady: SteadyKey,
     run: Box<Run>,
     bake: DungeonBake,
 }
@@ -236,10 +240,18 @@ fn scenery_live(run: &Run) -> std::sync::Arc<Img> {
                 }
                 return stale;
             }
+            // In a browser there is no baking thread: a torch's flicker, and any change inside the
+            // room (a fight's barred doors, a wish, a chest), is baked a step a frame while the last
+            // picture shows, as the native seat's baker does off its paint thread. Only a new room is
+            // baked at once (11-21: a fight starting cost a guest 50-117 ms in one frame).
             #[cfg(target_arch = "wasm32")]
-            Some(live) if live.steady == steady && !drawn_elsewhere(run) && laid_plate(run).is_none() => {
+            Some(live) if same_room(&live.steady, &steady) && !drawn_elsewhere(run) && laid_plate(run).is_none() => {
+                if live.staged.as_ref().is_some_and(|s| s.steady != steady) {
+                    live.staged = None;
+                }
                 let staged = live.staged.get_or_insert_with(|| Staged {
                     flicker,
+                    steady: steady.clone(),
                     run: Box::new(run.clone()),
                     bake: DungeonBake::new(run),
                 });
@@ -251,6 +263,7 @@ fn scenery_live(run: &Run) -> std::sync::Arc<Img> {
                     live.img = std::sync::Arc::new(staged.bake.cv);
                     remember_lights(&live.img, staged.bake.lights);
                     live.flicker = staged.flicker;
+                    live.steady = staged.steady;
                 }
                 return std::sync::Arc::clone(&live.img);
             }
@@ -314,13 +327,31 @@ pub(super) fn scenery_cached_exact(run: &Run) -> std::sync::Arc<Img> {
         (dungeon_art::supported(run), dungeon_art::side_state(run), props_meshes_on(), crate::world3d::room::mode(), still_wire(run)),
     );
     let cache = CACHE.get_or_init(Default::default);
+    let mut was = None;
     if let Ok(slot) = cache.lock()
         && let Some((k, img)) = slot.as_ref()
-        && *k == key
     {
-        return std::sync::Arc::clone(img);
+        if *k == key {
+            return std::sync::Arc::clone(img);
+        }
+        was = Some(k.clone());
     }
+    // Native only: std::time panics in the browser client ("time not implemented on this platform").
+    let traced = !cfg!(target_arch = "wasm32") && std::env::var_os("ANGEL_SCENERY_TRACE").is_some();
+    let started = traced.then(std::time::Instant::now);
     let img = lit_scenery(run);
+    if let Some(started) = started {
+        let k = &key;
+        let changed: Vec<&str> = match &was {
+            None => vec!["first"],
+            Some(w) => [
+                ("raid", w.0 != k.0), ("depth", w.1 != k.1), ("room", w.2 != k.2), ("print", w.3 != k.3),
+                ("barred", w.4 != k.4), ("fighting", w.5 != k.5), ("torch", w.6 != k.6), ("chest", w.7 != k.7),
+                ("traps", w.8 != k.8), ("wishing", w.9 != k.9), ("home", w.10 != k.10), ("art", w.11 != k.11),
+            ].into_iter().filter(|(_, c)| *c).map(|(n, _)| n).collect(),
+        };
+        eprintln!("scenery bake tick {} {:?} {} us", run.tick, changed, started.elapsed().as_micros());
+    }
     if let Ok(mut slot) = cache.lock() {
         *slot = Some((key, std::sync::Arc::clone(&img)));
     }

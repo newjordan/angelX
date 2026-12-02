@@ -1,7 +1,7 @@
 //! Read-only onboarding guidance for model connections.
 
 const USAGE: &str =
-    "usage: /connect [grok|openai|daybreak|glm|deepseek|openrouter|anthropic|local]";
+    "usage: /connect [grok|openai|daybreak|glm|deepseek|openrouter|anthropic|gemini|local]";
 
 fn policy_text() -> String {
     let api = match std::env::var("ANGEL_API_CLUBS") {
@@ -29,7 +29,7 @@ pub(crate) fn connect_text(provider: Option<&str>) -> String {
             "{USAGE}\n\
              Setup instructions; run /model after configuring and restarting.\n\
              Easiest: /setup opens a menu that does all of this for you.\n\
-             providers: grok · openai · daybreak · glm · deepseek · openrouter · anthropic · local\n\
+             providers: grok · openai · daybreak · glm · deepseek · openrouter · anthropic · gemini · local\n\
              {}\n\
              after setup: /model · /think · /status",
             policy_text()
@@ -96,6 +96,16 @@ pub(crate) fn connect_text(provider: Option<&str>) -> String {
             Claude Opus 5.5 is a separate seat on that same key. Select it with\n\
             /model claude-opus-5-5 or ANGEL_DRIVER=claude-opus-5-5 (opus and\n\
             opus-5.5 select it too). Optional endpoint: ANGEL_ANTHROPIC_URL.\n\
+            /connect does not display or test the key."
+        }
+        "gemini" | "carbon" | "hydrogen" | "neon" => {
+            "Google Gemini API connection\n\
+            Set GEMINI_API_KEY or ANGEL_CARBON_KEY. The carbon seat uses\n\
+            ANGEL_CARBON_MODEL when set, otherwise gemini-4-carbon.\n\
+            Gemini 4 Hydrogen (gemini-4-hydrogen) and Gemini 4 Neon (gemini-4-neon)\n\
+            are separate seats on that same key. Select them with /model or\n\
+            ANGEL_DRIVER=carbon|hydrogen|neon (or full ids). Optional endpoint:\n\
+            ANGEL_CARBON_URL. Metered: seated by name, never a MoA role or fallback.\n\
             /connect does not display or test the key."
         }
         "local" => {

@@ -678,11 +678,30 @@ pub(crate) fn messages_to_json(messages: &[ChatMsg], images_ok: bool) -> Vec<ser
                     json!({ "role": "user", "content": parts })
                 }
             }
-            ChatRole::Tool => json!({
-                "role": "tool",
-                "tool_call_id": m.tool_call_id,
-                "content": m.content,
-            }),
+            ChatRole::Tool => {
+                let media_parts: Vec<_> = m
+                    .attachments
+                    .iter()
+                    .filter(|a| images_ok || !matches!(a, Media::Image { .. }))
+                    .map(Media::to_part)
+                    .collect();
+                if media_parts.is_empty() {
+                    json!({
+                        "role": "tool",
+                        "tool_call_id": m.tool_call_id,
+                        "content": m.content,
+                    })
+                } else {
+                    let mut parts = Vec::with_capacity(1 + media_parts.len());
+                    parts.push(json!({ "type": "text", "text": m.content }));
+                    parts.extend(media_parts);
+                    json!({
+                        "role": "tool",
+                        "tool_call_id": m.tool_call_id,
+                        "content": parts,
+                    })
+                }
+            }
             ChatRole::Assistant => {
                 if m.tool_calls.is_empty() {
                     json!({ "role": "assistant", "content": m.content })

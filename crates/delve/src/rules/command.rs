@@ -15,7 +15,7 @@
 //! | bytes | what |
 //! |---|---|
 //! | 1 | the four axes, two bits each (`move_x`, `move_y`, `aim_x`, `aim_y` from the low bits), each its value + 1 |
-//! | varint | the flags (`FLAGS`, in order from bit 0), then bit 12: slots, bit 13: vote, bit 14: Latch sample, bit 15: leave held, bit 16: the ride key, bit 17: the next-card key, bit 18: team, bit 19: mirror action, bit 20: builder action |
+//! | varint | the flags (`FLAGS`, in order from bit 0), then bit 12: slots, bit 13: vote, bit 14: Latch sample, bit 15: leave held, bit 16: the ride key, bit 17: the next-card key, bit 18: team, bit 19: mirror action, bit 20: builder action, bit 21: the flask key |
 //! | varint, if slots | `play`, `cast << 3`, `skill << 6` |
 //! | varint + 1, if a vote | the vote's serial, then its action (`action_code`) |
 //! | varint, if a Latch counter | the tick visible at its client sample |
@@ -47,8 +47,9 @@ const CYCLE: u64 = 1 << (FLAGS + 5);
 const TEAM: u64 = 1 << (FLAGS + 6);
 const HAS_MIRROR: u64 = 1 << (FLAGS + 7);
 const HAS_BUILDER: u64 = 1 << (FLAGS + 8);
+const FLASK: u64 = 1 << (FLAGS + 9);
 const SLOT_BITS: u32 = 3;
-pub const MAX_BYTES: usize = 2 * (1 + 3 + 2 + 10 + 1 + 10 + 1 + 4);
+pub const MAX_BYTES: usize = 2 * (1 + 4 + 2 + 10 + 1 + 10 + 1 + 4);
 
 impl DelveCmd {
     pub fn input(&self) -> Input {
@@ -128,6 +129,7 @@ pub(super) fn lay_over(under: Input, over: &Input) -> Input {
         ride: under.ride || over.ride,
         team: under.team || over.team,
         cycle: under.cycle || over.cycle,
+        flask: under.flask || over.flask,
         skip_plate: under.skip_plate || over.skip_plate,
         again: under.again || over.again,
     }
@@ -172,6 +174,9 @@ fn put_input(out: &mut Vec<u8>, input: &Input) {
     if input.cycle {
         bits |= CYCLE;
     }
+    if input.flask {
+        bits |= FLASK;
+    }
     if slots != 0 {
         bits |= HAS_SLOTS;
     }
@@ -213,7 +218,7 @@ fn read_input(b: &mut Bytes) -> Option<Input> {
         (code != NO_AXIS).then_some(code as i8 - 1)
     };
     let bits = b.varint().ok()?;
-    if bits >> (FLAGS + 9) != 0 {
+    if bits >> (FLAGS + 10) != 0 {
         return None;
     }
     let on = |i: usize| bits >> i & 1 == 1;
@@ -263,6 +268,7 @@ fn read_input(b: &mut Bytes) -> Option<Input> {
         ride: bits & RIDE != 0,
         team: bits & TEAM != 0,
         cycle: bits & CYCLE != 0,
+        flask: bits & FLASK != 0,
         activity_menu: on(9),
         skip_plate: on(10),
         again: on(11),

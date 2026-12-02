@@ -354,11 +354,13 @@ fn the_tray_shows_icons_for_the_weapon_guard_bombs_and_cards() {
     assert_eq!(slots[0], Slot::Weapon);
     assert_eq!(slots[1], Slot::Guard);
     assert_eq!(slots[2], Slot::Ult);
-    assert_eq!(slots[3], Slot::Bomb);
+    assert_eq!(slots[3], Slot::Flask);
+    assert_eq!(tray[3].key, "B");
+    assert_eq!(slots[4], Slot::Bomb);
     assert_eq!(slots.iter().filter(|s| **s == Slot::Card).count(), 2);
     assert_eq!(*slots.last().unwrap(), Slot::Card);
-    assert_eq!(tray[4].key, "Z");
-    assert_eq!(tray[5].key, "P", "the next-card key brings the second up");
+    assert_eq!(tray[5].key, "Z");
+    assert_eq!(tray[6].key, "P", "the next-card key brings the second up");
     for icon in &tray {
         let rows = icon.rows();
         assert!(rows.len() <= tray::SIZE, "{}", icon.name);
@@ -369,7 +371,7 @@ fn the_tray_shows_icons_for_the_weapon_guard_bombs_and_cards() {
             icon.name
         );
     }
-    assert_eq!(tray[3].count, 2, "two bombs");
+    assert_eq!(tray[4].count, 2, "two bombs");
     let big: Vec<String> = (0..16).map(|_| "7".repeat(16)).collect();
     let fitted = tray::fit(&big.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(fitted.split('/').count(), tray::SIZE);

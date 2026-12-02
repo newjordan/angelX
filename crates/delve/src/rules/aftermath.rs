@@ -47,6 +47,8 @@ impl Run {
         self.tick_champions();
         self.tick_hero_fields(inputs);
         self.charge_ults(&sortie.credits);
+        self.tend_flasks();
+        self.keep_floor_clock();
         self.feed_bloodlust(&sortie.credits);
         self.credit_bats(&sortie.credits);
         self.apply_deeds(deeds);

@@ -143,7 +143,7 @@ pub(crate) fn serve(
             }
         })?;
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(if launch.unattended { 0 } else { 10 });
     while (hub.status().clients == 0 || hub.status().size.cell_width == 0) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }

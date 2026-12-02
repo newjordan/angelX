@@ -141,9 +141,54 @@ pub fn seat_screen(run: &mut Run, id: u32, primer: &mut arena::primer::Primer) -
         .ok()
         .zip(seat)
         .and_then(|(tree, seat)| crate::wire::read(&crate::wire::seat_tree(&tree, Some(seat))).ok());
-    match mirror {
-        Some(mirror) => screen(&mirror, id, primer),
+    let started = std::time::Instant::now();
+    let shown = match &mirror {
+        Some(mirror) => screen(mirror, id, primer),
         None => screen(run, id, primer),
+    };
+    let took = started.elapsed();
+    render_time(run, took, None);
+    // A slow render drawn again at once: fast the second time = a first use (a decode, a
+    // cache); slow again = what the frame draws costs that much every time.
+    if took.as_millis() >= 10 && std::env::var_os("FS_RENDER_TIMES").is_some() {
+        let again = std::time::Instant::now();
+        let _ = match &mirror {
+            Some(mirror) => screen(mirror, id, primer),
+            None => screen(run, id, primer),
+        };
+        render_time(run, again.elapsed(), Some(shown.lines.iter().map(|(_, l)| l.as_str()).take(3).collect::<Vec<_>>().join(" | ")));
+    }
+    shown
+}
+
+/// The phases of one seat render (view + camera, the room's frame, marks, scroll, hints, band), in
+/// microseconds, kept for `render_time`.
+struct Laps { at: std::time::Instant, us: [u128; 6] }
+std::thread_local! { static LAPS: std::cell::Cell<[u128; 6]> = const { std::cell::Cell::new([0; 6]) }; }
+impl Laps {
+    fn start() -> Laps { Laps { at: std::time::Instant::now(), us: [0; 6] } }
+    fn mark(&mut self, i: usize) { self.us[i] = self.at.elapsed().as_micros(); self.at = std::time::Instant::now(); }
+    fn keep(&self) { LAPS.with(|l| l.set(self.us)); }
+}
+
+/// `FS_RENDER_TIMES=<file>`: each seat render's microseconds, with the tick, floor and room, to
+/// find first-use frames (a floor's arrival, a new foe) against warm ones.
+fn render_time(run: &Run, took: std::time::Duration, again: Option<String>) {
+    use std::io::Write;
+    static OUT: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let out = OUT.get_or_init(|| {
+        std::env::var_os("FS_RENDER_TIMES").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()).map(std::sync::Mutex::new)
+    });
+    if let Some(f) = out {
+        if let Ok(mut f) = f.lock() {
+            match again {
+                None => {
+                    let laps = LAPS.with(|l| l.get());
+                    let _ = writeln!(f, "{} {} {} {} {:?}", run.tick, run.dungeon.depth, run.at, took.as_micros(), laps);
+                }
+                Some(lines) => { let _ = writeln!(f, "AGAIN {} {} {} {} {lines}", run.tick, run.dungeon.depth, run.at, took.as_micros()); }
+            }
+        }
     }
 }
 
@@ -151,11 +196,13 @@ pub fn screen(run: &Run, id: u32, primer: &mut arena::primer::Primer) -> Screen 
     let (w, h) = arena::seat_size();
     let (w, h) = (w as i32, h as i32);
     arena::in_seat(|| {
+        let mut lap = Laps::start();
         let seat_view = run.view_for_seat(id);
         let run = seat_view.as_ref().unwrap_or(run);
         let focus = Some(id);
         let view_h = arena::view_rows(h);
         let (cx, cy) = arena::camera(run, focus);
+        lap.mark(0);
         let shown = |l: &said::Line| {
             let big = l.on.0 > w || l.on.1 > view_h;
             let (x, y) = if big { (l.at.0 - cx, l.at.1 - cy) } else { l.at };
@@ -165,19 +212,25 @@ pub fn screen(run: &Run, id: u32, primer: &mut arena::primer::Primer) -> Screen 
         let mut lines = Vec::new();
         let (mut img, view) = said::read(|| {
             let mut img = arena::frame_for(run, w, view_h, focus);
+            lap.mark(1);
             arena::presence_marks(&mut img, run, focus);
             crate::render::escape::paint(&mut img, run, focus);
+            lap.mark(2);
             img
         });
         lines.extend(view.lines.iter().filter(|l| shown(l)).map(|l| (Layer::View, l.text.clone())));
         let ((), scroll) = said::read(|| crate::render::genie::paint(&mut img, run, focus));
         let scrolled = !scroll.lines.is_empty();
         lines.extend(scroll.lines.into_iter().map(|l| (Layer::Scroll, l.text)));
+        lap.mark(3);
         let ((), hints) = said::read(|| primer.paint(&mut img, run, id));
+        lap.mark(4);
         if !hints.lines.is_empty() {
             lines.push((Layer::View, hints.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ")));
         }
         let (img, band) = said::read(|| arena::seat_lift_frame_with(&img, run, focus, &arena::MapView::default()));
+        lap.mark(5);
+        lap.keep();
         lines.extend(band.lines.into_iter().map(|l| (Layer::Band, l.text)));
         lines.sort();
         lines.dedup();

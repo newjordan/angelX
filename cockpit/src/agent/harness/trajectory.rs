@@ -2,7 +2,7 @@
 
 mod cost;
 mod parking;
-pub(crate) use parking::{park_compaction_window, park_tool_result};
+pub(crate) use parking::{MAX_INLINE_PARKED_DIGESTS, park_compaction_window, park_tool_result};
 pub(crate) mod trace_schema;
 pub(crate) use trace_schema::WorkspaceStartScope;
 

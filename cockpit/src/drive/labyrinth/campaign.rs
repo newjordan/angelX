@@ -352,9 +352,13 @@ impl RunStatus {
         use RunStatus::*;
         matches!(
             (self, next),
-            (Ready | Running | Cancelled | Deadline | ExecutionBlocked, Running | ExecutionBlocked)
-                | (Running, Completed | Saturated | BudgetExhausted | Cancelled | Deadline)
-                | (BudgetExhausted, Ready)
+            (
+                Ready | Running | Cancelled | Deadline | ExecutionBlocked,
+                Running | ExecutionBlocked
+            ) | (
+                Running,
+                Completed | Saturated | BudgetExhausted | Cancelled | Deadline
+            ) | (BudgetExhausted, Ready)
         )
     }
 
@@ -3190,8 +3194,7 @@ pub(crate) fn run(
     let book_catalog = match book::catalog::current() {
         Some(catalog) => catalog,
         None => Arc::new(
-            book::catalog::Catalog::fresh()
-                .map_err(|error| format!("book generation: {error}"))?,
+            book::catalog::Catalog::fresh().map_err(|error| format!("book generation: {error}"))?,
         ),
     };
     let book_catalog = crate::agent::harness::core_catalog::bind_book(book_catalog);

@@ -310,8 +310,8 @@ pub(super) fn act(
         enemy.size = Some(radius);
         if enemy.stage == 0 {
             let (ux, uy) = unit(
-                grid.room.width() / 2.0 - enemy.x,
-                grid.room.height() / 2.0 - enemy.y,
+                grid.room().width() / 2.0 - enemy.x,
+                grid.room().height() / 2.0 - enemy.y,
             );
             (enemy.x, enemy.y) = grid.slide(
                 (enemy.x, enemy.y),
@@ -634,7 +634,7 @@ fn lay_rails(enemy: &mut Enemy, heroes: &[(f32, f32)], grid: &Grid, seed: u64) {
     let target = heroes
         .first()
         .copied()
-        .unwrap_or((grid.room.width() / 2.0, grid.room.height() / 2.0));
+        .unwrap_or((grid.room().width() / 2.0, grid.room().height() / 2.0));
     let aim = (target.1 - enemy.y).atan2(target.0 - enemy.x);
     let jitter = (mix(seed ^ u64::from(enemy.signature.cycle)) % 100) as f32 * 0.004 - 0.2;
     enemy.signature.rails.clear();
@@ -796,10 +796,7 @@ impl Run {
         for cloud in clouds {
             add_wall(&mut self.works.clouds, cloud);
         }
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         for (x, y, keep) in pulls {
             for h in self
                 .players

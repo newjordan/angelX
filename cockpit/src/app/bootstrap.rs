@@ -172,6 +172,9 @@ pub(crate) fn build_task_history(
         system.push_str(sign);
     }
     let mut history = vec![ChatMsg::system(system)];
+    if let Some(contract) = harness::task_engineering_contract() {
+        history.push(ChatMsg::system(contract));
+    }
     let map = harness::task_system_contract(workspace);
     if !map.trim().is_empty() {
         history.push(ChatMsg::system(map.trim_start().to_string()));

@@ -15,6 +15,10 @@ pub struct State {
     pub ore_sentries: BTreeMap<String, super::ore_threats::Encounter>,
     #[serde(default, skip_serializing_if = "super::stir::Stir::is_calm")]
     pub stir: super::stir::Stir,
+    #[serde(default, skip_serializing_if = "super::timber::Woods::is_empty")]
+    pub woods: super::timber::Woods,
+    #[serde(default, skip_serializing_if = "super::ecology::Land::is_empty")]
+    pub land: super::ecology::Land,
     #[serde(
         default,
         skip_serializing_if = "crate::rules::runtime_state::omit",
@@ -111,7 +115,9 @@ pub struct Return {
 }
 impl State {
     pub fn valid(&self) -> bool {
-        self.ore_sentries.len() <= super::claim_bosses::MAX_ENCOUNTERS
+        self.woods.valid()
+            && self.land.valid()
+            && self.ore_sentries.len() <= super::claim_bosses::MAX_ENCOUNTERS
             && self.ore_sentries.iter().all(|(id, encounter)| !id.is_empty() && id.len() <= 96 && encounter.valid())
             && self.claim_bosses.len() <= super::claim_bosses::MAX_ENCOUNTERS
             && self.claim_bosses.iter().all(|(id, encounter)| !id.is_empty() && id.len() <= 96 && encounter.valid())
@@ -328,10 +334,7 @@ impl Run {
     }
     pub(super) fn safe_kingdom_arrival(&mut self) {
         let room = &self.dungeon.rooms[self.at];
-        let grid = Grid {
-            room,
-            barred: false,
-        };
+        let grid = Grid { surface: room, barred: false, bog: true };
         for hero in self.players.values_mut() {
             if grid.clear(hero.x, hero.y, HERO_RADIUS, Mover::Hero) {
                 continue;
@@ -481,9 +484,10 @@ impl Run {
         if let Some((halt, stand)) = self.rally_call(id) {
             return Some(Goal { name: format!("RALLY: {}", halt.to_uppercase()), stand });
         }
-        if crate::world::plan::tabula() && hero.block.is_some() {
-            let (x, y) = super::quarrying::yard_spot();
-            return Some(Goal { name: "THE STOCKYARD".into(), stand: ((x / TILE_UNITS) as i32, (y / TILE_UNITS) as i32) });
+        if crate::world::plan::tabula() && (hero.block.is_some() || hero.log.is_some()) {
+            let (x, y) = if hero.log.is_some() { super::timber::block_spot() } else { super::quarrying::yard_spot() };
+            let name = if hero.log.is_some() { "THE CHOPPING BLOCK" } else { "THE STOCKYARD" };
+            return Some(Goal { name: name.into(), stand: ((x / TILE_UNITS) as i32, (y / TILE_UNITS) as i32) });
         }
         let geo = map::geography(&self.kingdom.wishes);
         let delve = geo.sites.iter().find(|s| s.room == RoomKind::Gate)?;
@@ -497,6 +501,11 @@ impl Run {
                 .find(|s| s.room == room)
                 .or_else(|| self.gateway(room, &geo))
         });
+        let griffins_wait = geo.sites.iter().any(|s| s.room == RoomKind::Eyrie) && !self.race_won();
+        if errand.is_none() && !griffins_wait && self.home.deepest > 0 && self.home.strata.deepest == 0 && self.home.strata.elsewhere.is_empty() {
+            let m = super::caves::sites::home_mouth_tile();
+            return Some(Goal { name: "THE CAVES".into(), stand: (i32::from(m.0), i32::from(m.1)) });
+        }
         let site = if let Some(errand) = errand {
             errand
         } else if self.home.deepest == 0 {
@@ -592,6 +601,12 @@ impl Run {
             }
         }
         self.tick_stops(inputs);
+        {
+            let near_door = |x: f32, y: f32| door_at(&geo, x, y).is_some();
+            let busy: Vec<u32> = self.kingdom.survey.keys().copied().chain(self.kingdom.door_latched.iter().copied()).collect();
+            let free: BTreeMap<u32, Input> = inputs.iter().filter(|(id, _)| !busy.contains(id)).map(|(id, i)| (*id, *i)).collect();
+            self.tick_prospect(&free, near_door);
+        }
         let near = self.players.iter().find_map(|(id, h)| {
             let free = !self.kingdom.door_latched.contains(id) && !self.kingdom.survey.contains_key(id);
             (down(id) && free && h.hp > 0 && !h.stone)
@@ -602,6 +617,9 @@ impl Run {
             self.kingdom.door_held = true;
             self.enter_kingdom_place(index);
         }
+        // The world's cart runs: the same held-E family the caves run, above
+        // the per-cave tick. Boarding rides the dash key beside a cart.
+        self.run_worldlines();
     }
     pub fn follow_kingdom_cameras(&mut self) {
         if self.room().kind != RoomKind::Kingdom {

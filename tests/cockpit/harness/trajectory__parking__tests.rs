@@ -139,3 +139,53 @@ fn parked_originals_are_redacted_like_trajectory_writes() {
     assert_eq!(event["digest_sha256"], digest);
     assert_eq!(event["original_bytes"], stored.len());
 }
+
+#[test]
+fn park_compaction_window_bounds_inline_digests_while_keeping_disk_evidence() {
+    let _lock = crate::tests::env_lock();
+    use crate::agent::harness::tests::EnvGuard;
+    let root = std::env::temp_dir().join(format!("c03h-bounded-{}", now_ms()));
+    let _dir = EnvGuard::set("ANGEL_TRAJECTORY_DIR", root.to_str().unwrap());
+    let _enabled = EnvGuard::set("ANGEL_TRAJECTORY_LOG", "1");
+    let club =
+        crate::agent::club::HttpClub::new("fixture", "http://127.0.0.1:9/v1", "fixture", None);
+    reset_turn_ledger(&club);
+
+    let mut digests = Vec::new();
+    let mut first_batch = Vec::new();
+    for i in 0..24 {
+        let body = format!("batch1-{i}-{}", "x".repeat(300));
+        digests.push(crate::knowledge::cut::sha256_hex(body.as_bytes()));
+        first_batch.push(ChatMsg::tool(format!("call-{i}"), body));
+    }
+    let note1 = park_compaction_window(&first_batch, "round1").unwrap();
+    assert_eq!(
+        note1.matches("trajectory-sha256:").count(),
+        MAX_INLINE_PARKED_DIGESTS
+    );
+    assert!(note1.contains("[parked-evidence-omitted: 8 older digest(s)"));
+    for d in &digests[..8] {
+        assert!(!note1.contains(d));
+        assert!(resolve(&root, d).is_ok());
+    }
+    for d in &digests[8..] {
+        assert!(note1.contains(d));
+    }
+
+    let mut second_batch = vec![ChatMsg::harness(note1)];
+    for i in 24..30 {
+        let body = format!("batch2-{i}-{}", "y".repeat(300));
+        digests.push(crate::knowledge::cut::sha256_hex(body.as_bytes()));
+        second_batch.push(ChatMsg::tool(format!("call-{i}"), body));
+    }
+    let note2 = park_compaction_window(&second_batch, "round2").unwrap();
+    assert_eq!(
+        note2.matches("trajectory-sha256:").count(),
+        MAX_INLINE_PARKED_DIGESTS
+    );
+    assert!(note2.contains("[parked-evidence-omitted: 14 older digest(s)"));
+    for d in &digests[14..] {
+        assert!(note2.contains(d));
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

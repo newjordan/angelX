@@ -594,6 +594,7 @@ pub struct CodexClub {
     prompt_cache_key: bool,
     cyber_access_program: Option<&'static str>,
     api_controls: Option<api::ApiControls>,
+    max_output_tokens: Option<u32>,
     #[cfg(test)]
     responses_url_override: Option<String>,
 }
@@ -759,9 +760,13 @@ impl CodexClub {
             api_key: None,
             reasoning_summary: "auto".to_string(),
             replay_enabled: std::env::var("ANGEL_OPENAI_REPLAY").as_deref() == Ok("1"),
-            prompt_cache_key: false,
+            prompt_cache_key: crate::agent::harness::env_flag(
+                "ANGEL_OPENAI_PROMPT_CACHE_KEY",
+                false,
+            ),
             cyber_access_program: None,
             api_controls: None,
+            max_output_tokens: None,
             #[cfg(test)]
             responses_url_override: None,
         }
@@ -794,6 +799,11 @@ impl CodexClub {
         self
     }
 
+    pub(crate) fn with_max_output_tokens(mut self, tokens: u32) -> Self {
+        self.max_output_tokens = Some(tokens);
+        self
+    }
+
     fn output_budget_policy(&self) -> (crate::agent::club::OutputBudgetPolicy, Option<String>) {
         self.api_controls.as_ref().map_or_else(
             || {
@@ -808,7 +818,8 @@ impl CodexClub {
 
     fn seat_profile(&self, tools: &[ToolDef]) -> Option<String> {
         use crate::agent::harness::book::{Raise, d23457_codex_sol::STANDING};
-        (self.model.starts_with("gpt-")
+        let base_model = self.model.rsplit('/').next().unwrap_or(&self.model);
+        (base_model.starts_with("gpt-")
             && tools.iter().any(|tool| tool.name == "read_file")
             && crate::agent::harness::env_flag("ANGEL_SEAT_PROFILE", true))
         .then(|| Raise::page(STANDING.0, STANDING.1, None).cells())
@@ -1005,6 +1016,16 @@ impl CodexClub {
         tools: &[ToolDef],
         effort: Option<&str>,
     ) -> serde_json::Value {
+        self.build_request_with_effort_replay(messages, tools, effort, self.replay_enabled)
+    }
+
+    fn build_request_with_effort_replay(
+        &self,
+        messages: &[ChatMsg],
+        tools: &[ToolDef],
+        effort: Option<&str>,
+        allow_replay: bool,
+    ) -> serde_json::Value {
         use serde_json::json;
         let history = messages;
         let (introduced, standing) = crate::agent::harness::book::introduction::introduced_standing(
@@ -1036,7 +1057,7 @@ impl CodexClub {
             sys_parts.insert(lead, standing);
         }
         let instructions = sys_parts.join("\n\n");
-        let replay_prefixes = (self.replay_enabled
+        let replay_prefixes = (allow_replay
             && history
                 .iter()
                 .any(|message| message.responses_replay.is_some()))
@@ -1047,7 +1068,7 @@ impl CodexClub {
             .enumerate()
             .filter(|(_, m)| m.role != ChatRole::System)
         {
-            if self.replay_enabled
+            if allow_replay
                 && let Some(replay) = &m.responses_replay
                 && let Some(prefixes) = &replay_prefixes
                 && let Some(items) = replay.items_for(&self.session_id, &prefixes[index + 1])
@@ -1129,6 +1150,13 @@ impl CodexClub {
                 self.output_budget_policy().0
         {
             body["max_output_tokens"] = json!(tokens);
+        } else if let Some(tokens) = self.max_output_tokens {
+            body["max_output_tokens"] = json!(tokens);
+        }
+        if let Some(provider) =
+            crate::agent::club::openrouter_provider_routing(&self.responses_url)
+        {
+            body["provider"] = provider;
         }
         body
     }
@@ -1337,6 +1365,11 @@ impl CodexClub {
                     .set("OpenAI-Beta", "responses=experimental")
                     .set("originator", ORIGINATOR)
                     .set("session_id", &self.session_id);
+            } else if crate::agent::harness::env_flag("ANGEL_OPENAI_CODEX_HEADERS", false) {
+                request = request
+                    .set("OpenAI-Beta", "responses=experimental")
+                    .set("originator", ORIGINATOR)
+                    .set("session_id", &self.session_id);
             }
             if self.api_controls.is_some()
                 && let Some(remaining) =
@@ -1352,6 +1385,67 @@ impl CodexClub {
                 attempt.outcome("cancelled");
                 return Ok(ClubReply::Text(String::new()));
             }
+            let sent = match sent {
+                Err(ureq::Error::Status(400, response))
+                    if retained > 0 && self.replay_enabled =>
+                {
+                    let mut err_body = String::new();
+                    let _ = std::io::Read::read_to_string(
+                        &mut attempt.response_reader(response.into_reader()),
+                        &mut err_body,
+                    );
+                    wire.note(
+                        "responses_replay_fallback_400",
+                        &format!(
+                            "HTTP 400 with {retained} replayed turn(s); retrying without opaque responses_replay"
+                        ),
+                    );
+                    let fallback_body = self.build_request_with_effort_replay(
+                        messages,
+                        tools,
+                        effective.wire.as_deref(),
+                        false,
+                    );
+                    let fallback_bytes = serde_json::to_vec(&fallback_body)
+                        .map_err(|e| format!("encode fallback request: {e}"))?;
+                    let mut retry_req = self
+                        .agent
+                        .post(responses_url)
+                        .with_abort_handle(abort.clone())
+                        .set("Content-Type", "application/json")
+                        .set("Accept", "text/event-stream")
+                        .set("Authorization", &format!("Bearer {token}"));
+                    if self.api_key.is_none() {
+                        retry_req = retry_req
+                            .set("ChatGPT-Account-Id", &account)
+                            .set("OpenAI-Beta", "responses=experimental")
+                            .set("originator", ORIGINATOR)
+                            .set("session_id", &self.session_id);
+                    } else if crate::agent::harness::env_flag("ANGEL_OPENAI_CODEX_HEADERS", false) {
+                        retry_req = retry_req
+                            .set("OpenAI-Beta", "responses=experimental")
+                            .set("originator", ORIGINATOR)
+                            .set("session_id", &self.session_id);
+                    }
+                    if self.api_controls.is_some()
+                        && let Some(remaining) =
+                            crate::agent::harness::formation_budget::request_wall_remaining()
+                    {
+                        if remaining.is_zero() {
+                            return Err("graph request deadline reached".into());
+                        }
+                        retry_req = retry_req.timeout(remaining);
+                    }
+                    let retry_sent = retry_req.send_bytes(&fallback_bytes);
+                    if retry_sent.is_err() && cancel.load(Ordering::Relaxed) {
+                        attempt.outcome("cancelled");
+                        return Ok(ClubReply::Text(String::new()));
+                    }
+                    let _ = err_body;
+                    retry_sent
+                }
+                other => other,
+            };
             let resp = sent.map_err(|e| {
                 let detail = match e {
                     ureq::Error::Status(code, response) => {
@@ -1988,15 +2082,23 @@ fn describe_err(e: ureq::Error) -> String {
 }
 
 fn describe_response_error(code: u16, body: &str, vetoed: bool) -> String {
-    let detail = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.pointer("/error/message")
-                .or_else(|| v.get("detail"))
-                .and_then(|m| m.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| body.trim().chars().take(200).collect());
+    let trimmed = body.trim();
+    let has_gateway_contract = trimmed.contains("\"run_action\"")
+        || trimmed.contains("\"required_reservation_usd\"")
+        || trimmed.contains("\"available_usd\"");
+    let detail = if has_gateway_contract {
+        trimmed.chars().take(600).collect()
+    } else {
+        serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .or_else(|| v.get("detail"))
+                    .and_then(|m| m.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| trimmed.chars().take(200).collect())
+    };
     let status = crate::agent::club::provider_status_label(code, vetoed);
     crate::platform::secrets::redact_error(&format!("{status}: {detail}"))
 }

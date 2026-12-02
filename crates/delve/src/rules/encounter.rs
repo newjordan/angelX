@@ -536,7 +536,7 @@ impl Run {
             live.hall = Some(Box::new(hall));
         }
         let (px, py) = game.start();
-        let grid = Grid { room: &self.dungeon.rooms[index], barred: false };
+        let grid = Grid { surface: &self.dungeon.rooms[index], barred: false, bog: true };
         let mut spots = Vec::new();
         for k in 0..seats.len() {
             let want = ((px) * TILE_UNITS, (py + (k as f32 - (seats.len() as f32 - 1.0) / 2.0) * 0.9) * TILE_UNITS);

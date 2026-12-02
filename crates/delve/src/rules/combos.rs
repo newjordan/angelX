@@ -163,6 +163,23 @@ pub fn families(card: &Card) -> BTreeSet<Family> {
             out.insert(family);
         }
     }
+    // A word made of two of the families' words is of both: "Houndshot" is a
+    // hound and a shot (11-20: a homing wish named so kept its homing locked).
+    for word in &words {
+        for (at, _) in word.char_indices().skip(3) {
+            let (head, tail) = word.split_at(at);
+            if tail.chars().count() < 3 {
+                break;
+            }
+            let of = |part: &str| Family::ALL.into_iter().filter(|f| f.words().contains(&part)).collect::<Vec<_>>();
+            let tail = tail.strip_suffix('s').filter(|t| t.chars().count() >= 3 && !t.ends_with('s')).unwrap_or(tail);
+            let (a, b) = (of(head), of(tail));
+            if !a.is_empty() && !b.is_empty() {
+                out.extend(a);
+                out.extend(b);
+            }
+        }
+    }
     for effect in &card.effects {
         let family = match effect {
             Effect::Shots(_) | Effect::Size(_) | Effect::Velocity(_) | Effect::Knock(_) | Effect::Boomerang(_) => Family::Projectile,

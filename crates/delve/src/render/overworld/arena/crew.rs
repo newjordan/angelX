@@ -74,8 +74,15 @@ pub(super) fn draw(over: &mut Img, run: &Run, origin: (i32, i32), (vw, vh): (i32
         }
         put(over, im, place(f.at));
     }
-    let board = tally(run, site);
-    put(over, board, place(crate::rules::hands::BOARD));
+    let board_at = place(crate::rules::hands::BOARD);
+    let show_tally = site.tally().iter().any(|&(seat, _)| seat != 0)
+        || run.players.values().any(|h| {
+            h.hp > 0 && ((h.x * UNIT) as i32 - board_at.0).abs().max(((h.y * UNIT) as i32 - board_at.1).abs()) < 4 * TILE
+        });
+    if show_tally {
+        let board = tally(run, site);
+        put(over, board, board_at);
+    }
 }
 
 pub(super) fn board_rect(run: &Run, site: &crate::rules::site::Site) -> (i32, i32, i32, i32) {

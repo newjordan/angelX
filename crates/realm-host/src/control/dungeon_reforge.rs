@@ -101,6 +101,7 @@ pub struct Lesson {
     pub fills: bool,
     pub making: Option<crate::together_shooter::identity::Making>,
     pub target: crate::together_shooter::dead_wishes::Target,
+    pub spell: bool,
     pub job: Option<u64>,
     pub brief: String,
     pub returned: bool,
@@ -126,6 +127,7 @@ impl Lesson {
             fills: true,
             making: None,
             target: Default::default(),
+            spell: false,
             job: None,
             brief: String::new(),
             returned: false,
@@ -485,6 +487,17 @@ impl Session<'_> {
                     let (player, words) = (draft.player, words.to_string());
                     self.dungeon.forge.draft = None;
                     self.offer_from_scroll(player, &words, known.as_deref());
+                    if self.dungeon.joined.is_none()
+                        && self.dungeon.shooter.as_ref().is_some_and(|run| {
+                            run.players
+                                .get(&player)
+                                .is_some_and(|h| h.wish_open && h.offer.is_none())
+                        })
+                    {
+                        let _ = self.dungeon.shooter.command(
+                            angel_delve::rules::host_commands::Command::DropOffer { player },
+                        );
+                    }
                 } else if said {
                     draft.known = known;
                     draft.confirm = Some(true);
@@ -622,16 +635,24 @@ impl Session<'_> {
             })
         {
             if !lesson.returned {
-                self.dungeon.notice = format!(
+                let line = format!(
                     "The genie is already writing “{}”… keep playing.",
                     asked.words
                 );
+                if asked.knight != 1 {
+                    self.dungeon.shooter.say(angel_delve::wire::Event::Notice {
+                        hear: angel_delve::wire::Hear::Knight(asked.knight),
+                        text: line.clone(),
+                    });
+                }
+                self.dungeon.notice = line;
             }
             lesson.pick = Pick::Chosen;
             lesson.great = asked.great;
             lesson.steps = asked.steps;
             lesson.fills = asked.fills;
             lesson.target = asked.target;
+            lesson.spell = asked.spell;
             lesson.claim = Some(claim);
             lesson.persisted = false;
             self.dungeon.forge.looked = None;
@@ -648,6 +669,7 @@ impl Session<'_> {
             fills: asked.fills,
             making: asked.making.clone(),
             target: asked.target,
+            spell: asked.spell,
             ..Lesson::new(asked.knight, asked.words.clone())
         };
         if let Some(done) = completed {
@@ -665,10 +687,17 @@ impl Session<'_> {
             lesson.taught = true;
         }
         if !lesson.returned {
-            self.dungeon.notice = format!(
+            let line = format!(
                 "The genie takes “{}” away to write… keep playing.",
                 asked.words
             );
+            if asked.knight != 1 {
+                self.dungeon.shooter.say(angel_delve::wire::Event::Notice {
+                    hear: angel_delve::wire::Hear::Knight(asked.knight),
+                    text: line.clone(),
+                });
+            }
+            self.dungeon.notice = line;
         }
         lesson.claim = Some(claim);
         self.dungeon.forge.learning.push(lesson);
@@ -710,6 +739,12 @@ impl Session<'_> {
             .shooter
             .as_ref()
             .map(|run| run.seat_epochs.clone())
+            .unwrap_or_default();
+        let spell_scrolls: std::collections::BTreeSet<u32> = self
+            .dungeon
+            .shooter
+            .as_ref()
+            .map(|run| run.players.iter().filter(|(_, h)| h.offer.as_ref().is_some_and(|o| o.spell)).map(|(&id, _)| id).collect())
             .unwrap_or_default();
         let workspace = self.cx.workspace().to_path_buf();
         let library = crate::together_shooter::phrasebook::book();
@@ -762,6 +797,7 @@ impl Session<'_> {
                 workspace: Some(workspace.clone()),
                 library: Some(std::sync::Arc::clone(&library)),
                 target,
+                spell: spell_scrolls.contains(&player),
                 seat_epoch: epochs.get(&player).copied().unwrap_or(0),
                 ..Lesson::new(player, words.clone())
             });
@@ -1015,6 +1051,9 @@ impl Session<'_> {
                 .unwrap_or_else(|| "A knight".to_string());
             lesson.brief =
                 grant_brief_for(&name, &lesson.words, lesson.making.as_ref(), lesson.target);
+            if lesson.spell {
+                lesson.brief.push_str(&spell_wish_note(&name));
+            }
             runners.send(crate::together_grants::Job {
                 id,
                 oracle: std::sync::Arc::clone(&oracle),
@@ -1562,6 +1601,12 @@ pub(super) fn sheet_note(sheets: &std::path::Path, name: &str) -> String {
 pub const SPELL_LINES: &str = "`cooldown <seconds>` with cast bolt|ring|meteor, or an area `cast <shape> <element> [size 1-3]` (shape wave|burst|cone|line|field|pillar|nova, element fire|frost|storm|poison|holy|arcane|earth), heal 5-100, ward 1-5, nova 10-120, summon N <swarm|guard|turret>";
 
 pub const AREA_WORDS: &str = "AREA MAGIC is a spell (`kind spell`, tiers `cooldown <seconds>; cast <shape> <element> [size 1-3]`) and is never a bolt: ice wave, frost wave, tidal wave `cast wave frost` · lava burst, fire burst, eruption, volcano `cast burst fire` · frost nova, ice nova, fire nova, holy nova, shockwave `cast nova frost|fire|holy|earth` · dragon breath, cone of flame, flamethrower, frost breath `cast cone fire|frost` · earthquake, fissure, tremor, shockwave through the ground `cast line earth` · lightning storm, thunderstorm `cast field storm` · blizzard `cast field frost` · poison cloud, miasma, stinking cloud `cast field poison` · pillar of light, holy smite, judgement, heaven's ray `cast pillar holy` · lightning strike, thunderbolt `cast pillar storm` · black hole, gravity well, vortex `cast burst arcane` · fire storm `cast field fire`. A wave rolls out along the aim and meets each foe once; a burst erupts at the aim and leaves a pool; a cone is held in front of them; a line cracks out along the aim; a field lingers at the aim and pulses; a pillar falls after a warning; a nova races out all round. Fire burns (pools keep burning), frost chills and, from size 2, freezes (frozen foes shatter when killed, and bosses only slow), storm arcs on between foes, poison poisons (a cloud lingers), holy strikes and mends the knights it covers, arcane drags foes in, earth shoves and stuns. Climb the tiers by size (1, 1, 2, 2, 3) and a shorter cooldown; the first tier is already real area magic.";
+
+fn spell_wish_note(name: &str) -> String {
+    format!(
+        "\n\nTHIS IS {name}'s SPELL WISH, the second floor's one great spell. Write the entry as a `kind spell` area spell (`cast <shape> <element> [size]`, or `cast meteor` for a falling star) whose shape and element ARE the thing their words name, drawn in its element's inks; never a held card, a weapon or a change to their shots. The game makes the great spell itself from your entry's cast: the biggest size, a blast on every foe in the room and a long recharge, on its own key."
+    )
+}
 
 pub const SUMMONS: &str = "swarm hunts the nearest monster and bursts (up to 6) · guard circles the knight and each catches one shot (up to 4) · turret stands and looses bolts (up to 2). The game raises a cooldown that is too short for that many.";
 

@@ -239,7 +239,7 @@ tier size 2 :: Bigger still.\n";
         println!("{shown}");
     }
     let (held, rest) = shown.split_once("YOUR WISHES").expect("the heading");
-    assert!(held.contains("HELD CARDS"), "it comes after the held cards");
+    assert!(held.contains("CARRYING"), "it comes after what the knight carries");
     let (own, stock) = rest.split_once("\nWISHES").expect("then the scroll's");
     assert!(own.contains("Bigger Arrows I") && own.contains("size 1"), "{own}");
     assert!(!stock.contains("Bigger Arrows"), "not in the stock list");

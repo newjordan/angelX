@@ -172,10 +172,7 @@ fn seed_eleven_floors_three_and_six_keep_six_companions_readable_on_real_ticks()
         run.enter_for_test(room);
         run.calm_for_test();
         run.enemies.clear();
-        let grid = Grid {
-            room: run.room(),
-            barred: run.barred(),
-        };
+        let grid = Grid { surface: run.room(), barred: run.barred(), bog: true };
         let at = (1..run.room().rows - 1)
             .flat_map(|row| {
                 (1..run.room().cols - 1).map(move |col| {
@@ -202,10 +199,7 @@ fn seed_eleven_floors_three_and_six_keep_six_companions_readable_on_real_ticks()
         }
         for _ in 0..180 {
             run.step(&BTreeMap::new());
-            let grid = Grid {
-                room: run.room(),
-                barred: run.barred(),
-            };
+            let grid = Grid { surface: run.room(), barred: run.barred(), bog: true };
             for (&owner, s) in &run.squire_field.companions {
                 let hero = &run.players[&owner];
                 assert_eq!(
@@ -250,10 +244,7 @@ fn separation_yields_to_walls_barred_doors_and_the_six_tile_leash() {
         }
         for _ in 0..180 {
             run.tick_company_squires();
-            let grid = Grid {
-                room: run.room(),
-                barred: run.barred(),
-            };
+            let grid = Grid { surface: run.room(), barred: run.barred(), bog: true };
             assert!(grid.barred);
             for (&owner, s) in &run.squire_field.companions {
                 let h = &run.players[&owner];
@@ -1025,10 +1016,7 @@ fn doorway_placement_uses_open_floor_and_home_clears_only_field_actors() {
     run.dungeon.rooms[run.at].set(5, 6, Tile::Wall);
     run.hireling_follows();
     let s = &run.squire_field.companions[&1];
-    let grid = Grid {
-        room: run.room(),
-        barred: run.barred(),
-    };
+    let grid = Grid { surface: run.room(), barred: run.barred(), bog: true };
     assert!(grid.clear(s.actor.x, s.actor.y, HERO_RADIUS, Mover::Hero));
     run.dungeon.depth = 0;
     run.company_squires_follow();

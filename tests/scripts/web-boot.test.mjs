@@ -186,7 +186,7 @@ function page({ wasm = 'loads' } = {}) {
   }
 }
 
-test('a hidden tab keeps the module idle once a second, and a visible one lets it go', async () => {
+test('a hidden tab keeps the module idle once a second, and a visible one lets it go until its frames stop', async () => {
   const p = page()
   await p.play()
   p.hide(true)
@@ -194,8 +194,14 @@ test('a hidden tab keeps the module idle once a second, and a visible one lets i
   p.turn(3000)
   assert.equal(p.game.idleCalls, 4)
   p.hide(false)
-  p.turn(3000)
-  assert.equal(p.game.idleCalls, 4)
+  p.turn(500)
+  assert.equal(p.game.idleCalls, 4, 'back in view, the once-a-second idle stops')
+  p.turn(2500)
+  assert.equal(
+    p.game.idleCalls,
+    14,
+    'visible with no frame for 600 ms (this page draws none): the stall guard idles every 250 ms',
+  )
 })
 
 test('a game that traps in a hidden tab stops the idle timer and does not wake it again', async () => {

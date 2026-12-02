@@ -2,7 +2,8 @@
 
 const VOICES = 6;
 const LATE_S = 0.25;
-const MUSIC_LEVEL = 0.15;
+const MUSIC_LEVEL = 0.50;
+const BARD_LEVEL = 1.4;
 const BARD = /^bard_[a-h]_(\d{3}|lull)$/;
 const BARD_REST = 'bard_rest';
 const BARD_VOICES = 3;
@@ -34,7 +35,7 @@ function remember(key, value) {
 }
 
 function makeSound(manifest) {
-  let ctx = null, master = null, musicGain = null, track = null, trackName = '';
+  let ctx = null, master = null, musicGain = null, bardGain = null, track = null, trackName = '';
   const buffers = new Map();
   let playingName = '', generation = 0, loading = null, retryTimer = null, retries = 0;
   let effectsGeneration = 0;
@@ -62,6 +63,9 @@ function makeSound(manifest) {
       musicGain = ctx.createGain();
       musicGain.gain.value = MUSIC_LEVEL;
       musicGain.connect(master);
+      bardGain = ctx.createGain();
+      bardGain.gain.value = BARD_LEVEL;
+      bardGain.connect(master);
       if (manifest[sliceName(BARD_SONGS[0], 0)]) setTimeout(warmSongs, 1500);
     }
     resume();
@@ -117,7 +121,7 @@ function makeSound(manifest) {
       while (songVoices.length >= BARD_VOICES) songVoices.shift().stop();
       const src = ctx.createBufferSource();
       src.buffer = buffer;
-      src.connect(master);
+      src.connect(bardGain);
       src.onended = () => {
         src.disconnect();
         const i = songVoices.indexOf(src);
@@ -207,6 +211,7 @@ function makeSound(manifest) {
     }
     stopLane();
     const gain = ctx.createGain();
+    gain.gain.value = BARD_LEVEL;
     gain.connect(master);
     lane = { song: letter, beat, at: null, heard: wall(), gain, sources: [] };
     loadSlice(name);

@@ -57,7 +57,7 @@ fn gate_run() -> Run {
 
 fn held(run: &Run, id: u32) {
     let h = &run.players[&id];
-    let grid = Grid { room: run.room(), barred: true };
+    let grid = Grid { surface: run.room(), barred: true, bog: true };
     let solid = |x: f32, y: f32| matches!(grid.tile_at(x, y), Tile::Wall | Tile::Block | Tile::Door);
     assert!(!solid(h.x, h.y), "centre in stone at {}, {}", h.x, h.y);
     let r = HERO_RADIUS * 0.7;
@@ -97,7 +97,7 @@ fn a_blink_stops_at_a_sealed_gate() {
         hero.blink = 8;
     }
     let room = &run.dungeon.rooms[run.at];
-    let grid = Grid { room, barred: true };
+    let grid = Grid { surface: room, barred: true, bog: true };
     blink(run.players.get_mut(&1).unwrap(), &grid);
     held(&run, 1);
 }
@@ -341,7 +341,7 @@ fn riding_shoulders_stops_at_a_sealed_gate() {
     run.players.insert(3, carrier);
     run.shoulders.stacks.insert(3, vec![1]);
     let room = &run.dungeon.rooms[run.at];
-    let grid = Grid { room, barred: true };
+    let grid = Grid { surface: room, barred: true, bog: true };
     run.shoulders.seat_riders(&grid, &mut run.players);
     held(&run, 1);
 }
@@ -364,7 +364,7 @@ fn setting_down_stops_at_a_sealed_gate() {
 fn open_spots_do_not_place_through_a_sealed_gate() {
     let run = gate_run();
     let spots = run.open_spots(run.at, inside(), 6);
-    let grid = Grid { room: run.room(), barred: true };
+    let grid = Grid { surface: run.room(), barred: true, bog: true };
     for (x, y) in spots {
         assert!(x + HERO_RADIUS < door_x() + 0.04, "spot outside at {x}, {y}");
         assert!(
@@ -419,7 +419,7 @@ fn a_boss_door_hold_stops_at_a_sealed_gate() {
     assert!(run.barred());
     let _ = run.boss_door_holds(1, 0);
     let h = &run.players[&1];
-    let grid = Grid { room: run.room(), barred: true };
+    let grid = Grid { surface: run.room(), barred: true, bog: true };
     assert!(
         !matches!(grid.tile_at(h.x, h.y), Tile::Wall | Tile::Block | Tile::Door),
         "held into stone at {}, {}",

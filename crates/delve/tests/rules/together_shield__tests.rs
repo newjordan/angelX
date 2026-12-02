@@ -237,7 +237,7 @@ fn a_beam_stops_at_a_raised_shield_and_spares_the_knight_behind() {
     run.join_seat(2, "Behind");
     let behind = run.players.get_mut(&2).unwrap();
     (behind.x, behind.y, behind.invulnerable) = (24.0, 16.5, 0);
-    let grid = Grid { room: run.room(), barred: false };
+    let grid = Grid { surface: run.room(), barred: false, bog: true };
     let aim = patterns::Aim {
         from: (24.0, 4.0),
         at: (24.0, 14.0),

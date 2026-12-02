@@ -47,7 +47,7 @@
       "half_cell_coverage": 6,
       "opaque_pixels": 84,
       "piece": 0,
-      "sha256": "bf627fd791d029c9775af7a4c2d5b078b624abdd5919dfa42fd1ced6e9de38f8",
+      "sha256": "3db59be9af4fe1f3eedafbaa2a7cc531cb740a4c5571a164894fa9701fdd86ab",
       "source_scale": 0.03663003663003663,
       "state": "dormant"
     },
@@ -66,7 +66,7 @@
       "half_cell_coverage": 6,
       "opaque_pixels": 85,
       "piece": 1,
-      "sha256": "ccd37bdf2d468b81939d27bda2618e39e995b8f61abf4b8ad699969ee629fc6b",
+      "sha256": "619eb98f3b46b37c5aad4d9dc6c2fd49154045fed9deb2e90d5fc9d072fe6785",
       "source_scale": 0.03663003663003663,
       "state": "dormant"
     },
@@ -85,7 +85,7 @@
       "half_cell_coverage": 6,
       "opaque_pixels": 86,
       "piece": 2,
-      "sha256": "e529a603b9a267e5d1d8dffa5b656fcc322cfc2ce9f78f5b0ade5fa3fd3585fe",
+      "sha256": "fd95c666c0c0801897464ebfb83905f11e936547dec36227656ed748eacbe638",
       "source_scale": 0.03663003663003663,
       "state": "lit"
     },
@@ -123,7 +123,7 @@
       "half_cell_coverage": 6,
       "opaque_pixels": 85,
       "piece": 4,
-      "sha256": "523aabc19183a07f13f460c505ad7fd80d50719c07324a3b30b55365e8797542",
+      "sha256": "6400ec2ad227a1baf520176db63c126dfc764a577da88b5b2a67923b1ed08f2d",
       "source_scale": 0.03663003663003663,
       "state": "lit"
     },
@@ -142,7 +142,7 @@
       "half_cell_coverage": 6,
       "opaque_pixels": 84,
       "piece": 0,
-      "sha256": "bf627fd791d029c9775af7a4c2d5b078b624abdd5919dfa42fd1ced6e9de38f8",
+      "sha256": "3db59be9af4fe1f3eedafbaa2a7cc531cb740a4c5571a164894fa9701fdd86ab",
       "source_scale": 0.03663003663003663,
       "state": "dormant"
     },
@@ -161,7 +161,7 @@
       "half_cell_coverage": 6,
       "opaque_pixels": 85,
       "piece": 1,
-      "sha256": "ccd37bdf2d468b81939d27bda2618e39e995b8f61abf4b8ad699969ee629fc6b",
+      "sha256": "619eb98f3b46b37c5aad4d9dc6c2fd49154045fed9deb2e90d5fc9d072fe6785",
       "source_scale": 0.03663003663003663,
       "state": "dormant"
     },
@@ -180,7 +180,7 @@
       "half_cell_coverage": 6,
       "opaque_pixels": 86,
       "piece": 2,
-      "sha256": "e529a603b9a267e5d1d8dffa5b656fcc322cfc2ce9f78f5b0ade5fa3fd3585fe",
+      "sha256": "fd95c666c0c0801897464ebfb83905f11e936547dec36227656ed748eacbe638",
       "source_scale": 0.03663003663003663,
       "state": "lit"
     },
@@ -218,7 +218,7 @@
       "half_cell_coverage": 6,
       "opaque_pixels": 85,
       "piece": 4,
-      "sha256": "523aabc19183a07f13f460c505ad7fd80d50719c07324a3b30b55365e8797542",
+      "sha256": "6400ec2ad227a1baf520176db63c126dfc764a577da88b5b2a67923b1ed08f2d",
       "source_scale": 0.03663003663003663,
       "state": "lit"
     }

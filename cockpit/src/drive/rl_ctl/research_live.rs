@@ -245,13 +245,17 @@ impl LiveResearch {
                 workspace,
                 notice.as_ref().unwrap_or(&out.advice),
             );
-            let existing = (!handoff && !warns)
+            let existing = (!handoff)
                 .then(|| {
                     history.iter().rev().find(|message| {
                         message.role == ChatRole::Harness
-                            && message.content.starts_with("⚠⡫⠁")
-                            && message.content.split_once('\n').map(|(_, data)| data)
-                                == turn.split_once('\n').map(|(_, data)| data)
+                            && if warns {
+                                message.content.as_ref() == turn
+                            } else {
+                                message.content.starts_with("⚠⡫⠁")
+                                    && message.content.split_once('\n').map(|(_, data)| data)
+                                        == turn.split_once('\n').map(|(_, data)| data)
+                            }
                     })
                 })
                 .flatten();

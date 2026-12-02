@@ -1,5 +1,67 @@
 # Wishes in the seat HUD
 
+## What a delve gives: 3 wishes, a super wish, and floor 2's spell wish
+
+The players, 2026-11-20: "have a super wish, 3 regular wishes, and a 'spell
+wish' that occurs only on the second floor. the spell wish should be a
+massive blast of some kind or a huge effect with a long cooldown, not
+something that effects your gun."
+
+| Wish | How many | When and where |
+| --- | --- | --- |
+| Plain wish | 3, at the delve's start | Any time in the delve, anywhere: T, or E at a genie's lamp. Spent by default. |
+| Super wish | 1, at the delve's start | The scroll's middle choice (**Super wish**, two steps up the ladder) while a plain wish is held: spent only when picked. With nothing else left it is the scroll's own. It also frees the genie on a full gauge. |
+| Spell wish | 1, on arriving on floor 2 | Floor 2 only, anywhere on it. Its scroll comes first (a shooting star's aside). It fades as the party leaves floor 2. |
+
+Floors no longer give wishes of their own (`overclass::FLOOR_WISHES` is 0;
+the genie freed gives one each floor below), and a floor's boss gives a
+wishmote, not a super wish. Found wishes (a fallen star's shard, the
+tavern lamp, the crossroads, a fairy's, the sky's gift) still add to the
+plain ones. A knight who joins a delve under way holds a start's three and
+a super, and on floor 2 its spell wish.
+
+**The spell wish** (`rules::spell_wish`) is never a ladder step and never a
+gift to the knight's shots. Its scroll offers: **Spell wish** (the words
+made a great spell, on its own key), **the genie's deal** (the same and a
+purse, filling no freedom), and **a plain wish instead** (one step up the
+words' ladder, the spell wish kept; the super wish instead when no plain one
+is held). A great spell is made by rule from the wish the words name, a
+known one or the entry the host's runners write for new words, whatever its
+kind: the entry's own area cast (shape and element) at the card checker's
+biggest size, or a falling star; with neither, the shape and element its
+words and name say (a bolt becomes a pillar, a ring a nova; default an
+arcane nova). Every great spell also strikes every foe in the room for 60
+(`nova 60`), a holy one mends its caster 40 besides, and it recharges in 60
+seconds. It goes in a spell slot (keys 1-4), checked by the card checker and
+`spell_wish::is_great` (a spell, a meteor or size-3 area, nova 40 or more,
+cooldown 45 s or more, no arm, guard or held effect); a card that is not is
+refused and the wish kept. New words are spent at the scroll (`Asked.spell`)
+and land as a great spell made of whatever entry comes back; if none does,
+the spell wish comes back (a plain wish, once floor 2 is behind). The host's
+brief for words said on a spell wish asks for the area spell they name.
+
+**On screen.** The party band shows each knight's wishes left as pips under
+their name: a gold diamond for each plain wish (one hollow for none; one pip
+and the count when a narrow card cannot fit them), the super wish's gold star
+(hollow once spent), and the spell wish's spark: grey on floor 1 while it is
+still to come, lit blue on floor 2 while held, hollow once said, gone below.
+The seat's own card adds the T key. The wish sign says **3 WISHES + A SUPER**
+as a delve starts and **A SPELL WISH** (`T: A GREAT SPELL, THIS FLOOR ONLY`)
+on arriving on floor 2; the seat's notice says the same. The scroll labels a
+spell wish's words **SPELL WISH:**, its held line counts `+ SPELL`, and a line
+under it says when the spell wish is: `FLOOR 2 BRINGS A SPELL WISH: A GREAT
+SPELL` on floor 1, `THE SPELL WISH IS FLOOR 2'S ALONE: SAY IT HERE` on floor
+2. The wish line's note reads `A spell wish: say a great spell. Floor 2 only`
+while it is held.
+
+Saved and on the wire: `Hero.spell_wish`, `Offer.spell`, `Asked.spell`,
+`Window.spell` and the scroll policy's `Facts.spell_wish` are serde-default
+fields left out while false, so old saves load and a quiet run writes
+nothing new; `genie::Take` gains `Super` and `Plain`. Guests read the band
+from the snapshot's knights and floor.
+
+## Before 2026-11-20
+
 The count is the knight's current **phrasebook window allowance**: 1 when
 `Run::can_wish(id)` is true, otherwise 0. Each room clear and Sanctuary entry
 opens a window with one wish per living knight. A fight closes it. Unused
@@ -62,7 +124,7 @@ words and a knight still being made wait for the pick, as before.
 Every sealed wish fills the party's freedom gauge (`Genie::freedom`, out of
 100) by its grade and the tier it reached, double for a super wish. Full, a
 knight with a super wish may say "I wish the genie were free": every knight
-sees him freed, and from then on every floor gives three wishes. Old saves
+sees him freed, and from then on every floor below gives each knight a wish. Old saves
 load with an empty gauge and no scroll open.
 
 The window and the browser draw the scroll over the knight's own view

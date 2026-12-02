@@ -47,6 +47,7 @@ fn the_start_is_lamps_then_green_then_gone() {
 #[test]
 fn a_wreck_is_written_down_and_holds_the_room() {
     let mut run = racing(Course::Griffin, 2);
+    run.set_away(2, true);
     let t = r3::track(Course::Griffin);
     place(&mut run, 1, t.posts[1] + 22.0 - 9.0, -2.5, 0.0, 10.0);
     place(&mut run, 2, t.posts[1] + 22.0 - 30.0, 3.0, 0.0, 10.0);
@@ -62,7 +63,7 @@ fn a_wreck_is_written_down_and_holds_the_room() {
     let wreck = race.show.of(Kind::Wreck, race.t).find(|f| f.seat == 1).expect("the spire was met");
     assert_eq!(wreck.wreck, Wreck::Tumble);
     assert!(wreck.weight >= crate::rules::juice::Weight::Crushing, "a griffin at pace hits hard: {:?}", wreck.weight);
-    assert!(held || run.hitstop.left > 0, "a hard wreck holds the room a moment");
+    assert!(held || run.hitstop.left > 0, "alone, a hard wreck holds the room a moment");
     let before = frame(&run, 1);
     race_mut(&mut run).show.fx.clear();
     assert_ne!(before, frame(&run, 1), "the wreck's own effects are in the picture");

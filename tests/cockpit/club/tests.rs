@@ -590,6 +590,96 @@ fn carbon_seats_gemini_4_carbon_from_the_gemini_key() {
 }
 
 #[test]
+fn gemini_4_seats_carbon_hydrogen_and_neon_from_the_gemini_key() {
+    let _guard = env_lock();
+    let _scope = ScopedEnv::set("ANGEL_API_CLUBS", "carbon");
+    let _angel_key = ScopedEnv::unset("ANGEL_CARBON_KEY");
+    let _key = ScopedEnv::set("GEMINI_API_KEY", "test-key");
+    let _model = ScopedEnv::unset("ANGEL_CARBON_MODEL");
+    let _url = ScopedEnv::unset("ANGEL_CARBON_URL");
+
+    for model in ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"] {
+        assert_eq!(static_model_window(model), Some((1_048_576, false)));
+    }
+
+    let links = optional_carbon_http_clubs();
+    let routes = links
+        .iter()
+        .map(|(alias, club, _)| (alias.as_str(), club.model_identity().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        routes,
+        vec![
+            ("carbon", "gemini-4-carbon".to_string()),
+            ("gemini-4-hydrogen", "gemini-4-hydrogen".to_string()),
+            ("gemini-4-neon", "gemini-4-neon".to_string()),
+        ]
+    );
+    for (_, club, _) in &links {
+        assert_eq!(club.env_namespace(), Some("CARBON"));
+        assert!(is_sota_label(club.label()));
+    }
+
+    let mut meta = Vec::new();
+    let mut agents = vec![direct_sota_agent(0, &links, &mut meta)];
+    assert!(
+        meta.is_empty(),
+        "Gemini 4 seats are chosen by name, never auto-elected"
+    );
+    assert_eq!(resolve_driver(&mut agents, "carbon"), Some(0));
+    assert_eq!(agents[0].active, 0);
+    assert_eq!(resolve_driver(&mut agents, "gemini-4-carbon"), Some(0));
+    assert_eq!(agents[0].active, 0);
+    assert_eq!(resolve_driver(&mut agents, "hydrogen"), Some(0));
+    assert_eq!(agents[0].active, 1);
+    assert_eq!(agents[0].slots[1].club.label(), "gemini-4-hydrogen");
+    assert_eq!(resolve_driver(&mut agents, "neon"), Some(0));
+    assert_eq!(agents[0].active, 2);
+    assert_eq!(agents[0].slots[2].club.label(), "gemini-4-neon");
+    assert_eq!(resolve_driver(&mut agents, "Gemini 4 Neon"), Some(0));
+    assert_eq!(agents[0].active, 2);
+
+    // Pinning ANGEL_CARBON_MODEL to neon deduplicates the neon sibling.
+    let _pinned = ScopedEnv::set("ANGEL_CARBON_MODEL", "gemini-4-neon");
+    let pinned = optional_carbon_http_clubs();
+    let pinned_routes = pinned
+        .iter()
+        .map(|(alias, club, _)| (alias.as_str(), club.model_identity().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pinned_routes,
+        vec![
+            ("carbon", "gemini-4-neon".to_string()),
+            ("gemini-4-carbon", "gemini-4-carbon".to_string()),
+            ("gemini-4-hydrogen", "gemini-4-hydrogen".to_string()),
+        ]
+    );
+    let mut pinned_agents = vec![direct_sota_agent(0, &pinned, &mut Vec::new())];
+    assert_eq!(resolve_driver(&mut pinned_agents, "neon"), Some(0));
+    assert_eq!(pinned_agents[0].active, 0);
+    assert_eq!(resolve_driver(&mut pinned_agents, "gemini-4-carbon"), Some(0));
+    assert_eq!(pinned_agents[0].active, 1);
+    drop(_pinned);
+
+    // `ANGEL_API_CLUBS=gemini` enables the same Gemini 4 family.
+    let _gemini_scope = ScopedEnv::set("ANGEL_API_CLUBS", "gemini");
+    assert_eq!(optional_carbon_http_clubs().len(), 3);
+    drop(_gemini_scope);
+
+    // Excluded when allowlist omits both carbon and gemini.
+    let _other = ScopedEnv::set("ANGEL_API_CLUBS", "deepseek");
+    assert!(optional_carbon_http_clubs().is_empty());
+    drop(_other);
+
+    // All three Gemini aliases stay outside MoA.
+    assert!(is_gemini_seat_alias("carbon"));
+    assert!(is_gemini_seat_alias("gemini-4-carbon"));
+    assert!(is_gemini_seat_alias("gemini-4-hydrogen"));
+    assert!(is_gemini_seat_alias("gemini-4-neon"));
+    assert!(!is_gemini_seat_alias("deepseek"));
+}
+
+#[test]
 fn stream_keeps_a_tool_calls_extra_content() {
     let mut acc = StreamAccumulator::default();
     let sig = serde_json::json!({ "google": { "thought_signature": "c2ln" } });
@@ -3092,7 +3182,7 @@ fn zai_https_handshake_uses_the_host_trust_store() {
 
 #[test]
 #[ignore = "live, metered GLM completion/tool-call probe; run explicitly during provider incidents"]
-fn live_glm_53_and_flash_stream_and_call_tools_through_http_club() {
+fn live_glm_models_stream_and_call_tools_through_http_club() {
     fn local_env_value(name: &str) -> Option<String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.angel.env");
         let contents = std::fs::read_to_string(path).ok()?;
@@ -3121,7 +3211,14 @@ fn live_glm_53_and_flash_stream_and_call_tools_through_http_club() {
     let key = local_env_value("ANGEL_GLM_KEY")
         .filter(|value| !value.contains("${"))
         .or_else(|| local_env_value("ZAI_API_KEY"))
-        .expect("live GLM probe needs ANGEL_GLM_KEY or ZAI_API_KEY in .angel.env");
+        .or_else(|| {
+            std::env::var("ZAI_API_KEY")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .expect(
+            "live GLM probe needs ANGEL_GLM_KEY or ZAI_API_KEY in .angel.env or the environment",
+        );
     let url = local_env_value("ANGEL_GLM_URL")
         .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
         .unwrap_or_else(|| "https://api.z.ai/api/coding/paas/v4".to_string());
@@ -3137,7 +3234,7 @@ fn live_glm_53_and_flash_stream_and_call_tools_through_http_club() {
         }),
     };
 
-    for model in ["glm-5.3", "glm-5.3-flash"] {
+    for model in ["glm-5.3", "glm-5.4", "glm-5.3-flash"] {
         let club = HttpClub::new("glm", &url, model, Some(key.clone()));
         let started = Instant::now();
         let mut first_delta = None;
@@ -3407,7 +3504,7 @@ fn glm_catalog_lists_current_and_previous_models_without_duplicates() {
 
     assert_eq!(
         GLM_API_MODEL_OPTIONS,
-        &["glm-5.3", "glm-5.3-flash", "glm-5.2"]
+        &["glm-5.3", "glm-5.4", "glm-5.3-flash", "glm-5.2"]
     );
     assert_eq!(resolve_glm_model_alias("glm-flash"), "glm-5.3-flash");
     assert_eq!(resolve_glm_model_alias("GLM-5.3-Flash"), "glm-5.3-flash");
@@ -3416,9 +3513,17 @@ fn glm_catalog_lists_current_and_previous_models_without_duplicates() {
         "private/glm-next"
     );
     assert_eq!(
-        static_model_window("glm-5.3-flash"),
-        Some((1_000_000, true))
+        resolve_glm_model_alias("glm-5.4"),
+        "glm-5.4",
+        "the newest model needs no alias: its id passes through as sent"
     );
+    for model in GLM_API_MODEL_OPTIONS {
+        assert_eq!(
+            static_model_window(model),
+            Some((1_000_000, true)),
+            "{model}"
+        );
+    }
     let links = optional_glm_http_clubs();
     let routes = links
         .iter()
@@ -3428,6 +3533,7 @@ fn glm_catalog_lists_current_and_previous_models_without_duplicates() {
         routes,
         vec![
             ("glm", "glm-5.3".to_string()),
+            ("glm-5.4", "glm-5.4".to_string()),
             ("glm-5.3-flash", "glm-5.3-flash".to_string()),
             ("glm-5.2", "glm-5.2".to_string()),
         ]
@@ -3435,20 +3541,22 @@ fn glm_catalog_lists_current_and_previous_models_without_duplicates() {
 
     unsafe { std::env::set_var("ANGEL_GLM_MODEL", "glm-5.2") };
     let pinned = optional_glm_http_clubs();
-    assert_eq!(pinned.len(), 3);
+    assert_eq!(pinned.len(), 4);
     assert_eq!(pinned[0].0, "glm");
     assert_eq!(pinned[0].1.model_identity().as_deref(), Some("glm-5.2"));
     assert_eq!(pinned[1].0, "glm-5.3");
     assert_eq!(pinned[1].1.model_identity().as_deref(), Some("glm-5.3"));
-    assert_eq!(pinned[2].0, "glm-5.3-flash");
+    assert_eq!(pinned[2].0, "glm-5.4");
+    assert_eq!(pinned[2].1.model_identity().as_deref(), Some("glm-5.4"));
+    assert_eq!(pinned[3].0, "glm-5.3-flash");
     assert_eq!(
-        pinned[2].1.model_identity().as_deref(),
+        pinned[3].1.model_identity().as_deref(),
         Some("glm-5.3-flash")
     );
 
     unsafe { std::env::set_var("ANGEL_GLM_MODEL", "glm-flash") };
     let flash_pin = optional_glm_http_clubs();
-    assert_eq!(flash_pin.len(), 3);
+    assert_eq!(flash_pin.len(), 4);
     assert_eq!(flash_pin[0].0, "glm");
     assert_eq!(flash_pin[0].1.label(), "glm-5.3-flash");
     assert_eq!(
@@ -3456,7 +3564,25 @@ fn glm_catalog_lists_current_and_previous_models_without_duplicates() {
         Some("glm-5.3-flash")
     );
     assert_eq!(flash_pin[1].0, "glm-5.3");
-    assert_eq!(flash_pin[2].0, "glm-5.2");
+    assert_eq!(flash_pin[2].0, "glm-5.4");
+    assert_eq!(flash_pin[3].0, "glm-5.2");
+
+    unsafe { std::env::set_var("ANGEL_GLM_MODEL", "glm-5.4") };
+    let newest_pin = optional_glm_http_clubs();
+    let pinned_routes = newest_pin
+        .iter()
+        .map(|(alias, club, _)| (alias.as_str(), club.model_identity().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pinned_routes,
+        vec![
+            ("glm", "glm-5.4".to_string()),
+            ("glm-5.3", "glm-5.3".to_string()),
+            ("glm-5.3-flash", "glm-5.3-flash".to_string()),
+            ("glm-5.2", "glm-5.2".to_string()),
+        ],
+        "a glm-5.4 pin de-duplicates from its catalog sibling: one route carries it, not two"
+    );
 }
 
 #[test]
@@ -5553,8 +5679,10 @@ fn glm_official_route_sends_model_card_output_budget() {
     resync_max_tokens_env_from_env();
     for (base, model) in [
         ("https://api.z.ai/api/coding/paas/v4", "glm-5.3"),
+        ("https://api.z.ai/api/coding/paas/v4", "glm-5.4"),
         ("https://api.z.ai/api/paas/v4", "glm-5.3-flash"),
         ("https://open.bigmodel.cn/api/paas/v4", "GLM-5.3"),
+        ("https://open.bigmodel.cn/api/paas/v4", "GLM-5.4"),
     ] {
         let club = HttpClub::new("glm-probe", base, model, None).sota_tuned();
         let body = club
@@ -6891,12 +7019,113 @@ fn glm_53_locked_ladder_keeps_max_after_a_glm_52_query() {
         "glm-5.3-flash",
         None,
     );
+    let glm54 = HttpClub::new(
+        "glm-5.4",
+        "https://api.z.ai/api/coding/paas/v4",
+        "glm-5.4",
+        None,
+    );
     assert_eq!(glm52.reasoning_levels(), vec!["none", "high"]);
     assert!(glm52.set_reasoning_effort("max").is_none());
     assert_eq!(glm53.reasoning_levels(), vec!["low", "high", "max"]);
     assert_eq!(flash.reasoning_levels(), vec!["low", "high", "max"]);
+    assert_eq!(glm54.reasoning_levels(), vec!["low", "high", "max"]);
     assert_eq!(glm53.set_reasoning_effort("max").as_deref(), Some("max"));
     assert_eq!(flash.set_reasoning_effort("max").as_deref(), Some("max"));
+    assert_eq!(glm54.set_reasoning_effort("max").as_deref(), Some("max"));
+}
+
+#[test]
+fn glm_54_keeps_thinking_enabled_and_idles_at_low() {
+    let _guard = env_lock();
+    let _dialect = ScopedEnv::unset("ANGEL_GLM_REASONING_DIALECT");
+    let _per_club = ScopedEnv::unset("ANGEL_GLM_REASONING_EFFORT");
+    let _global = ScopedEnv::unset("ANGEL_REASONING_EFFORT");
+    let _default = ScopedEnv::unset("ANGEL_GLM_THINKING_DEFAULT");
+    resync_reasoning_effort_env_from_env();
+    let club = HttpClub::new(
+        "glm-5.4",
+        "https://api.z.ai/api/coding/paas/v4",
+        "glm-5.4",
+        None,
+    );
+    let body = club
+        .build_body(&[ChatMsg::user("hi")], &[], false)
+        .expect("build body");
+    assert_eq!(body["thinking"], serde_json::json!({ "type": "enabled" }));
+    assert_eq!(
+        body["clear_thinking"],
+        serde_json::json!(true),
+        "kept thinking is GLM-5.4's own default; angelX spells out the clearing it was built on"
+    );
+    assert_eq!(
+        body["reasoning_effort"],
+        serde_json::json!("low"),
+        "glm-5.4 idles on its lightest rung, the one that measured 0 reasoning tokens: {body}"
+    );
+    let body = club
+        .build_body_with_effort(&[ChatMsg::user("hi")], &[], false, Some("NONE"))
+        .expect("build body");
+    assert_eq!(
+        body["thinking"],
+        serde_json::json!({ "type": "enabled" }),
+        "z.ai takes `disabled` from glm-5.4 and thinks anyway, so `none` is the lightest rung: {body}"
+    );
+    assert_eq!(body["reasoning_effort"], serde_json::json!("low"));
+    for rung in ["high", "max"] {
+        let body = club
+            .build_body_with_effort(&[ChatMsg::user("hi")], &[], false, Some(rung))
+            .expect("build body");
+        assert_eq!(body["thinking"], serde_json::json!({ "type": "enabled" }));
+        assert_eq!(body["reasoning_effort"], serde_json::json!(rung));
+    }
+}
+
+#[test]
+fn glm_preserved_thinking_replays_reasoning_and_clears_false() {
+    let _guard = env_lock();
+    let _dialect = ScopedEnv::unset("ANGEL_GLM_REASONING_DIALECT");
+    let _per_club = ScopedEnv::unset("ANGEL_GLM_REASONING_EFFORT");
+    let _global = ScopedEnv::unset("ANGEL_REASONING_EFFORT");
+    let _preserved = ScopedEnv::set("ANGEL_GLM_PRESERVED_THINKING", "1");
+    resync_reasoning_effort_env_from_env();
+    let club = HttpClub::new(
+        "glm-5.3-flash",
+        "https://api.z.ai/api/coding/paas/v4",
+        "glm-5.3-flash",
+        None,
+    )
+    .with_provider_contract(ProviderContract::Glm);
+
+    let mut asst = ChatMsg::assistant_calls(vec![ToolCall {
+        id: "call_1".into(),
+        name: "read_file".into(),
+        args: serde_json::json!({"path": "/app/a.py"}),
+    }]);
+    asst.private_reasoning = Some("step-by-step trace".into());
+    let msgs = vec![
+        ChatMsg::user("inspect /app/a.py"),
+        asst,
+        ChatMsg::tool("call_1", "print(42)"),
+    ];
+    let tools = vec![ToolDef {
+        name: "read_file".into(),
+        description: "read".into(),
+        params: serde_json::json!({"type": "object"}),
+    }];
+    let body = club
+        .build_body_with_effort(&msgs, &tools, true, Some("max"))
+        .expect("build body");
+    assert_eq!(
+        body["thinking"],
+        serde_json::json!({ "type": "enabled", "clear_thinking": false })
+    );
+    assert_eq!(body["clear_thinking"], serde_json::json!(false));
+    assert_eq!(body["reasoning_effort"], serde_json::json!("max"));
+    assert_eq!(
+        body["messages"][1]["reasoning_content"],
+        serde_json::json!("step-by-step trace")
+    );
 }
 
 #[test]
@@ -8502,4 +8731,210 @@ fn reordered_cheap_generation_cannot_expand_the_native_pool() {
     }
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn glm_sampling_overrides_apply_only_to_glm_provider_route() {
+    let _guard = env_lock();
+    let _temp = ScopedEnv::set("ANGEL_GLM_TEMPERATURE", "0.6");
+    let _top_p = ScopedEnv::set("ANGEL_GLM_TOP_P", "0.95");
+
+    let glm = HttpClub::new(
+        "glm",
+        "https://api.z.ai/api/coding/paas/v4",
+        "glm-5.3-flash",
+        Some("test-key".to_string()),
+    );
+    let body = glm
+        .build_body(&[ChatMsg::user("hi")], &[], true)
+        .expect("GLM body builds");
+    assert_eq!(body.get("temperature").and_then(|v| v.as_f64()), Some(0.6));
+    assert_eq!(body.get("top_p").and_then(|v| v.as_f64()), Some(0.95));
+
+    let ds = HttpClub::new(
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        "deepseek-flash",
+        Some("test-key".to_string()),
+    );
+    let ds_body = ds
+        .build_body(&[ChatMsg::user("hi")], &[], true)
+        .expect("DeepSeek body builds");
+    assert!(ds_body.get("temperature").is_none());
+    assert!(ds_body.get("top_p").is_none());
+}
+
+#[test]
+fn glm_reasoning_repetition_loop_detector_catches_spirals_without_false_positives() {
+    // Non-repeating math derivation > 20 KiB must never trigger.
+    let mut derivation = String::new();
+    for i in 0..320 {
+        derivation.push_str(&format!(
+            "Step {i}: checking eigenvalue lambda_{i} = {:.6} and residual norm {:.4e} against row {}.\n",
+            (i as f64) * 1.37123,
+            1e-3 / ((i + 1) as f64),
+            i % 30
+        ));
+    }
+    assert!(derivation.len() > 20_000);
+    assert!(!http::detect_reasoning_repetition_loop(&derivation));
+
+    // Verbatim repetition spiral > 16 KiB must trigger immediately.
+    let mut spiral = "Initial normal thinking before getting stuck.\n".repeat(400);
+    let stuck_phrase = "Wait, let me re-verify the sign of row k in the ReLU critical point equation because maybe we flipped the sign. ";
+    for _ in 0..20 {
+        spiral.push_str(stuck_phrase);
+    }
+    assert!(spiral.len() > 16_384);
+    assert!(http::detect_reasoning_repetition_loop(&spiral));
+}
+
+#[test]
+fn kimi_k3_replays_reasoning_and_declares_vision_modalities() {
+    let kimi = HttpClub::new(
+        "kimi-k3",
+        "https://api.moonshot.ai/v1",
+        "kimi-k3",
+        Some("test-key".to_string()),
+    )
+    .with_env_namespace("KIMI");
+    let meta = kimi.route_metadata();
+    assert_eq!(meta.input_modalities, vec!["text", "image"]);
+
+    let mut asst = ChatMsg::assistant_calls(vec![ToolCall {
+        id: "call_1".into(),
+        name: "shell".into(),
+        args: serde_json::json!({"command": "ls"}),
+    }]);
+    asst.private_reasoning = Some(Arc::<str>::from("inspect workspace first"));
+    let messages = vec![
+        ChatMsg::user("check /app"),
+        asst,
+        ChatMsg::tool("call_1", "ok"),
+    ];
+    let tools = vec![ToolDef {
+        name: "shell".into(),
+        description: "run shell".into(),
+        params: serde_json::json!({"type": "object"}),
+    }];
+    let body = kimi
+        .build_body(&messages, &tools, true)
+        .expect("Kimi K3 body builds");
+    assert_eq!(
+        body["messages"][1]["reasoning_content"].as_str(),
+        Some("inspect workspace first")
+    );
+    assert!(
+        kimi.reasoning_levels().iter().any(|lvl| lvl == "max"),
+        "Kimi K3 must advertise max reasoning effort"
+    );
+    let or_kimi = HttpClub::new(
+        "kimi",
+        "https://openrouter.ai/api/v1",
+        "moonshotai/kimi-k3",
+        Some("test-key".to_string()),
+    );
+    assert_eq!(or_kimi.route_metadata().input_modalities, vec!["text", "image"]);
+    assert!(
+        or_kimi.reasoning_levels().iter().any(|lvl| lvl == "max"),
+        "OpenRouter Kimi K3 must advertise max reasoning effort"
+    );
+    let or_body = or_kimi
+        .build_body(&messages, &tools, true)
+        .expect("OpenRouter Kimi K3 body builds");
+    assert_eq!(
+        or_body["messages"][1]["reasoning_content"].as_str(),
+        Some("inspect workspace first")
+    );
+}
+
+#[test]
+fn meta_muse_supports_max_effort_and_vision_modalities() {
+    assert!(discovery::META_REASONING_LEVELS.contains(&"max"));
+    for id in [
+        "muse-spark-open",
+        "meta/muse-spark-open",
+        "accounts/fireworks/models/muse-spark-open",
+    ] {
+        assert_eq!(
+            static_model_input_modalities(id),
+            Some(&["text", "image"][..]),
+            "{id}"
+        );
+        assert_eq!(static_model_window(id), Some((1_000_000, true)), "{id}");
+    }
+    assert_eq!(
+        static_model_window("muse-spark-1.3-contributor"),
+        Some((1_000_000, true))
+    );
+    let or_muse = HttpClub::new(
+        "meta",
+        "https://openrouter.ai/api/v1",
+        "meta/muse-spark-open",
+        Some("test-key".to_string()),
+    );
+    assert_eq!(or_muse.route_metadata().input_modalities, ["text", "image"]);
+    assert!(
+        or_muse
+            .reasoning_levels()
+            .iter()
+            .any(|lvl| lvl == "xhigh"),
+        "OpenRouter muse-spark-open must advertise xhigh effort"
+    );
+    assert!(
+        or_muse.reasoning_levels().iter().any(|lvl| lvl == "max"),
+        "OpenRouter muse-spark-open must advertise max effort"
+    );
+    let mut asst = ChatMsg::assistant_calls(vec![ToolCall {
+        id: "call_m1".into(),
+        name: "shell".into(),
+        args: serde_json::json!({"command": "ls"}),
+    }]);
+    asst.private_reasoning = Some(Arc::<str>::from("check files before editing"));
+    let messages = vec![
+        ChatMsg::user("inspect /app"),
+        asst,
+        ChatMsg::tool("call_m1", "ok"),
+    ];
+    let tools = vec![ToolDef {
+        name: "shell".into(),
+        description: "run shell".into(),
+        params: serde_json::json!({"type": "object"}),
+    }];
+    let body = or_muse
+        .build_body(&messages, &tools, true)
+        .expect("OpenRouter muse-spark-open body builds");
+    assert_eq!(
+        body["messages"][1]["reasoning_content"].as_str(),
+        Some("check files before editing")
+    );
+}
+
+#[test]
+fn glm_clean_seat_omits_competition_loop_and_caveman_pages() {
+    let _guard = env_lock();
+    let _clean = ScopedEnv::set("ANGEL_GLM_CLEAN_SEAT", "1");
+    let _intro = ScopedEnv::set("ANGEL_BOOK_INTRO", "1");
+    let glm = HttpClub::new(
+        "glm",
+        "https://api.z.ai/api/coding/paas/v4",
+        "glm-5.3-flash",
+        Some("test-key".to_string()),
+    )
+    .with_provider_contract(ProviderContract::Glm);
+    let tools = vec![ToolDef {
+        name: "read_file".into(),
+        description: "read".into(),
+        params: serde_json::json!({"type": "object"}),
+    }];
+    let messages = vec![
+        ChatMsg::system("⠽⠉⠍⠁"),
+        ChatMsg::user("fix bug"),
+    ];
+    let body = glm
+        .build_body(&messages, &tools, true)
+        .expect("GLM clean seat body builds");
+    let sys = body["messages"][0]["content"].as_str().unwrap_or("");
+    assert!(!sys.contains("competition loop"), "competition boilerplate should be stripped: {sys}");
+    assert!(!sys.contains("caveman line"), "caveman preamble rule should be stripped: {sys}");
 }

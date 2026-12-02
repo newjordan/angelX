@@ -44,6 +44,8 @@ pub mod ore_threats;
 pub mod bounties;
 pub mod bowcountry;
 pub mod cards;
+/// What a knight carries, in plain words, for the Tab sheet.
+pub mod carrying;
 /// The house's private table: rude wishes granted as asked. Dev's alone,
 /// never in the public tree (`build.rs`).
 #[cfg(private_table)]
@@ -104,6 +106,7 @@ pub mod gantry;
 pub mod goods;
 pub mod gear;
 pub mod guide;
+pub mod flask;
 pub mod hazards;
 mod hell;
 mod hero;
@@ -145,6 +148,8 @@ pub mod stockyard;
 pub mod stir;
 pub mod deep_raid;
 pub mod quarrying;
+pub mod timber;
+pub mod ecology;
 pub mod builder_input;
 pub mod builder_rig;
 pub mod kingdom_gear;
@@ -179,6 +184,7 @@ pub mod genie;
 pub mod cosmetic_wish;
 pub mod freedom;
 pub mod starfall;
+pub mod spell_wish;
 pub mod rewards;
 pub mod pastimes;
 pub mod crossroads;
@@ -387,7 +393,12 @@ pub(crate) fn stand_apart(count: f32) -> f32 {
     if count > 4.0 { 3.0 * 2.4 / (count - 1.0) } else { 2.4 }
 }
 pub const HERO_RADIUS: f32 = 0.42;
-const HERO_SPEED: f32 = 13.0;
+pub const HERO_SPEED: f32 = 13.0;
+/// Ticks one being takes to cross one tile — the one shared leg pace,
+/// derived from `HERO_SPEED` so the rooms (float walkers) and the caves
+/// (grid steppers) can never drift apart again. See `rules::CELL_CROSS_TICKS`.
+pub const TICKS_PER_TILE: f32 = TILE_UNITS / (HERO_SPEED * DT);
+pub const CELL_CROSS_TICKS: u32 = TICKS_PER_TILE.round().max(1.0) as u32;
 /// The dodge roll: a short tumble, untouchable throughout, then a rearm.
 pub const ROLL_TICKS: u32 = 10;
 const ROLL_SPEED: f32 = 27.0;
@@ -568,6 +579,10 @@ pub struct Input {
     /// when unpressed, so an older host reads the rest.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cycle: bool,
+    /// The flask key (B): its press drinks the knight's own flask
+    /// (`flask`). Left out when unpressed, so an older host reads the rest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flask: bool,
     /// A fresh key press dismisses only this seat’s transition picture.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_plate: bool,
@@ -1485,6 +1500,15 @@ define_run! {
     /// The last card taken or played, by whom and when, for the notice line.
     #[serde(default)]
     pub found: Option<(u64, u32, String)>,
+    /// Each knight's last take, said on their own screen: the tick, the
+    /// line ("took X") and in plain words what it does. One a knight, so a
+    /// friend's take never covers yours.
+    #[serde(default)]
+    pub took: BTreeMap<u32, (u64, String, String)>,
+    /// Knights told once that dash rides the lift (on the run, not a layer's
+    /// field: the hint is said inside whichever layer is stepped).
+    #[serde(skip)]
+    pub(crate) lift_told: std::collections::BTreeSet<u32>,
     /// Moments the chorus may speak about, drained by the cockpit.
     #[serde(
         default,
@@ -1627,6 +1651,14 @@ define_run! {
     /// The last floor closed: its results, as the plate shows them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_results: Option<floor_stats::Results>,
+    /// The tick the party came down onto this floor: five minutes on, while
+    /// the guardian is still unfound, an arrow points every seat its way
+    /// (`guide::boss_way`). 0 for an old save's floor: its clock starts at
+    /// the next tick (`guide::keep_floor_clock`). Always written, so the
+    /// run's tree keeps its shape when it is first set (a field that comes
+    /// and goes moves every field after it in a delta).
+    #[serde(default)]
+    pub floor_began: u64,
     /// Wishes just granted: to which knight, and when.
     #[serde(default)]
     pub boons: Vec<(u32, u64)>,
@@ -1784,7 +1816,7 @@ pub fn mix(mut h: u64) -> u64 {
 
 /// Who is moving, for what stops them.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mover {
+pub enum Mover {
     Hero,
     Walker,
     Flier,
@@ -1793,19 +1825,54 @@ enum Mover {
     Wader,
 }
 
-/// The current room's tiles as movement and shots see them.
+/// One traversable ground the shared mover can walk: a room's tiles or a
+/// cave field's cells. This is the seam that makes the rooms and the caves
+/// the same game — both feed [`Grid::slide`].
+pub trait Surface {
+    /// The tile under `(x, y)` in walking units (`TILE_UNITS` per tile).
+    fn tile(&self, x: f32, y: f32) -> Tile;
+    /// The room this surface is, when it is one.
+    fn as_room(&self) -> Option<&Room> {
+        None
+    }
+    /// Where a mover is wedged in stone and must be drawn toward open
+    /// ground (rooms use the room's middle; caves have none).
+    fn unstick(&self) -> Option<(f32, f32)> {
+        None
+    }
+}
+
+impl Surface for Room {
+    fn tile(&self, x: f32, y: f32) -> Tile {
+        let col = ((x / TILE_UNITS).floor() as i32).clamp(0, self.cols as i32 - 1);
+        let row = ((y / TILE_UNITS).floor() as i32).clamp(0, self.rows as i32 - 1);
+        self.tile(col, row)
+    }
+    fn unstick(&self) -> Option<(f32, f32)> {
+        Some((self.cols as f32 * TILE_UNITS / 2.0, self.rows as f32 * TILE_UNITS / 2.0))
+    }
+    fn as_room(&self) -> Option<&Room> {
+        Some(self)
+    }
+}
+
+/// The current ground as movement and shots see it: one shared mover over
+/// any [`Surface`] (a room's tiles or a cave's cells).
 pub struct Grid<'a> {
-    room: &'a Room,
+    surface: &'a dyn Surface,
     barred: bool,
+    bog: bool,
 }
 
 impl Grid<'_> {
+    /// The room this grid walks, when it walks one (rooms and their
+    /// denizens; a cave field has none).
+    pub fn room(&self) -> &Room {
+        self.surface.as_room().expect("a cave field is not a room")
+    }
+
     fn tile_at(&self, x: f32, y: f32) -> Tile {
-        // Off the edge reads as the edge tile, so an open doorway lets a
-        // knight step through it and out of the room.
-        let col = ((x / TILE_UNITS).floor() as i32).clamp(0, self.room.cols as i32 - 1);
-        let row = ((y / TILE_UNITS).floor() as i32).clamp(0, self.room.rows as i32 - 1);
-        self.room.tile(col, row)
+        self.surface.tile(x, y)
     }
 
     fn open(&self, x: f32, y: f32, mover: Mover) -> bool {
@@ -1826,7 +1893,8 @@ impl Grid<'_> {
     /// Move with wall sliding, one axis at a time. Feet in the bog go at
     /// `swamp::BOG_PACE`; wings and the swamp's own waders do not.
     fn slide(&self, (x, y): (f32, f32), (dx, dy): (f32, f32), r: f32, mover: Mover) -> (f32, f32) {
-        let (dx, dy) = if matches!(mover, Mover::Hero | Mover::Walker)
+        let (dx, dy) = if self.bog
+            && matches!(mover, Mover::Hero | Mover::Walker)
             && self.tile_at(x, y) == Tile::Bog
         {
             (dx * swamp::BOG_PACE, dy * swamp::BOG_PACE)
@@ -1839,7 +1907,7 @@ impl Grid<'_> {
         // 2026-10-24: rgb stood wedged in the blocks by the way in, unable
         // to move or land a shot, until the host moved him by hand.
         if mover == Mover::Hero && !self.clear(x, y, r, mover) {
-            let (cx, cy) = (self.room.cols as f32 * TILE_UNITS / 2.0, self.room.rows as f32 * TILE_UNITS / 2.0);
+            let Some((cx, cy)) = self.surface.unstick() else { return (x, y) };
             let x = if dx * (cx - x) > 0.0 { x + dx } else { x };
             let y = if dy * (cy - y) > 0.0 { y + dy } else { y };
             return (x, y);
@@ -1931,7 +1999,7 @@ impl Grid<'_> {
     }
 
     fn stops_shot(&self, x: f32, y: f32) -> bool {
-        if !(0.0..self.room.width()).contains(&x) || !(0.0..self.room.height()).contains(&y) {
+        if !(0.0..self.room().width()).contains(&x) || !(0.0..self.room().height()).contains(&y) {
             return true;
         }
         match self.tile_at(x, y) {
@@ -1985,10 +2053,7 @@ fn stress_party() -> Option<usize> {
 impl Run {
     #[cfg(any(test, feature = "testing"))]
     pub fn settlement_walkable_for_test(&self, x: f32, y: f32) -> bool {
-        Grid {
-            room: self.room(),
-            barred: self.barred(),
-        }
+        Grid { surface: self.room(), barred: self.barred(), bog: true }
         .clear(x, y, HERO_RADIUS, Mover::Hero)
     }
 
@@ -2056,6 +2121,7 @@ impl Run {
             && self.home.stockyard.valid()
             && self.kingdom.stir.valid()
             && self.players.values().all(|h| h.block.as_deref().is_none_or(geology::is_stone))
+            && self.players.values().all(|h| h.block.is_none() || h.log.is_none())
             && self.players.values().all(|h| h.freedom_wishes <= freedom::MOST_HELD)
             && self.home.ranch.valid()
             && self.folly.as_ref().is_none_or(|f| f.valid() && f.room < self.dungeon.rooms.len())
@@ -2356,6 +2422,8 @@ impl Run {
             bosses: bosses::builtin(),
             book: Book::builtin(),
             found: None,
+            took: BTreeMap::new(),
+            lift_told: Default::default(),
             cues: vec!["run_start".into()],
             sounds: Vec::new(),
             seat_sounds: Vec::new(),
@@ -2382,6 +2450,7 @@ impl Run {
             feel: feel::Feel::default(),
             floor_tally: floor_stats::Tally::default(),
             floor_results: None,
+            floor_began: 0,
             boons: Vec::new(),
             spectacle: spectacle::Spectacle::default(),
             chatter: chatter::Chatter::default(),
@@ -2450,10 +2519,7 @@ impl Run {
     /// the way is open. The wire flies a shot through the same stone, so
     /// a wall is not sent again every tick.
     pub fn shot_stone(&self, from: (f32, f32), to: (f32, f32), body: f32) -> Option<(f32, f32)> {
-        Grid {
-            room: self.room(),
-            barred: self.barred(),
-        }
+        Grid { surface: self.room(), barred: self.barred(), bog: true }
         .shot_stop_body(from, to, body)
     }
 
@@ -2590,10 +2656,7 @@ impl Run {
             .iter()
             .find(|(seat, _)| !self.exits.outside.contains_key(seat))
             .map_or((WIDTH / 2.0, HEIGHT - 6.0), |(_, h)| (h.x, h.y));
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let (x, y) = [(2.4, 0.0), (-2.4, 0.0), (0.0, 2.4), (0.0, -2.4)]
             .into_iter()
             .map(|(dx, dy)| (x + dx, y + dy))
@@ -2648,6 +2711,7 @@ impl Run {
         self.squire_hall.companions.retain(|c| c.owner != id);
         self.squire_hall.holds.remove(&id);
         self.squire_yard_holds.remove(&id);
+        self.took.remove(&id);
         let Some(hero) = self.players.remove(&id) else {
             return;
         };
@@ -3024,10 +3088,7 @@ impl Run {
         // Threshold scenery and chamber pillars must not bury an anchor boss.
         let col = (x / TILE_UNITS) as i32;
         let row = (y / TILE_UNITS) as i32;
-        let grid = Grid {
-            room,
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: room, barred: self.barred(), bog: true };
         let open = |c: i32, r: i32| {
             if boss.id == signatures::ENGINE {
                 room.tile(c, r) == Tile::Floor
@@ -3116,6 +3177,13 @@ impl Run {
     /// Deterministic simulation: no clock, ambient randomness, network or
     /// model calls.
     pub fn step(&mut self, inputs: &BTreeMap<u32, Input>) {
+        // A knight's newer line (a cast, a play) supersedes their last take's
+        // words: those are let go, so they never pop back up later.
+        if let Some((t, who, _)) = &self.found {
+            if self.took.get(who).is_some_and(|e| e.0 < *t) {
+                self.took.remove(who);
+            }
+        }
         // The host stress kit (`scripts/stress/host-kit`, docs/WISH-HUD.md): with
         // ANGEL_DELVE_STRESS_PARTY=n set, a party of n at home descends by itself.
         // Read once; unset it is a single load a step.
@@ -3402,6 +3470,8 @@ impl Run {
         // A room holding for its party wards every knight through the tick.
         self.ward_while_held();
         self.set_stakes();
+        // A Gravecaller's golem stands between him and the tick's blows.
+        self.bind_golems();
         self.tick_pockets();
         self.tick_thieves();
         // Towers stand or come down, the thrown fly on, and the riders'
@@ -3421,6 +3491,7 @@ impl Run {
         // Nobody falls to zero in a random room's game.
         self.keep_hearts();
         self.aftermath(inputs, &mut sortie, struck, deeds);
+        self.settle_golems();
         self.hold_hero_roots();
         self.tally_wounds(before, boss_beats);
         self.tick_feel(&sortie.credits, &sortie.grazes);
@@ -3473,7 +3544,7 @@ impl Run {
         from: (f32, f32),
         to: (f32, f32),
     ) {
-        let grid = Grid { room: self.room(), barred: false };
+        let grid = Grid { surface: self.room(), barred: false, bog: true };
         let aim = patterns::Aim {
             from, at: to, pace: (8.0, 0.0), grid: &grid,
             count: 1, salt: 0x5eed, step: 1, kind, damage: 12, guardian: None, shield_line: false,

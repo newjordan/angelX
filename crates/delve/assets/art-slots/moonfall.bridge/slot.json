@@ -48,7 +48,7 @@
       "opaque_pixels": 1197,
       "piece": 0,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "e8f0e9f3e63d559b004d538e1878ae2879863e9d76840b2f8003d714f7f664b1",
+      "sha256": "b598cff6c0949f761031f7cb618d5618ab80ccb71056faf27233cb7d12b6c57e",
       "source_scale": 0.10434782608695652,
       "state": "down"
     },
@@ -68,7 +68,7 @@
       "opaque_pixels": 1248,
       "piece": 1,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "8cbb9fbce856d505c88e1f5d2150ecb8ad7ba784cbed04e674a4d246364a25a0",
+      "sha256": "8ac3a98516fa77f11e28b83311611273a5272adf7331612bd9866ab3d314ad9c",
       "source_scale": 0.10434782608695652,
       "state": "rising"
     },
@@ -88,7 +88,7 @@
       "opaque_pixels": 1292,
       "piece": 2,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "8b135e66c588bc03d73d4111e306eecdfb40df5cc54d2106a1af988d6e7742a2",
+      "sha256": "860c1a8eb20dcf780037cf2536a7c2648b7aa8d37419141131ea54ca3c317e82",
       "source_scale": 0.10434782608695652,
       "state": "rising"
     },
@@ -108,7 +108,7 @@
       "opaque_pixels": 1198,
       "piece": 3,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "4e215a1f01b65e47603a6000d16bbd6304783a5c830c4b3d7a14ba7db55d2d99",
+      "sha256": "871c544994e211873b001bb18f7e8dc863dfe0b50ad9f916ae73f5d711085ddd",
       "source_scale": 0.10434782608695652,
       "state": "rising"
     },
@@ -128,7 +128,7 @@
       "opaque_pixels": 1206,
       "piece": 4,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "31871f95d93c4008935e8175d661c6cab635dd566bca7cfc75fc86657b2d62f4",
+      "sha256": "5dd1a127fee13dcf7a0db27a589fe584b2a0f33f2dba6adab4c0228a3b1679b0",
       "source_scale": 0.10434782608695652,
       "state": "up"
     },
@@ -148,7 +148,7 @@
       "opaque_pixels": 1197,
       "piece": 0,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "e8f0e9f3e63d559b004d538e1878ae2879863e9d76840b2f8003d714f7f664b1",
+      "sha256": "b598cff6c0949f761031f7cb618d5618ab80ccb71056faf27233cb7d12b6c57e",
       "source_scale": 0.10434782608695652,
       "state": "down"
     },
@@ -168,7 +168,7 @@
       "opaque_pixels": 1248,
       "piece": 1,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "8cbb9fbce856d505c88e1f5d2150ecb8ad7ba784cbed04e674a4d246364a25a0",
+      "sha256": "8ac3a98516fa77f11e28b83311611273a5272adf7331612bd9866ab3d314ad9c",
       "source_scale": 0.10434782608695652,
       "state": "rising"
     },
@@ -188,7 +188,7 @@
       "opaque_pixels": 1292,
       "piece": 2,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "8b135e66c588bc03d73d4111e306eecdfb40df5cc54d2106a1af988d6e7742a2",
+      "sha256": "860c1a8eb20dcf780037cf2536a7c2648b7aa8d37419141131ea54ca3c317e82",
       "source_scale": 0.10434782608695652,
       "state": "rising"
     },
@@ -208,7 +208,7 @@
       "opaque_pixels": 1198,
       "piece": 3,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "4e215a1f01b65e47603a6000d16bbd6304783a5c830c4b3d7a14ba7db55d2d99",
+      "sha256": "871c544994e211873b001bb18f7e8dc863dfe0b50ad9f916ae73f5d711085ddd",
       "source_scale": 0.10434782608695652,
       "state": "rising"
     },
@@ -228,7 +228,7 @@
       "opaque_pixels": 1206,
       "piece": 4,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "31871f95d93c4008935e8175d661c6cab635dd566bca7cfc75fc86657b2d62f4",
+      "sha256": "5dd1a127fee13dcf7a0db27a589fe584b2a0f33f2dba6adab4c0228a3b1679b0",
       "source_scale": 0.10434782608695652,
       "state": "up"
     }

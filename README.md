@@ -1,5 +1,5 @@
 <p align="center">
-  <img alt="angelX 0.2.7 starting in its own window on Muse Spark 1.3: Excalibur in the stone, the knight above the hill" src="docs/images/intro.png" width="100%">
+  <img alt="AngelX Excalibur mark: a hand raises a silver sword from dark water against black" src="brand/excalibur-logo.png" width="680">
 </p>
 
 <h1 align="center">angelX</h1>
@@ -31,6 +31,10 @@ runs your checks and shows the receipts. What it learns about your project
 stays for the next session.
 
 ## Install
+
+<p align="center">
+  <img alt="AngelX starting in its terminal window, with the knight above the hill" src="docs/images/intro.png" width="100%">
+</p>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/newjordan/angelX/main/install.sh | sh

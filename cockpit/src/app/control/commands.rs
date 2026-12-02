@@ -833,6 +833,30 @@ impl App {
             }
             return;
         }
+        // A podrace loop that is between iterations owns the work. A plain message
+        // typed now is guidance for it: recorded as a steer, which also wakes a loop
+        // sitting out its idle wait. Started as an ordinary turn it would open a side
+        // conversation that knows none of the loop's work, and the loop would not hear it.
+        if self.loop_waiting_for_next_iteration()
+            && matches!(&parsed, ParsedInput::Message(msg) if msg.attachments.is_empty())
+        {
+            let ParsedInput::Message(msg) = parsed else {
+                unreachable!("matched a plain message above");
+            };
+            self.input.clear();
+            self.cursor = 0;
+            self.reset_composer_history_recall();
+            self.composer_selection_anchor = None;
+            self.messages.push(Message::new(
+                Role::User,
+                format!("[steer · next iteration] {raw}"),
+            ));
+            self.loop_note_steer(&msg.content);
+            // A repeat of an earlier note is folded, not recorded twice. It still wakes
+            // the loop: the operator spoke, so the next iteration is due.
+            self.loop_ctl.wake_at = Some(std::time::Instant::now());
+            return;
+        }
         let tutor_draft = if matches!(parsed, ParsedInput::AskQuestion(_)) {
             self.tutor_draft.take()
         } else {
@@ -1590,6 +1614,7 @@ impl App {
                 // Handles are session-scoped bulk; a new chat must not keep prior
                 // turn evidence addressable under old hnd_* ids.
                 crate::agent::harness::session_clear();
+                self.agy_acp.reset();
                 let mut new_session = session::Session::new();
                 new_session.bind(self.tools.current_workspace());
                 self.session = new_session;
@@ -2097,16 +2122,40 @@ impl App {
             |binding| binding.route.clone(),
         );
         let club = binding.map_or_else(|| self.bag.in_hand_with_fallback(), |binding| binding.club);
-        self.thinking = Some(Thinking::spawn(
-            club_label,
-            club,
-            Arc::clone(&self.tools),
-            history,
-            Arc::clone(&self.steer_queue),
-            self.session.clone(),
-            requested_route,
-            None,
-        ));
+        if crate::agent::agy_acp::is_agy_acp_driver(&requested_route.driver) {
+            self.thinking = Some(Thinking::spawn_acp(
+                club_label,
+                club,
+                self.agy_acp.clone(),
+                self.tools.current_workspace().to_path_buf(),
+                history,
+                self.session.clone(),
+                requested_route,
+            ));
+        } else {
+            self.thinking = Some(Thinking::spawn(
+                club_label,
+                club,
+                Arc::clone(&self.tools),
+                history,
+                Arc::clone(&self.steer_queue),
+                self.session.clone(),
+                requested_route,
+                None,
+            ));
+        }
+    }
+
+    /// A podrace loop is live and between iterations: nothing is in flight and its next
+    /// iteration has not started (it may be sitting out an idle wait). Other loops keep
+    /// the composer for ordinary turns while they wait.
+    pub(crate) fn loop_waiting_for_next_iteration(&self) -> bool {
+        self.loop_ctl.podrace
+            && self.loop_ctl.status == crate::drive::loop_ctl::LoopStatus::Running
+            && !self.loop_ctl.awaiting_turn
+            && self.thinking.is_none()
+            && self.bg_job.is_none()
+            && self.loop_pending.is_none()
     }
 
     /// Queue a message typed while the flight slot is busy as a mid-run steer:

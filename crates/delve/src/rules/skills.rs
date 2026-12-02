@@ -361,10 +361,7 @@ impl Run {
         let Some(hero) = self.players.get(&id) else {
             return (0.0, 0.0);
         };
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let (mut ux, mut uy) = unit(hero.aim_x, hero.aim_y);
         if self.side_on() {
             (ux, uy) = (if hero.aim_x < 0.0 { -1.0 } else { 1.0 }, 0.0);
@@ -516,10 +513,7 @@ impl Run {
                     let (cx, cy) = (hx + ux * WALL_REACH, hy + uy * WALL_REACH);
                     let (px, py) = (-uy, ux);
                     let half = WALL_SPAN / 2.0;
-                    let grid = Grid {
-                        room: self.room(),
-                        barred: self.barred(),
-                    };
+                    let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
                     let end = |sign: f32| {
                         let mut at = (cx, cy);
                         for _ in 0..10 {
@@ -661,10 +655,7 @@ impl Run {
     fn tick_clouds(&mut self) {
         let tick = self.tick;
         let side = self.side_on();
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         for cloud in &mut self.works.clouds {
             cloud.age += 1;
             if cloud.wall() {
@@ -934,7 +925,7 @@ impl Run {
             .collect();
         if !thick.is_empty() {
             let room = &self.dungeon.rooms[self.at];
-            let grid = Grid { room, barred: true };
+            let grid = Grid { surface: room, barred: true, bog: true };
             for hero in self.players.values_mut().filter(|h| h.targetable()) {
                 for &(a, b) in &thick {
                     let (px, py) = nearest_on(a, b, hero.x, hero.y);
@@ -1003,10 +994,7 @@ impl Run {
             }
             let (ox, oy) = (f.x, f.y);
             let (nx, ny) = (f.x + f.vx * DT, f.y + f.vy * DT);
-            let grid = Grid {
-                room: &self.dungeon.rooms[self.at],
-                barred: !self.enemies.is_empty() || self.phase == Phase::Fighting,
-            };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: !self.enemies.is_empty() || self.phase == Phase::Fighting, bog: true };
             if f.going && grid.stops_shot(nx, ny) {
                 if f.bounces > 0 {
                     let across = grid.stops_shot(nx, oy);

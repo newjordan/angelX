@@ -22,6 +22,14 @@
 //! Space keeps its guard and raises five dancing skeletons ahead of him.
 //! The golem and wall take none of the places at [`KEPT`].
 //!
+//! **His golem** is bound to him: while it stands, every blow that lands on
+//! him lands on it instead (all it can take; the rest is his), and a cord
+//! of grave-light between them flares as it does. It fights with a slam
+//! that shakes every small foe in its reach (`hireling`), as hard as his own
+//! arm hits and as the floor's foes are hardy. Its health shows over it and
+//! on his band; when it falls it crumbles for good, and his corpses must
+//! raise another.
+//!
 //! **His ultimate**, the Tombstone (R): a grave slams down a few steps
 //! ahead along his aim (at his feet if a wall is in the way), and for
 //! [`TOMB_TICKS`] it raises a zombie every second, up to [`TOMB_ZOMBIES`]
@@ -75,13 +83,40 @@ pub struct Grave {
     pub wall_rearm: u32,
     pub guard_key: bool,
     pub hold: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slam: Option<Pulse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soaked: Option<Soak>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crumbled: Option<Pulse>,
 }
 
 impl Default for Grave {
     fn default() -> Self {
-        Self { corpses: 0, aura: AURA_EVERY, pulse: None, wall: 0, wall_rearm: 0, guard_key: false, hold: 0 }
+        Self {
+            corpses: 0,
+            aura: AURA_EVERY,
+            pulse: None,
+            wall: 0,
+            wall_rearm: 0,
+            guard_key: false,
+            hold: 0,
+            slam: None,
+            soaked: None,
+            crumbled: None,
+        }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Soak {
+    pub tick: u64,
+    pub took: u32,
+}
+
+pub const SLAM_SHOWN: u32 = 12;
+pub const SOAK_SHOWN: u32 = HZ / 2;
+pub const CRUMBLE_SHOWN: u32 = 2 * HZ;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pulse {
@@ -202,6 +237,8 @@ impl Pack {
                 g.corpses <= 100 && g.aura <= AURA_EVERY && g.wall <= WALL_TICKS
                     && g.wall_rearm <= WALL_REARM && g.hold <= GOLEM_HOLD + 1
                     && g.pulse.as_ref().is_none_or(|p| point(p.x, p.y))
+                    && g.slam.as_ref().is_none_or(|p| point(p.x, p.y))
+                    && g.crumbled.as_ref().is_none_or(|p| point(p.x, p.y))
             })
     }
 
@@ -250,6 +287,16 @@ impl Run {
             grave.wall = if active { grave.wall.saturating_sub(1) } else { 0 };
             if grave.pulse.as_ref().is_some_and(|p| self.tick.saturating_sub(p.tick) >= u64::from(AURA_SHOWN)) {
                 grave.pulse = None;
+            }
+            let past = |tick: u64, shown: u32| self.tick.saturating_sub(tick) >= u64::from(shown);
+            if grave.slam.as_ref().is_some_and(|p| past(p.tick, SLAM_SHOWN)) {
+                grave.slam = None;
+            }
+            if grave.soaked.as_ref().is_some_and(|s| past(s.tick, SOAK_SHOWN)) {
+                grave.soaked = None;
+            }
+            if grave.crumbled.as_ref().is_some_and(|p| past(p.tick, CRUMBLE_SHOWN)) {
+                grave.crumbled = None;
             }
             grave.hold = if input.vigil && can_hold { (grave.hold + 1).min(GOLEM_HOLD + 1) } else { 0 };
             let release = grave.hold == GOLEM_HOLD;
@@ -310,7 +357,7 @@ impl Run {
         if percent == 0 {
             return;
         }
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let at = hireling::beside(&grid, (hero.x, hero.y));
         let kind = golem_kind(percent);
         let mut golem = Hireling::minion(kind, 0, self.dungeon.depth, at, owner);
@@ -326,9 +373,62 @@ impl Run {
         self.sounds.push("hand_rise");
     }
 
+    pub(super) fn bind_golems(&mut self) {
+        for hero in self.players.values_mut() {
+            (hero.golem_pool, hero.golem_took) = (0, 0);
+        }
+        for golem in self.minions.raised.iter().filter(|m| m.kind.golem() && !m.down() && m.rising == 0) {
+            let Some(hero) = golem.summoner.and_then(|id| self.players.get_mut(&id)) else {
+                continue;
+            };
+            if summoner(hero) && hero.hp > 0 && hero.possessed.is_none() {
+                hero.golem_pool = golem.hp;
+            }
+        }
+    }
+
+    pub(super) fn settle_golems(&mut self) {
+        let took: Vec<(u32, u32)> = self
+            .players
+            .iter_mut()
+            .filter_map(|(&id, h)| {
+                h.golem_pool = 0;
+                let took = std::mem::take(&mut h.golem_took);
+                (took > 0).then_some((id, took))
+            })
+            .collect();
+        for (owner, took) in took {
+            let Some(golem) = self
+                .minions
+                .raised
+                .iter_mut()
+                .find(|m| m.summoner == Some(owner) && m.kind.golem() && !m.down())
+            else {
+                continue;
+            };
+            golem.hp = golem.hp.saturating_sub(took);
+            let (kind, at, fell) = (golem.kind, (golem.x, golem.y), golem.down());
+            self.minions.graves.entry(owner).or_default().soaked = Some(Soak { tick: self.tick, took });
+            if fell {
+                self.minions.raised.retain(|m| !(m.summoner == Some(owner) && m.kind.golem() && m.down()));
+                self.golem_fell(owner, kind, at);
+            } else {
+                self.sound_every("shield_block", 6);
+            }
+        }
+    }
+
+    pub(super) fn golem_fell(&mut self, owner: u32, kind: AllyKind, at: (f32, f32)) {
+        self.minions.graves.entry(owner).or_default().crumbled = Some(Pulse { tick: self.tick, x: at.0, y: at.1 });
+        self.found = Some((self.tick, owner, format!("{} FALLS", kind.name().to_uppercase())));
+        self.cues.push("golem_down".into());
+        self.sounds.push("bones_clatter");
+        self.fx.push(Fx::Shake(6));
+    }
+
     fn skeleton_wall(&mut self, owner: u32) {
         let hero = &self.players[&owner];
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let mut wall = Vec::new();
         for place in 0..WALL_COUNT {
             let at = wall_spot(&grid, hero, place);
@@ -347,7 +447,7 @@ impl Run {
     }
 
     fn walk_skeletons(&mut self) {
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         self.minions.raised.retain(|m| m.kind != AllyKind::Skeleton || (!m.down()
             && m.summoner.and_then(|id| self.minions.graves.get(&id)).is_some_and(|g| g.wall > 0)
             && m.summoner.and_then(|id| self.players.get(&id)).is_some_and(|h| summoner(h) && h.hp > 0 && !h.stone)));
@@ -365,7 +465,7 @@ impl Run {
     }
 
     pub(super) fn skeletons_block(&mut self) {
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         for skeleton in self.minions.raised.iter_mut().filter(|m| m.kind == AllyKind::Skeleton && !m.down()) {
             for enemy in self.enemies.iter_mut().filter(|e| e.hp > 0 && e.age >= TELEGRAPH && e.kind != EnemyKind::Dummy && !e.buried()) {
                 let (dx, dy) = (enemy.x - skeleton.x, enemy.y - skeleton.y);
@@ -412,10 +512,7 @@ impl Run {
         let Some(hero) = self.players.get(&owner).filter(|h| h.hp > 0) else {
             return;
         };
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         let at = if kind == AllyKind::Totem {
             along(&grid, hero, PLANT_REACH, HERO_RADIUS)
         } else {
@@ -500,10 +597,7 @@ impl Run {
         let Some(hero) = self.players.get(&owner) else {
             return;
         };
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         let (x, y) = along(&grid, hero, TOMB_REACH, TOMB_RADIUS);
         self.minions.stones.retain(|s| s.owner != owner);
         self.minions.raised.retain(|m| !(m.summoner == Some(owner) && m.kind == AllyKind::Zombie));
@@ -540,7 +634,7 @@ impl Run {
         for minion in &mut raised {
             self.drive_hireling(minion);
         }
-        raised.retain(|m| !(m.down() && m.kind.breaks()));
+        raised.retain(|m| !(m.down() && (m.kind.breaks() || m.kind.golem())));
         raised.append(&mut self.minions.raised);
         self.minions.raised = raised;
     }
@@ -629,10 +723,7 @@ impl Run {
                 .count();
             if stone.hp > 0 && stone.left > 0 && stone.raise == 0 && walking < TOMB_ZOMBIES {
                 stone.raise = TOMB_RAISE;
-                let grid = Grid {
-                    room: &self.dungeon.rooms[self.at],
-                    barred: true,
-                };
+                let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
                 let turn = stone.age as f32 * 0.37 + walking as f32 * 2.4;
                 let at = (0..6)
                     .map(|k| {
@@ -668,10 +759,7 @@ impl Run {
         if self.minions.is_empty() {
             return;
         }
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         let lead = self.players.values().find(|h| h.hp > 0).map(|h| (h.x, h.y));
         let pack = &mut self.minions;
         pack.raised.retain(|m| !m.kind.breaks());

@@ -78,7 +78,7 @@ fn record_ledge() {
                             }
                             let room = run.room();
                             let barred = run.barred();
-                            let grid = Grid { room, barred };
+                            let grid = Grid { surface: room, barred, bog: true };
                             let mut hero = run.players[&id].clone();
                             let input = Input {
                                 move_x: r.below(3) as i8 - 1,
@@ -102,7 +102,7 @@ fn record_ledge() {
                             }
                             let room = run.room();
                             let barred = run.barred();
-                            let grid = Grid { room, barred };
+                            let grid = Grid { surface: room, barred, bog: true };
                             let mut e = enemy.clone();
                             let before = jv(&e);
                             fall(&mut e, &grid);

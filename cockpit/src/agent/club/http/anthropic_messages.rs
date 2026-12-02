@@ -31,11 +31,18 @@ pub(super) fn binding_controls() -> bool {
     crate::agent::harness::env_flag("ANGEL_ANTHROPIC_THINKING_BINDING", true)
 }
 
-pub(super) fn request_headers(key: &str, workspace: Option<&str>) -> Vec<(&'static str, String)> {
+pub(super) fn request_headers(
+    key: &str,
+    workspace: Option<&str>,
+    bearer: bool,
+) -> Vec<(&'static str, String)> {
     let mut headers = vec![
         ("x-api-key", key.to_string()),
         ("anthropic-version", API_VERSION.to_string()),
     ];
+    if bearer {
+        headers.push(("authorization", format!("Bearer {key}")));
+    }
     if binding_controls() {
         headers.push(("anthropic-beta", THINKING_BINDING_BETA.to_string()));
     }
@@ -218,6 +225,9 @@ pub(super) fn finish_body(body: &mut Map<String, Value>, chat: &Value) -> Result
                 blocks.get_mut(standing)
             }),
     );
+    if let Some(provider) = chat.get("provider") {
+        body.insert("provider".into(), provider.clone());
+    }
     Ok(())
 }
 

@@ -28,7 +28,7 @@
         0.5,
         0.5
       ],
-      "sha256": "b9ee418c4f628098cdf1017b8c0fedb859cf0dc8c60bf168c2cdf99c37de315d",
+      "sha256": "befa7ed8229d4d4ed2bd4993203918c3f137ba7ed7313b181f19f1ff66626190",
       "replaced_file": "cinderjaw/projectile.png",
       "replaced_sha256": "f2a7ad8a12e6c9910250552a58b1873c7db4e62d7cde1c040d5d3465f493fa50",
       "source_exposure": 1.1,
@@ -139,28 +139,28 @@
     },
     {
       "file": "legacy-tell-0.png",
-      "sha256": "ca44e2440c08e8cf6438fdf4b41fe17cf2cedea892fb7aac69b36cf121b0ba66",
+      "sha256": "6df6c21fd9e3b56472933b4cbe9a47460e3a53cacf0d69fac774e3ad327b47f7",
       "replaced_file": "cinderjaw/tell.png",
       "retained_legacy_mask": true,
       "rejection": "Delivered opaque checkerboard; measured one border-touching component, no usable alpha. Original warning geometry retained pending transparent replacement."
     },
     {
       "file": "legacy-tell-1.png",
-      "sha256": "615b38802295898eef8933f7017f43d782c99daea18d0fa0c5405517dd879b72",
+      "sha256": "89420d39cf06ead0ba7fc33193b6a0ed61caf11d36ca40e666b5f04b0bee2bd4",
       "replaced_file": "cinderjaw/tell-1.png",
       "retained_legacy_mask": true,
       "rejection": "Delivered opaque checkerboard; measured one border-touching component, no usable alpha. Original warning geometry retained pending transparent replacement."
     },
     {
       "file": "legacy-tell-2.png",
-      "sha256": "45d375e1a178767b63638f02ae984fa1035f32d1bae0a272a4a41ea0e88b79f8",
+      "sha256": "4ad7e036ad79bd12286777dc4f244caf64ad6eacf27e192f5fdbaf18f061b4b3",
       "replaced_file": "cinderjaw/tell-2.png",
       "retained_legacy_mask": true,
       "rejection": "Delivered opaque checkerboard; measured one border-touching component, no usable alpha. Original warning geometry retained pending transparent replacement."
     },
     {
       "file": "legacy-tell-3.png",
-      "sha256": "c25fde93799755beda15bf540ab18b388f31c270d527695bac4a181fac52c887",
+      "sha256": "a32a09f20706f8e1704d00c825a41ffcc8dcb785c9827b30045c18092fddc3fb",
       "replaced_file": "cinderjaw/tell-3.png",
       "retained_legacy_mask": true,
       "rejection": "Delivered opaque checkerboard; measured one border-touching component, no usable alpha. Original warning geometry retained pending transparent replacement."
@@ -176,7 +176,7 @@
         0.5,
         0.5
       ],
-      "sha256": "95403eb96ca736024b0ad91cc38426f036f4f6ae7b5e595739c032df4441788a",
+      "sha256": "b84cbd36238449ced03812e742bf33363dd9dc916e003b2ae0c1593c1ff40d52",
       "replaced_file": "cinderjaw/impact.png",
       "replaced_sha256": "94396a39e9b39b992601090e777ca22b5205208772461a2aba84012c753cc68d",
       "source_exposure": 0.85,
@@ -206,7 +206,7 @@
         0.5,
         0.5
       ],
-      "sha256": "58b12c150a9678eb55da94e9c49c5989cbe9d950efcc6f88932c6e0525955dd9",
+      "sha256": "d641b89fff2ef0c4cf745dc9d74957d38cab7f563b9b3316c83f06fbc540b30e",
       "replaced_file": "cinderjaw/impact-1.png",
       "replaced_sha256": "419766a67c7027d8c2ce86b0f05e1fb5df27ef6ec413979cd6e4995b6f063141",
       "source_exposure": 0.85,
@@ -236,7 +236,7 @@
         0.5,
         0.5
       ],
-      "sha256": "4f39838ca5aa204f2d5d0f1cf6e9bbfae181996ac601a4416228ff8274d55d78",
+      "sha256": "fb62c490a10b181417fd7d6a9760ffc372a8080d76490239245bae423afaf274",
       "replaced_file": "cinderjaw/impact-2.png",
       "replaced_sha256": "d7472900481fdf60441f423f1b5110762745ffca80771040addac8ef0f2f5c7f",
       "source_exposure": 0.85,
@@ -266,7 +266,7 @@
         0.5,
         0.5
       ],
-      "sha256": "3eb7d851b17cc98aee4815ad52517c3ed577ff8431a447fefcb4e152b023edb3",
+      "sha256": "78d0f5318cad684d5d4e87c44eee5e11b5045bcb2ce25ba9f92ce0ee3b2263bd",
       "replaced_file": "cinderjaw/impact-3.png",
       "replaced_sha256": "e116a369caf220795156296e3db3bcec4d68eb2bbecff38e72ccd03ff028387b",
       "source_exposure": 0.85,
@@ -296,7 +296,7 @@
         0.5,
         0.5
       ],
-      "sha256": "027a07cb9849e1228357cce3b067c85c7eb111b78e3126e9991cb9e5650eae46",
+      "sha256": "bedb62e91d4590e4cd44c16a28579de92cce3bf77f0df156e5a759ec4272371b",
       "replaced_file": "cinderjaw/impact-4.png",
       "replaced_sha256": "9d3dea94940786c26a12090190a21a75017d399d2931c67f61a9968232cc3fb2",
       "source_exposure": 0.85,

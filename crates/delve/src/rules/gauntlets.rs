@@ -508,7 +508,7 @@ impl Run {
         let room = &self.dungeon.rooms[self.at];
         let barred = self.barred();
         let firm = |x: f32, y: f32| {
-            let grid = Grid { room, barred };
+            let grid = Grid { surface: room, barred, bog: true };
             !over_pit(room, x, y) && grid.clear(x, y, HERO_RADIUS + 0.1, Mover::Hero)
         };
         let nearest = |x: f32, y: f32| -> (f32, f32) {
@@ -543,11 +543,11 @@ impl Run {
         for (id, at) in moves {
             if let Some(hero) = self.players.get_mut(&id) {
                 let room = &self.dungeon.rooms[room_at];
-                let grid = Grid { room, barred };
+                let grid = Grid { surface: room, barred, bog: true };
                 let was = (hero.x, hero.y);
                 let stopped = grid.halted(was, (at.0 - was.0, at.1 - was.1));
                 let reached = (stopped.0 - at.0).hypot(stopped.1 - at.1) < 0.2;
-                let open = Grid { room, barred: false };
+                let open = Grid { surface: room, barred: false, bog: true };
                 let through = open.halted(was, (at.0 - was.0, at.1 - was.1));
                 let door_held = (through.0 - at.0).hypot(through.1 - at.1) < 0.2;
                 (hero.x, hero.y) = if reached || !door_held { at } else { stopped };

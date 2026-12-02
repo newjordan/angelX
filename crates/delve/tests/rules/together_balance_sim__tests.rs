@@ -6,7 +6,7 @@
 //! how long a room takes, what it costs in health, what healing gave back,
 //! how often a knight lost the helmet (40%) or the clothes (15%), and who
 //! fell. The bot kites and aims in the eight ways a keyboard can, shields or
-//! rolls from shots near it, drinks a potion when hurt and throws a bomb at a
+//! rolls from shots near it, drinks its flask when hurt and throws a bomb at a
 //! crowd: a patient player, not a perfect one.
 //!
 //! The targets, for a party of three that built well:
@@ -175,6 +175,7 @@ pub(crate) fn bot_input(run: &Run, id: u32) -> Input {
             break;
         }
     }
+    input.flask = share(hero) < 0.5 && hero.flask_ready();
     if hero.bombs > 0 && foes.iter().filter(|e| dist(e) < 5.0).count() >= 3 {
         input.bomb = true;
     }
@@ -2041,8 +2042,14 @@ fn audit_wire_fields() {
             if let Some(room) = refill { if !run.hitstop.frozen() && run.phase != Phase::Fighting && run.at == room { run.enter(room, Some(2)); } }
             let tree = publisher.publish(&run).unwrap();
             let view = crate::wire::pace(crate::wire::seat_tree(&tree, Some(0)), last.as_ref()).into_owned();
-            if let (Some(old), Value::Struct(newf)) = (&last, &view) {
-                if let Value::Struct(oldf) = old {
+            fn bare(v: &Value) -> &Value {
+                match v {
+                    Value::Shared(inner) => bare(inner),
+                    _ => v,
+                }
+            }
+            if let (Some(old), Value::Struct(newf)) = (&last, bare(&view)) {
+                if let Value::Struct(oldf) = bare(old) {
                     for (name, nv) in newf {
                         if let Some((_, ov)) = oldf.iter().find(|(n, _)| n == name) {
                             if let Some(p) = diff(ov, nv) {
@@ -2053,7 +2060,7 @@ fn audit_wire_fields() {
                         }
                     }
                 }
-            } else if let Value::Struct(newf) = &view {
+            } else if let Value::Struct(newf) = bare(&view) {
                 for (name, nv) in newf {
                     let mut out = Vec::new();
                     Writer::default().value(&mut out, nv);
@@ -2305,4 +2312,49 @@ fn bullet_size_sim_before() {
 #[ignore]
 fn bullet_size_sim_after() {
     bullet_size_sim_of("after", false);
+}
+
+#[test]
+#[ignore]
+fn audit_join_fields() {
+    use angel_net::doc::value::Value;
+    use angel_net::doc::wire::Writer;
+    fn bare(v: &Value) -> &Value {
+        match v {
+            Value::Shared(inner) => bare(inner),
+            _ => v,
+        }
+    }
+    let mut run = Run::at_home(41, 1, Some("Friend"), Default::default(), Default::default());
+    run.walk_kingdom(Some(crate::world::kingdom::keep_stand()));
+    for id in 2..=3 {
+        run.join_seat(id, PC_NAMES[(id as usize - 2) % PC_NAMES.len()]);
+    }
+    let ids: Vec<u32> = run.players.keys().copied().collect();
+    for _ in 0..HZ * 3 {
+        let inputs: BTreeMap<u32, Input> = ids.iter().map(|&id| (id, Input::default())).collect();
+        run.step(&inputs);
+    }
+    let mut publisher = crate::wire::Publisher::default();
+    let tree = publisher.publish(&run).unwrap();
+    for seat in [0u32, 1] {
+        let view = crate::wire::pace(crate::wire::seat_tree(&tree, Some(seat)), None).into_owned();
+        let mut whole = Vec::new();
+        Writer::default().value(&mut whole, &view);
+        let mut by: Vec<(String, usize)> = Vec::new();
+        if let Value::Struct(fields) = bare(&view) {
+            for (name, v) in fields {
+                let mut out = Vec::new();
+                Writer::default().value(&mut out, v);
+                by.push((name.to_string(), out.len()));
+            }
+        }
+        by.sort_by(|a, b| b.1.cmp(&a.1));
+        println!(
+            "JOINFIELDS seat={seat} total={} fields={} top: {}",
+            whole.len(),
+            by.len(),
+            by.iter().take(18).map(|(n, b)| format!("{n}={b}")).collect::<Vec<_>>().join(" ")
+        );
+    }
 }

@@ -145,10 +145,7 @@ impl Run {
             }
         }
         let room = &self.dungeon.rooms[self.at];
-        let grid = Grid {
-            room,
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: room, barred: self.barred(), bog: true };
         let walk = |cat: &mut Cat, (tx, ty): (f32, f32), pace: f32| -> f32 {
             let d = (tx - cat.x).hypot(ty - cat.y);
             if d > 0.05 {

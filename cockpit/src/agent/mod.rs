@@ -1,6 +1,7 @@
 //! The model runtime: harness, tools, providers, sandbox, and edit plumbing.
 
 pub(crate) mod advisor;
+pub(crate) mod agy_acp;
 pub(crate) mod approval;
 pub(crate) mod backplane;
 pub(crate) mod club;

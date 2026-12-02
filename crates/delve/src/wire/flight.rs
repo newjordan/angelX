@@ -627,7 +627,7 @@ pub(super) fn aim_value(aim: &[(u64, Vec<(f32, f32)>)]) -> Value {
                     .iter()
                     .map(|(x, y)| Value::Seq(vec![Value::F32(*x), Value::F32(*y)]))
                     .collect();
-                Value::Seq(vec![Value::U(*t), Value::Seq(marks)])
+                Value::Struct(vec![(Cow::Borrowed("id"), Value::U(*t)), (Cow::Borrowed("marks"), Value::Seq(marks))])
             })
             .collect(),
     )
@@ -649,16 +649,14 @@ pub(super) fn aim_of(tree: &Value) -> Vec<(u64, Vec<(f32, f32)>)> {
     };
     items
         .iter()
-        .filter_map(|item| match item.get() {
-            Value::Seq(pair) => {
-                let t = pair.first().and_then(Value::as_id)?;
-                let marks = match pair.get(1).map(Value::get) {
-                    Some(Value::Seq(marks)) => marks.iter().map(|m| (pair_at(m, 0), pair_at(m, 1))).collect(),
-                    _ => Vec::new(),
-                };
-                Some((t, marks))
-            }
-            _ => None,
+        .filter_map(|item| {
+            let item = item.get();
+            let t = item.field("id").and_then(Value::as_id)?;
+            let marks = match item.field("marks").map(Value::get) {
+                Some(Value::Seq(marks)) => marks.iter().map(|m| (pair_at(m, 0), pair_at(m, 1))).collect(),
+                _ => Vec::new(),
+            };
+            Some((t, marks))
         })
         .collect()
 }

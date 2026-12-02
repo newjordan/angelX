@@ -52,6 +52,7 @@ impl Kingdom {
             self.secured_resources.extend(evidence);
         }
         self.claims.remove(id);
+        self.banks.remove(id);
         Ok("Claim released. A ledger slot is free; earned land charters are kept".into())
     }
 }

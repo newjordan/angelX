@@ -22,12 +22,96 @@ use crate::agent::sandbox::SandboxPolicy;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const MEDIA_DURATION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+static VISION_FRAME_CALL_SEQ: AtomicU64 = AtomicU64::new(0);
+const NATIVE_MEDIA_PREFIX: &str = "\u{001e}ANGEL_VISION_NATIVE_MEDIA:";
+static NATIVE_MEDIA_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn native_media_stash()
+-> &'static std::sync::Mutex<std::collections::HashMap<u64, Vec<Media>>> {
+    static STASH: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<u64, Vec<Media>>>,
+    > = std::sync::OnceLock::new();
+    STASH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn vision_native_enabled(backend: &VisionBackend) -> bool {
+    backend.1 && env_flag("ANGEL_VISION_NATIVE", false) && !vision_sidecar_forced()
+}
+
+fn load_vision_image(path: &Path, native: bool) -> Result<Media, String> {
+    if !native {
+        return Media::image_from_path(path);
+    }
+    use std::io::Read as _;
+    const MAX_RAW_BYTES: usize = 20 * 1024 * 1024;
+    const MAX_DIM: u32 = 1280;
+    const REENCODE_BYTES: usize = 160 * 1024;
+    let file = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut raw = Vec::new();
+    file.take(MAX_RAW_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if raw.is_empty() {
+        return Err(format!("{} is empty", path.display()));
+    }
+    if raw.len() > MAX_RAW_BYTES {
+        return Err(format!("{} exceeds the 20 MiB image limit", path.display()));
+    }
+    if let Ok(img) = image::load_from_memory(&raw) {
+        let (w, h) = (img.width(), img.height());
+        if w > MAX_DIM || h > MAX_DIM || raw.len() > REENCODE_BYTES {
+            let fitted = if w > MAX_DIM || h > MAX_DIM {
+                img.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle)
+            } else {
+                img
+            };
+            let rgb = fitted.to_rgb8();
+            let mut buf = Vec::new();
+            if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 85)
+                .encode_image(&rgb)
+                .is_ok()
+                && !buf.is_empty()
+                && (buf.len() < raw.len() || w > MAX_DIM || h > MAX_DIM)
+            {
+                return Media::image_from_bytes(&buf, &path.display().to_string());
+            }
+        }
+    }
+    Media::image_from_bytes(&raw, &path.display().to_string())
+}
+
+fn stash_native_tool_media(media: Vec<Media>) -> u64 {
+    let token = NATIVE_MEDIA_SEQ.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut map) = native_media_stash().lock() {
+        map.insert(token, media);
+    }
+    token
+}
+
+pub(crate) fn take_native_tool_media(content: String) -> (String, Vec<Media>) {
+    let Some(rest) = content.strip_prefix(NATIVE_MEDIA_PREFIX) else {
+        return (content, Vec::new());
+    };
+    let Some((tok_str, body)) = rest.split_once('\n') else {
+        return (content, Vec::new());
+    };
+    let Ok(token) = tok_str.trim().parse::<u64>() else {
+        return (content, Vec::new());
+    };
+    let media = native_media_stash()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&token))
+        .unwrap_or_default();
+    (body.to_string(), media)
+}
 
 #[derive(Clone)]
-pub(crate) struct VisionBackend(pub Result<Arc<dyn Club>, String>);
+pub(crate) struct VisionBackend(pub Result<Arc<dyn Club>, String>, pub(crate) bool);
 impl VisionBackend {
     pub(crate) fn new(run: Option<&crate::agent::codex_startup::CodexStartup>) -> Self {
         Self::for_driver(run, None)
@@ -37,7 +121,8 @@ impl VisionBackend {
         run: Option<&crate::agent::codex_startup::CodexStartup>,
         in_hand: Option<&Arc<dyn Club>>,
     ) -> Self {
-        Self(resolve_vision_club_in(run, in_hand))
+        let (club, native_in_hand) = resolve_vision_club_in(run, in_hand);
+        Self(club, native_in_hand)
     }
     pub(crate) fn configured(&self) -> bool {
         self.0.is_ok()
@@ -47,22 +132,27 @@ impl VisionBackend {
 fn resolve_vision_club_in(
     run: Option<&crate::agent::codex_startup::CodexStartup>,
     in_hand: Option<&Arc<dyn Club>>,
-) -> Result<Arc<dyn Club>, String> {
+) -> (Result<Arc<dyn Club>, String>, bool) {
     if let (Some(url), Some(model)) = (
         std::env::var("ANGEL_VISION_URL").ok(),
         std::env::var("ANGEL_VISION_MODEL").ok(),
     ) {
         let key = std::env::var("ANGEL_VISION_KEY").ok();
-        return Ok(Arc::new(HttpClub::new("vision", url, model, key)));
+        return (Ok(Arc::new(HttpClub::new("vision", url, model, key))), false);
     }
-    if let Some(club) = in_hand
-        .filter(|club| club_can_read_images(club.as_ref()) && !is_kimi_seat(club.as_ref()))
-    {
-        return Ok(Arc::clone(club));
+    if let Some(club) = in_hand.filter(|club| {
+        club_can_read_images(club.as_ref())
+            && (!is_kimi_seat(club.as_ref()) || crate::platform::yolo::enabled())
+    }) {
+        return (Ok(Arc::clone(club)), true);
     }
-    run.ok_or("no vision backend configured: no run Codex context")?
-        .vision_club()
-        .map_err(|e| format!("no vision backend configured ({e})"))
+    let club = run
+        .ok_or_else(|| "no vision backend configured: no run Codex context".to_string())
+        .and_then(|r| {
+            r.vision_club()
+                .map_err(|e| format!("no vision backend configured ({e})"))
+        });
+    (club, false)
 }
 
 fn vision_sidecar_enabled_in(backend: &VisionBackend) -> bool {
@@ -207,11 +297,8 @@ pub(crate) fn describe_media_in(
     }
     let club = vision_describe_club(backend)?;
     let msg = ChatMsg::user_with_media(question, media);
-    let workspace = crate::agent::harness::book::connect::workspace();
-    let reply =
-        crate::agent::harness::book::connect::converse(&workspace, &[msg], |history, tools| {
-            club.chat(history, tools)
-        })
+    let reply = club
+        .chat(&[msg], &[])
         .map_err(|e| format!("vision sidecar ({}): {e}", club.label()))?;
     let text = match reply {
         ClubReply::Text(t) => t,
@@ -401,7 +488,7 @@ fn confined_path(workspace: &Path, raw: &str) -> Result<PathBuf, String> {
             other => norm.push(other.as_os_str()),
         }
     }
-    if !norm.starts_with(workspace) {
+    if !crate::platform::yolo::enabled() && !norm.starts_with(workspace) {
         return Err(format!("path {raw} escapes the workspace"));
     }
     Ok(norm)
@@ -424,6 +511,7 @@ pub(super) fn probe_duration(path: &Path) -> Option<f64> {
 }
 
 fn probe_duration_with_timeout(path: &Path, timeout: Duration) -> Option<f64> {
+    let path_s = path.to_str()?;
     let mut cmd = std::process::Command::new("ffprobe");
     cmd.args([
         "-v",
@@ -432,27 +520,93 @@ fn probe_duration_with_timeout(path: &Path, timeout: Duration) -> Option<f64> {
         "format=duration",
         "-of",
         "csv=p=0",
-        path.to_str()?,
+        path_s,
     ]);
-    probe_duration_command_with_timeout(cmd, timeout)
+    match probe_duration_command_detailed(cmd, timeout) {
+        ProbeOutcome::Duration(d) => Some(d),
+        ProbeOutcome::TimedOut => None,
+        ProbeOutcome::Unavailable => {
+            // Fallback for containers with OpenCV (python3 + cv2) but without ffprobe.
+            let mut py = std::process::Command::new("python3");
+            py.args([
+                "-c",
+                "import sys, cv2\n\
+                 cap = cv2.VideoCapture(sys.argv[1])\n\
+                 fps = cap.get(cv2.CAP_PROP_FPS) or 0.0\n\
+                 cnt = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0\n\
+                 cap.release()\n\
+                 assert fps > 0 and cnt > 0\n\
+                 print(f'{cnt / fps:.6f}')",
+                path_s,
+            ]);
+            probe_duration_command_with_timeout(py, timeout)
+        }
+    }
+}
+
+enum ProbeOutcome {
+    Duration(f64),
+    TimedOut,
+    Unavailable,
+}
+
+fn probe_duration_command_detailed(
+    cmd: std::process::Command,
+    timeout: Duration,
+) -> ProbeOutcome {
+    let Ok(capture) = crate::agent::harness::output_timed_fixed_captured(cmd, timeout) else {
+        return ProbeOutcome::Unavailable;
+    };
+    if capture.timed_out || capture.cancelled {
+        return ProbeOutcome::TimedOut;
+    }
+    if !capture.output_complete() || !capture.output.status.success() {
+        return ProbeOutcome::Unavailable;
+    }
+    match String::from_utf8_lossy(&capture.output.stdout)
+        .trim()
+        .parse::<f64>()
+    {
+        Ok(d) if d.is_finite() && d > 0.0 => ProbeOutcome::Duration(d),
+        _ => ProbeOutcome::Unavailable,
+    }
 }
 
 fn probe_duration_command_with_timeout(
     cmd: std::process::Command,
     timeout: Duration,
 ) -> Option<f64> {
-    let capture = crate::agent::harness::output_timed_fixed_captured(cmd, timeout).ok()?;
-    if capture.timed_out
-        || capture.cancelled
-        || !capture.output_complete()
-        || !capture.output.status.success()
-    {
-        return None;
+    match probe_duration_command_detailed(cmd, timeout) {
+        ProbeOutcome::Duration(d) => Some(d),
+        ProbeOutcome::TimedOut | ProbeOutcome::Unavailable => None,
     }
-    String::from_utf8_lossy(&capture.output.stdout)
-        .trim()
-        .parse()
-        .ok()
+}
+
+fn extract_video_frame_cv2(
+    path_s: &str,
+    t: f64,
+    out_s: &str,
+    workspace: &Path,
+    policy: &SandboxPolicy,
+) -> Result<(), String> {
+    crate::agent::harness::run_sandboxed(
+        "python3",
+        &[
+            "-c",
+            "import sys, cv2\n\
+             cap = cv2.VideoCapture(sys.argv[1])\n\
+             cap.set(cv2.CAP_PROP_POS_MSEC, float(sys.argv[2]) * 1000.0)\n\
+             ok, frame = cap.read()\n\
+             cap.release()\n\
+             assert ok and frame is not None and cv2.imwrite(sys.argv[3], frame)",
+            path_s,
+            &format!("{t:.3}"),
+            out_s,
+        ],
+        Some(workspace),
+        policy,
+    )
+    .map(|_| ())
 }
 
 pub(crate) struct VisionLookTool {
@@ -482,11 +636,6 @@ impl Tool for VisionLookTool {
         crate::agent::harness::core_catalog::baseline_def("vision_look")
     }
     fn call(&self, args: &Value) -> Result<String, String> {
-        let raw = args["path"].as_str().ok_or("missing 'path'")?;
-        let path = confined_path(&self.workspace, raw)?;
-        if !path.exists() {
-            return Err(format!("no such file: {raw}"));
-        }
         let question = args["question"]
             .as_str()
             .ok_or("missing 'question'")?
@@ -495,64 +644,110 @@ impl Tool for VisionLookTool {
             return Err("'question' cannot be empty".to_string());
         }
 
-        let is_image = matches!(
-            path.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .as_deref(),
-            Some("png") | Some("jpg") | Some("jpeg") | Some("gif") | Some("webp")
-        );
-
+        let native = vision_native_enabled(&self.backend);
         let mut media = Vec::new();
-        if is_image {
-            media.push(Media::image_from_path(&path)?);
+        if let Some(arr) = args["paths"].as_array() {
+            if arr.is_empty() {
+                return Err("'paths' must not be empty".to_string());
+            }
+            if arr.len() > 8 {
+                return Err("at most 8 images per look (context budget)".to_string());
+            }
+            for entry in arr {
+                let raw = entry
+                    .as_str()
+                    .ok_or("each item in 'paths' must be a string path")?;
+                let path = confined_path(&self.workspace, raw)?;
+                if !path.exists() {
+                    return Err(format!("no such file: {raw}"));
+                }
+                media.push(load_vision_image(&path, native)?);
+            }
         } else {
-            let times: Vec<f64> = if let Some(arr) = args["timestamps"].as_array() {
-                arr.iter().filter_map(|v| v.as_f64()).collect()
+            let raw = args["path"].as_str().ok_or("missing 'path'")?;
+            let path = confined_path(&self.workspace, raw)?;
+            if !path.exists() {
+                return Err(format!("no such file: {raw}"));
+            }
+
+            let is_image = matches!(
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .as_deref(),
+                Some("png") | Some("jpg") | Some("jpeg") | Some("gif") | Some("webp")
+            );
+
+            if is_image {
+                media.push(load_vision_image(&path, native)?);
             } else {
-                let n = args["frames"].as_u64().unwrap_or(4).clamp(1, 8) as usize;
-                let dur = probe_duration(&path).unwrap_or(0.0);
-                even_frame_times(dur, n).ok_or_else(|| {
-                    format!("could not determine duration of {raw}; pass explicit timestamps")
-                })?
-            };
-            if times.is_empty() {
-                return Err("no frames requested (empty timestamps)".to_string());
-            }
-            if times.len() > 8 {
-                return Err("at most 8 frames per look (context budget)".to_string());
-            }
-            let path_s = path.to_str().ok_or("non-utf8 path")?;
-            for (i, t) in times.iter().enumerate() {
-                let out = self.workspace.join(format!(
-                    ".angel-vision-frame-{i}-{}.jpg",
-                    std::process::id()
-                ));
-                crate::agent::harness::run_sandboxed(
-                    "ffmpeg",
-                    &[
-                        "-y",
-                        "-v",
-                        "error",
-                        "-ss",
-                        &format!("{t:.3}"),
-                        "-i",
-                        path_s,
-                        "-frames:v",
-                        "1",
-                        "-q:v",
-                        "3",
-                        out.to_str().ok_or("non-utf8 path")?,
-                    ],
-                    Some(&self.workspace),
-                    &self.policy,
-                )?;
-                media.push(Media::image_from_path(&out)?);
-                let _ = std::fs::remove_file(&out);
+                let times: Vec<f64> = if let Some(arr) = args["timestamps"].as_array() {
+                    arr.iter().filter_map(|v| v.as_f64()).collect()
+                } else {
+                    let n = args["frames"].as_u64().unwrap_or(4).clamp(1, 8) as usize;
+                    let dur = probe_duration(&path).unwrap_or(0.0);
+                    even_frame_times(dur, n).ok_or_else(|| {
+                        format!("could not determine duration of {raw}; pass explicit timestamps")
+                    })?
+                };
+                if times.is_empty() {
+                    return Err("no frames requested (empty timestamps)".to_string());
+                }
+                if times.len() > 8 {
+                    return Err("at most 8 frames per look (context budget)".to_string());
+                }
+                let path_s = path.to_str().ok_or("non-utf8 path")?;
+                let call_seq = VISION_FRAME_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+                for (i, t) in times.iter().enumerate() {
+                    let out = self.workspace.join(format!(
+                        ".angel-vision-frame-{call_seq}-{i}-{}.jpg",
+                        std::process::id()
+                    ));
+                    let out_s = out.to_str().ok_or("non-utf8 path")?;
+                    let ffmpeg_res = crate::agent::harness::run_sandboxed(
+                        "ffmpeg",
+                        &[
+                            "-y",
+                            "-v",
+                            "error",
+                            "-ss",
+                            &format!("{t:.3}"),
+                            "-i",
+                            path_s,
+                            "-frames:v",
+                            "1",
+                            "-q:v",
+                            "3",
+                            out_s,
+                        ],
+                        Some(&self.workspace),
+                        &self.policy,
+                    );
+                    if ffmpeg_res.is_err() || !out.exists() {
+                        extract_video_frame_cv2(path_s, *t, out_s, &self.workspace, &self.policy)
+                            .map_err(|cv_err| match ffmpeg_res {
+                                Err(ff_err) => {
+                                    format!("ffmpeg failed ({ff_err}) and cv2 fallback failed ({cv_err})")
+                                }
+                                Ok(_) => format!(
+                                    "ffmpeg produced no frame at {t:.3}s and cv2 fallback failed ({cv_err})"
+                                ),
+                            })?;
+                    }
+                    let img = load_vision_image(&out, native);
+                    let _ = std::fs::remove_file(&out);
+                    media.push(img?);
+                }
             }
         }
 
         let n = media.len();
+        if vision_native_enabled(&self.backend) {
+            let token = stash_native_tool_media(media);
+            return Ok(format!(
+                "{NATIVE_MEDIA_PREFIX}{token}\n[vision_look · {n} image(s) attached natively]\nQuestion: {question}"
+            ));
+        }
         let (backend, text) = describe_media_in(&self.backend, media, question)?;
         Ok(format!(
             "[vision_look via {backend} · {n} frame(s)]\n{text}"

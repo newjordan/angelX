@@ -9,8 +9,9 @@
 //! production game reads.
 use super::*;
 use crate::kingdom::{Stock, catalog};
+use crate::world::materials::Wood;
 
-pub const BLOCK_PACE: f32 = 0.62;
+pub const BLOCK_PACE: f32 = 0.81;
 pub const COIN_WAITING: u32 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -93,6 +94,18 @@ pub struct Stockyard {
     pub stone: BTreeMap<String, u32>,
     pub hauled: u32,
     pub coin: u32,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub logs: BTreeMap<Wood, u32>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub timber: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub poles: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub chunked: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Stockyard {
@@ -118,6 +131,14 @@ impl Stockyard {
             && self.held() <= self.tier.capacity()
             && self.hauled < u32::MAX / 2
             && self.coin <= COIN_WAITING
+            && self.poles <= super::timber::TIMBER_WAITING
+            && self.logs.values().all(|&n| n > 0)
+            && self.log_count() <= super::timber::PILE_MOST
+            && self.timber <= super::timber::TIMBER_WAITING
+            && self.chunked < u32::MAX / 2
+    }
+    pub fn log_count(&self) -> u32 {
+        self.logs.values().sum()
     }
     pub fn stack(&mut self, stone: &str, n: u32) -> u32 {
         let mut put = n.min(self.room());

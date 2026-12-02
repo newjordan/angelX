@@ -368,6 +368,7 @@ pub static HOME_ROOMS: &[Activity] = &[
 pub static WORLD: &[Activity] = &[
     place("the kingdom", |_| true, |run, inputs| run.tick_kingdom(inputs)),
     place("the Deep's raids", |run| run.room().kind == RoomKind::Kingdom, |run, _| run.tick_raids()),
+    place("the land", |run| run.room().kind == RoomKind::Kingdom, |run, inputs| run.tick_land(inputs)),
     place("the stables", |run| in_room(run, RoomKind::Stables), |run, inputs| {
         run.tick_stables(inputs)
     }),

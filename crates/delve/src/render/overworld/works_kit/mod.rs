@@ -146,6 +146,7 @@ pub(crate) static PLANS: &[Plan] = &[
     plan("lodge", 4, 2, 26, Timber, hall::lodge),
     plan("ditch-gang", 3, 2, 4, Earth, yard::ditch_gang),
     plan("depot", 3, 2, 14, Timber, hall::depot),
+    plan("store-shed", 2, 1, 16, Timber, hall::store_shed),
     plan("quay", 3, 2, 16, Stone, hall::quay),
     plan("hut", 2, 1, 16, Timber, hall::hut),
     plan("treadwheel-crane", 2, 2, 40, Timber, power::treadwheel_crane),

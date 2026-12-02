@@ -11,6 +11,30 @@ const ORE_INK: [[char; 4]; 4] = [
     ['u', 'V', 's', 'U'],
 ];
 
+pub(crate) fn ore_ink(id: &str) -> [char; 4] {
+    match id {
+        "iron-ore" => ['p', 'R', 'b', 'J'],
+        "bog-iron" => ['I', 'r', 'n', 'o'],
+        "coal" => ['K', 'J', 'k', 'g'],
+        "copper-ore" => ['A', 'C', 'F', 'R'],
+        "galena" => ['u', 'v', 's', 'W'],
+        "crystal" => [')', ']', '(', '^'],
+        "ember" => ['7', '@', '8', '5'],
+        "sulphur" => ['O', 'T', 'o', 't'],
+        "saltpetre" => ['V', 'W', 'U', 'i'],
+        "clay" => ['R', 'o', 'B', 't'],
+        "peat" => ['b', 'I', 'n', 'P'],
+        "sand" => ['O', 'T', 'o', 't'],
+        "slate-block" => ['S', 'u', 'x', 'U'],
+        "mithril" => ['v', 'w', 'U', '3'],
+        "adamant" => ['0', '2', 's', '3'],
+        "starmetal" => ['9', '6', 'g', 'w'],
+        "deepglass" => ['1', 'z', 'q', '3'],
+        "sunstone" => ['4', '6', 'a', '@'],
+        _ => ['J', 'h', 'G', 'i'],
+    }
+}
+
 const SHAPES: [&[&str]; 4] = [
     &["ab", "bc"],
     &["ab.", "bbc"],
@@ -100,8 +124,7 @@ fn shape_pixel(
     Some((0, drop))
 }
 
-fn stamp_vein_cell(plate: &mut Plate, cave: &Cave, cx: i32, cy: i32, index: u8, region: u8) {
-    let ink = ORE_INK[usize::from(region.min(3))];
+fn stamp_vein_cell(plate: &mut Plate, cave: &Cave, cx: i32, cy: i32, _index: u8, ink: [char; 4]) {
     let face_h = if narrow_pocket(cave, cx, cy + 1) { POCKET_LIP } else { FACE_PX };
     let mut glint_left = true;
     for (bx, by) in vein_blocks(cx, cy, face_h) {
@@ -191,6 +214,23 @@ fn stamp_vein_cell(plate: &mut Plate, cave: &Cave, cx: i32, cy: i32, index: u8, 
 }
 
 pub(super) fn stamp_veins(plate: &mut Plate, cave: &Cave, x0: i32, x1: i32, y0: i32, y1: i32) {
+    if let Some(st) = painting_stratum() {
+        let y_from = (y0 - 3).max(0);
+        let y_to = y1.min(crate::rules::caves::world::MAP_H - 1);
+        let x_to = x1.min(crate::rules::caves::world::MAP_W - 1);
+        for cy in y_from..=y_to {
+            for cx in x0.max(0)..=x_to {
+                let Some(cell) = cave.at(cx, cy) else { continue };
+                if !cell.seen() || !cell.wall() {
+                    continue;
+                }
+                let Some(d) = st.deposit_at(cx, cy) else { continue };
+                let ink = ore_ink(st.palette[usize::from(d.ore)]);
+                stamp_vein_cell(plate, cave, cx, cy, d.index, ink);
+            }
+        }
+        return;
+    }
     let laid = mines::bodies(cave.seed);
     let y_from = (y0 - 3).max(0);
     let y_to = y1.min(crate::rules::caves::world::MAP_H - 1);
@@ -211,7 +251,7 @@ pub(super) fn stamp_veins(plate: &mut Plate, cave: &Cave, x0: i32, x1: i32, y0: 
             let Some(index) = index else {
                 continue;
             };
-            stamp_vein_cell(plate, cave, cx, cy, index, laid.region_of(index));
+            stamp_vein_cell(plate, cave, cx, cy, index, ORE_INK[usize::from(laid.region_of(index).min(3))]);
         }
     }
 }
@@ -226,6 +266,9 @@ pub(super) fn ore_counts_as_rock(kind: u8) -> bool {
 
 pub(super) fn glint_mask(cave: &Cave, sunk: u8) -> u8 {
     let mut mask = 0u8;
+    if painting_stratum().is_some() {
+        return 0;
+    }
     let laid = mines::bodies(cave.seed);
     for body in &laid.bodies {
         if sunk & (1 << body.index) != 0 {
@@ -362,6 +405,17 @@ thread_local! {
     static BAKE_FAST: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn clock_us() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn clock_us() -> u64 {
+    0
+}
+
 pub(crate) fn vein_clock(on: bool) {
     CLOCK_ON.with(|c| c.set(on));
     ADIT_US.with(|c| c.set(0));
@@ -451,7 +505,7 @@ fn adit_key(cam: (i32, i32), light: &Light, heads: &[MineHead]) -> u64 {
 }
 
 pub(super) fn stamp_adits(im: &mut Img, cave: &Cave, cam: (i32, i32), light: &Light, heads: &[MineHead]) {
-    let t0 = std::time::Instant::now();
+    let t0 = clock_us();
     let key = adit_key(cam, light, heads);
     let cached = ADIT_CACHE.with(|c| c.get());
     if cached {
@@ -462,7 +516,7 @@ pub(super) fn stamp_adits(im: &mut Img, cave: &Cave, cam: (i32, i32), light: &Li
             for (x, y, rgb) in px {
                 im.set(x, y, rgb);
             }
-            note_adit(t0.elapsed().as_micros() as u64);
+            note_adit(clock_us().saturating_sub(t0));
             return;
         }
     }
@@ -492,5 +546,5 @@ pub(super) fn stamp_adits(im: &mut Img, cave: &Cave, cam: (i32, i32), light: &Li
     if cached {
         ADIT_BAKE.with(|slot| *slot.borrow_mut() = Some(AditBake { key, px: baked }));
     }
-    note_adit(t0.elapsed().as_micros() as u64);
+    note_adit(clock_us().saturating_sub(t0));
 }

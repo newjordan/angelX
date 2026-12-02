@@ -455,7 +455,7 @@ impl Run {
         }
         for (x, y, reach, damage, (dx, dy)) in deeds.rams {
             let room = &self.dungeon.rooms[self.at];
-            let grid = Grid { room, barred: true };
+            let grid = Grid { surface: room, barred: true, bog: true };
             for (id, hero) in self.players.iter_mut().filter(|(id, h)| h.targetable() && !self.caves.inside(**id)) {
                 if hero.invulnerable == 0 && (hero.x - x).hypot(hero.y - y) < reach {
                     hero.hurt(damage);
@@ -866,7 +866,7 @@ impl Run {
             return;
         }
         let room = &self.dungeon.rooms[self.at];
-        let grid = Grid { room, barred: true };
+        let grid = Grid { surface: room, barred: true, bog: true };
         let wells: Vec<(f32, f32)> = self.wells.iter().map(|w| (w.x, w.y)).collect();
         for (id, hero) in self.players.iter_mut().filter(|(id, h)| h.targetable() && !self.caves.inside(**id)) {
             for &(wx, wy) in &wells {

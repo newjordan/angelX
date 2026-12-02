@@ -200,7 +200,7 @@ impl Run {
         let blows = std::mem::take(&mut self.feel.blows);
         let mut made: Vec<(Gore, Option<&'static str>, Option<(u64, &'static str)>)> = Vec::new();
         {
-            let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
             for s in slain.iter().filter(|s| !s.boss && body(s.kind).is_some()) {
                 if made.len() >= MAX_NEW {
                     break;

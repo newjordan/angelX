@@ -52,7 +52,7 @@
       "half_cell_coverage": 463,
       "opaque_pixels": 7153,
       "piece": 2,
-      "sha256": "51d29ff246651f0f54a4d19b1abac6dcf02c25c3e6d1a09bc7fb833ba7c1e6e6",
+      "sha256": "4c59b365cb4a37ae4478c92b669ae839e2acbf945d3cd666d70e2b0b90cbf89f",
       "source_scale": 0.2119205298013245,
       "state": "close"
     },
@@ -71,7 +71,7 @@
       "half_cell_coverage": 462,
       "opaque_pixels": 7133,
       "piece": 3,
-      "sha256": "b3886e9412b316298e814d0378e2c7ffbeed141568a4d978e50361ad54a31e68",
+      "sha256": "fa210b1cfded9a0a8f69c8fbc861068038b60662d5e02729715970b1dc9c3ab6",
       "source_scale": 0.2119205298013245,
       "state": "falling"
     },
@@ -90,7 +90,7 @@
       "half_cell_coverage": 462,
       "opaque_pixels": 7140,
       "piece": 4,
-      "sha256": "e387938b8ccffeedccb2513cbcc5607fd6bd4efa0016b9caeefa16278606a465",
+      "sha256": "fdbf7f90dce03daeba4b7ab22b8054b677fa0c3be9d2567e9e947bdc1f39e54f",
       "source_scale": 0.2119205298013245,
       "state": "falling"
     },
@@ -109,7 +109,7 @@
       "half_cell_coverage": 461,
       "opaque_pixels": 7149,
       "piece": 0,
-      "sha256": "5aa0cf56fb855fa4dedc758a592dacb8b9012a369d65f410f6d637617f497d2f",
+      "sha256": "bd9230fa67dbf8ae144aefb6016e4da4eb2e0980ac2ccc059b01f096894fd366",
       "source_scale": 0.2119205298013245,
       "state": "far"
     },
@@ -128,7 +128,7 @@
       "half_cell_coverage": 460,
       "opaque_pixels": 7138,
       "piece": 1,
-      "sha256": "4202384ffdb4c8615f6c64c1835c6cdbfff2f4092979ff0d50f5bb80d9707c10",
+      "sha256": "940921f61515611c44952abd2958ef1e94fa1b2f67aa4e91af4321d431f845ca",
       "source_scale": 0.2119205298013245,
       "state": "near"
     },
@@ -147,7 +147,7 @@
       "half_cell_coverage": 461,
       "opaque_pixels": 7144,
       "piece": 5,
-      "sha256": "297d0c74f75094ca538232ceebf5b9a37720d4738c30738a011a73feeec652f7",
+      "sha256": "d9a970b7da11c76d464a6d2d27970d7a5966021f2a170e78456b20644865944b",
       "source_scale": 0.2119205298013245,
       "state": "turned"
     },
@@ -166,7 +166,7 @@
       "half_cell_coverage": 463,
       "opaque_pixels": 7153,
       "piece": 2,
-      "sha256": "51d29ff246651f0f54a4d19b1abac6dcf02c25c3e6d1a09bc7fb833ba7c1e6e6",
+      "sha256": "4c59b365cb4a37ae4478c92b669ae839e2acbf945d3cd666d70e2b0b90cbf89f",
       "source_scale": 0.2119205298013245,
       "state": "close"
     },
@@ -185,7 +185,7 @@
       "half_cell_coverage": 462,
       "opaque_pixels": 7133,
       "piece": 3,
-      "sha256": "b3886e9412b316298e814d0378e2c7ffbeed141568a4d978e50361ad54a31e68",
+      "sha256": "fa210b1cfded9a0a8f69c8fbc861068038b60662d5e02729715970b1dc9c3ab6",
       "source_scale": 0.2119205298013245,
       "state": "falling"
     },
@@ -204,7 +204,7 @@
       "half_cell_coverage": 462,
       "opaque_pixels": 7140,
       "piece": 4,
-      "sha256": "e387938b8ccffeedccb2513cbcc5607fd6bd4efa0016b9caeefa16278606a465",
+      "sha256": "fdbf7f90dce03daeba4b7ab22b8054b677fa0c3be9d2567e9e947bdc1f39e54f",
       "source_scale": 0.2119205298013245,
       "state": "falling"
     },
@@ -223,7 +223,7 @@
       "half_cell_coverage": 461,
       "opaque_pixels": 7149,
       "piece": 0,
-      "sha256": "5aa0cf56fb855fa4dedc758a592dacb8b9012a369d65f410f6d637617f497d2f",
+      "sha256": "bd9230fa67dbf8ae144aefb6016e4da4eb2e0980ac2ccc059b01f096894fd366",
       "source_scale": 0.2119205298013245,
       "state": "far"
     },
@@ -242,7 +242,7 @@
       "half_cell_coverage": 460,
       "opaque_pixels": 7138,
       "piece": 1,
-      "sha256": "4202384ffdb4c8615f6c64c1835c6cdbfff2f4092979ff0d50f5bb80d9707c10",
+      "sha256": "940921f61515611c44952abd2958ef1e94fa1b2f67aa4e91af4321d431f845ca",
       "source_scale": 0.2119205298013245,
       "state": "near"
     },
@@ -261,7 +261,7 @@
       "half_cell_coverage": 461,
       "opaque_pixels": 7144,
       "piece": 5,
-      "sha256": "297d0c74f75094ca538232ceebf5b9a37720d4738c30738a011a73feeec652f7",
+      "sha256": "d9a970b7da11c76d464a6d2d27970d7a5966021f2a170e78456b20644865944b",
       "source_scale": 0.2119205298013245,
       "state": "turned"
     }

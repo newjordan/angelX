@@ -16,7 +16,9 @@ pub fn letter_regions(cv: &mut Img, origin: (i32, i32)) -> Vec<(i32, i32, i32, i
         let text = name.to_uppercase();
         let w = super::ink::text_width(&text);
         let (x, y) = (tx * TILE + TILE / 2 - origin.0 - w / 2, ty * TILE + 4 - origin.1);
-        if x + w + 12 < 0 || y + 9 < 0 || x - 12 > cv.w || y > cv.h {
+        // A region's name is lettered whole or not at all: a name cut at the view's edge
+        // ("HE HIGHLANDS") reads as clutter, not as a place (11-21 playback of a first session).
+        if x - 12 < 0 || y - 2 < 0 || x + w + 12 > cv.w || y + 9 > cv.h {
             continue;
         }
         cv.line(x - 11, y + 3, x - 4, y + 3, 'G');
@@ -30,8 +32,46 @@ pub fn letter_regions(cv: &mut Img, origin: (i32, i32)) -> Vec<(i32, i32, i32, i
 pub fn landscape(scene: &Scene, view: View) -> Img {
     let geo = geography(&scene.wishes);
     let mut cv = super::render_landscape(scene, view, &geo);
+    paint_worldlines(&mut cv, scene, view);
     paint_sites(&mut cv, &geo, view);
     cv
+}
+
+/// World-map rails: the same sleeper-and-stringer look the caves draw,
+/// painted on the ground between places. Sleepers across the line's run,
+/// stringers along it; a blinking frame marks the tile a line is being
+/// walked onto.
+fn paint_worldlines(cv: &mut Img, scene: &Scene, view: View) {
+    for l in &scene.worldlines {
+        let n = l.cells.len();
+        for i in 0..n {
+            let (x, y) = l.cell(i);
+            let (ox, oy) = (x * TILE - view.x, y * TILE - view.y);
+            if ox < -TILE || oy < -TILE || ox > view.w + TILE || oy > view.h + TILE {
+                continue;
+            }
+            let (across, up) = l.runs(i);
+            if across {
+                for sx in [2, 6, 10] {
+                    cv.put(ox + sx, oy + 2, '#');
+                    cv.put(ox + sx, oy + 7, '#');
+                }
+            }
+            if up {
+                for sy in [2, 7] {
+                    cv.put(ox + 2, oy + sy, '#');
+                    cv.put(ox + 7, oy + sy, '#');
+                }
+            }
+        }
+    }
+    for &(mx, my) in &scene.mouths {
+        let (ox, oy) = (i32::from(mx) * TILE - view.x, i32::from(my) * TILE - view.y);
+        if ox < -TILE || oy < -TILE || ox > view.w + TILE || oy > view.h + TILE {
+            continue;
+        }
+        cv.frame(ox, oy, TILE, TILE, ':');
+    }
 }
 
 fn paint_sites(cv: &mut Img, geo: &Geography, view: View) {

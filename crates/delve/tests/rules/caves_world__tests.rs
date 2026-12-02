@@ -67,7 +67,7 @@ impl Cave {
 
 impl Pack {
     fn new() -> Self {
-        Self { magic: MAGIC_MAX, stone: [0; 4], footwear: Footwear::Plain }
+        Self { magic: MAGIC_MAX, stone: [0; 4], footwear: Footwear::Plain, others: 0, holds: CARRY_LIMIT }
     }
 }
 

@@ -765,7 +765,7 @@ const WISH_ART: &[(&str, &str)] = &[
     ),
 ];
 
-fn art_for(id: &str) -> Option<String> {
+pub(super) fn art_for(id: &str) -> Option<String> {
     let (_, rows) = WISH_ART.iter().find(|(art, _)| *art == id)?;
     let rows: Vec<&str> = rows
         .lines()

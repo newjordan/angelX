@@ -221,6 +221,11 @@ impl ActionPreview {
                 }
             }
             "desktop" | "browser" => return None,
+            "agy_delegate" => Self {
+                tool: call.name.clone(),
+                scope: crate::agent::tools::agy::preview_scope(&call.args),
+                command_like: true,
+            },
             _ => return None,
         };
         Some(preview)

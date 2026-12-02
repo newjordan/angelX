@@ -74,7 +74,7 @@ fn fight(seed: u64, party: usize, pack: Pack, depth: u32, kinds: &[EnemyKind], m
 }
 
 fn replicate(run: &mut Run, sortie: &mut Sortie, rec: &mut Rec) {
-    let grid = Grid { room: &run.dungeon.rooms[run.at], barred: sortie.barred };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: sortie.barred, bog: true };
     let (side, depth) = (sortie.side, sortie.depth);
     let mut deeds = foes::Deeds::default();
     let knights: press::Knights = run

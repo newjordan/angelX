@@ -7,6 +7,7 @@ fn fixture() -> (Run, Journal, Asked) {
         cosmetic_name: String::new(),
         fairy: false,
         star: false,
+        spell: false,
         knight: 1,
         words: "golden grace".into(),
         steps: 1,

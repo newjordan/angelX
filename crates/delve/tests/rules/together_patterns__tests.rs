@@ -34,10 +34,7 @@ fn volley(
     count: u32,
     step: u8,
 ) -> Vec<Projectile> {
-    let grid = Grid {
-        room: &run.dungeon.rooms[run.at],
-        barred: false,
-    };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
     let aim = Aim {
         from,
         at,
@@ -93,7 +90,7 @@ fn boss_pressure_health_and_gap_patterns() {
     let mut enemy = run.enemies.last().unwrap().clone();
     assert_eq!(enemy.max_hp, (old_base * 70 / 100) as u32);
     assert_eq!(enemy.base_hp(), enemy.max_hp);
-    let grid = Grid { room: &run.dungeon.rooms[run.at], barred: false };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
     let sight = Sight {
         knights: &[(24.0, 20.0)], paces: &[(0.0, 0.0)],
         pack: Pack::Crypt, depth: 1, heads: 1,
@@ -164,10 +161,7 @@ fn a_plain_shot_is_left_as_it_was() {
 #[test]
 fn a_gap_ring_leaves_a_gap_a_knight_fits_through() {
     let run = quiet();
-    let grid = Grid {
-        room: &run.dungeon.rooms[run.at],
-        barred: false,
-    };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
     let fits = 2.0 * (HERO_RADIUS + 0.16);
     for step in 0..=MOST_STEP {
         for count in 0..40 {
@@ -300,10 +294,7 @@ fn a_sweep_turns_across_its_arc_while_it_burns() {
     assert_eq!((SWEEP_WARN, SWEEP_BURN, SWEEP_ARC), (30, 18, 1.1));
     assert!(SWEEP_WARN > BEAM_WARN);
     assert_eq!(shots[0].ttl, u32::from(SWEEP_WARN) + u32::from(SWEEP_BURN) + 1);
-    let grid = Grid {
-        room: &run.dungeon.rooms[run.at],
-        barred: false,
-    };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
     let mut players = BTreeMap::new();
     let mut sounds = Vec::new();
     for _ in 0..u32::from(SWEEP_WARN) {
@@ -738,10 +729,7 @@ fn a_flower_rotates_by_the_same_step_each_volley() {
 #[test]
 fn every_emitter_respects_the_remaining_shot_capacity() {
     let run = quiet();
-    let grid = Grid {
-        room: run.room(),
-        barred: false,
-    };
+    let grid = Grid { surface: run.room(), barred: false, bog: true };
     let aim = Aim {
         from: (24.0, 8.0),
         at: (24.0, 20.0),
@@ -769,10 +757,7 @@ fn every_emitter_respects_the_remaining_shot_capacity() {
 #[test]
 fn a_beam_burns_for_exactly_its_duration_and_strikes_each_knight_once() {
     let run = quiet();
-    let grid = Grid {
-        room: run.room(),
-        barred: false,
-    };
+    let grid = Grid { surface: run.room(), barred: false, bog: true };
     for emitter in [Emitter::Laser, Emitter::Sweep] {
         let mut shot = volley(&run, emitter, (24.0, 8.0), (24.0, 20.0), 0, 0).remove(0);
         let beam = shot.traits.path.beam.unwrap();
@@ -875,10 +860,7 @@ fn boss_phases_keep_their_order_through_rage_and_serialization() {
     let mut run = quiet();
     run.bosses.push(boss);
     run.spawn_boss_at_for_test(run.bosses.len() - 1, 24.0, 8.0);
-    let grid = Grid {
-        room: run.room(),
-        barred: false,
-    };
+    let grid = Grid { surface: run.room(), barred: false, bog: true };
     let sight = Sight {
         knights: &[(24.0, 20.0)],
         paces: &[(0.0, 0.0)],
@@ -1056,10 +1038,7 @@ fn a_lob_flies_over_everything_and_lands_on_its_mark() {
     let under = run.players.get_mut(&2).unwrap();
     (under.x, under.y) = (28.5, 11.4);
     settle(&mut run);
-    let grid = Grid {
-        room: &run.dungeon.rooms[run.at],
-        barred: false,
-    };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
     let aim = Aim {
         from,
         at: target,
@@ -1361,10 +1340,7 @@ fn write_pattern_shots() {
             e.frozen = 100_000;
         }
         let grid_shots = {
-            let grid = Grid {
-                room: &run.dungeon.rooms[run.at],
-                barred: false,
-            };
+            let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
             let aim = Aim {
                 from,
                 at,
@@ -1463,10 +1439,7 @@ fn write_mixed_fight_shots() {
     }
     run.phase = Phase::Fighting;
     let throw = |run: &Run, emitter: Emitter, kind: Shot, from: (f32, f32), to: (f32, f32)| {
-        let grid = Grid {
-            room: &run.dungeon.rooms[run.at],
-            barred: false,
-        };
+        let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
         let aim = Aim {
             from,
             at: to,
@@ -1549,10 +1522,7 @@ fn open_floor() -> Run {
 }
 
 fn walls(run: &Run, step: u8, shield_line: bool) -> (Vec<f32>, Vec<f32>) {
-    let grid = Grid {
-        room: &run.dungeon.rooms[run.at],
-        barred: false,
-    };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
     let aim = Aim {
         from: (24.0, 8.0),
         at: (24.0, 20.0),
@@ -1614,10 +1584,7 @@ fn walls_of(kind: EnemyKind) -> (usize, usize) {
     let mut run = open_floor();
     run.spawn_at_for_test(kind, 24.0, 8.0);
     let mut enemy = run.enemies.pop().unwrap();
-    let grid = Grid {
-        room: &run.dungeon.rooms[run.at],
-        barred: false,
-    };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
     let (knights, paces) = ([(24.0, 20.0)], [(0.0, 0.0)]);
     let sight = Sight {
         knights: &knights,
@@ -1661,10 +1628,7 @@ fn write_pavise_wall_shots() {
             let e = run.enemies.last_mut().unwrap();
             (e.hp, e.max_hp, e.seen_hp, e.frozen) = (100_000, 100_000, 100_000, 100_000);
         }
-        let grid = Grid {
-            room: &run.dungeon.rooms[run.at],
-            barred: false,
-        };
+        let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
         let aim = Aim {
             from: (24.0, 7.0),
             at: (24.0, 20.0),

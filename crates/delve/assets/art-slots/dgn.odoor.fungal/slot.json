@@ -84,7 +84,7 @@
       "half_cell_coverage": 33,
       "opaque_pixels": 473,
       "piece": 0,
-      "sha256": "32cef7594eb519961de20094e17a6f2b2866790a515800114ebd26855b8d6c5f",
+      "sha256": "e5480bfdb4103f91746bf6c11dac0ff8985c647d8bff208c1e08c2b148108293",
       "source_scale": 0.10300429184549356,
       "state": "odoor"
     },
@@ -103,7 +103,7 @@
       "half_cell_coverage": 60,
       "opaque_pixels": 788,
       "piece": 10,
-      "sha256": "7d75119a7a2c363c59a5d0c4acbdf92aa013a1c7897ecdf891cb24975dd5f58d",
+      "sha256": "37981d1a933fd3efe85e0c4aaf68685bde41bc360c5bba86a54293754e5296dc",
       "source_scale": 0.10847457627118644,
       "state": "odoor"
     },
@@ -160,7 +160,7 @@
       "half_cell_coverage": 34,
       "opaque_pixels": 490,
       "piece": 1,
-      "sha256": "6311011bb65119e15c487ba427e4a6a9cc15a638ecc021a42d06f4a70b7bea0e",
+      "sha256": "f80eb5413daac8b60a1278b247de97a733b690cbe4924534979267954a8c0236",
       "source_scale": 0.10300429184549356,
       "state": "odoor"
     },
@@ -179,7 +179,7 @@
       "half_cell_coverage": 34,
       "opaque_pixels": 486,
       "piece": 2,
-      "sha256": "23010da5bed2ce0b5b4b3b3f93cd93101ba6de2d32bd92ad362ee6b44f445b25",
+      "sha256": "b05acbe08ba4616196c5ad7f83ec1a5a09d673d3a77b3b2f94b6dae8c12aa8db",
       "source_scale": 0.10212765957446808,
       "state": "odoor"
     },
@@ -236,7 +236,7 @@
       "half_cell_coverage": 26,
       "opaque_pixels": 344,
       "piece": 8,
-      "sha256": "abcd75081818847990b5c0841bbe13696890692c8e00b1cb19f3adb6896a8db8",
+      "sha256": "32cbb8b23462f739a479e4f9d3bf6e4ecb52e769f616d9b2765b370479f59836",
       "source_scale": 0.11678832116788321,
       "state": "odoor"
     },
@@ -255,7 +255,7 @@
       "half_cell_coverage": 60,
       "opaque_pixels": 830,
       "piece": 9,
-      "sha256": "081321eeb854a95cdd62702d53ff00bd874908f8e87eaee0c006d26a6ece18a7",
+      "sha256": "c0fd4e39ca2436da79bf481274d304ec118e4ab8d63cea720245bb5fe7d5ad6b",
       "source_scale": 0.14222222222222222,
       "state": "odoor"
     },

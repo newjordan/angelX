@@ -1431,7 +1431,10 @@ fn prompt(run: &Run, id: u32, spot: Spot) -> Vec<(String, char)> {
             let mut lines = vec![(p.label.to_uppercase(), '9')];
             lines.extend(wrap(&p.pitch.to_uppercase(), 32).into_iter().map(|l| (l, 'h')));
             let mine = run.players.get(&id).and_then(crate::rules::alehouse::patron_of) == Some(i);
-            if mine {
+            if crate::rules::knights::is_suit(p.kit) {
+                let worn = run.players.get(&id).is_some_and(|h| h.suit.as_deref() == Some(p.kit));
+                lines.push(if worn { ("YOU WEAR THIS ARMOUR".into(), '5') } else { ("E: WEAR THIS ARMOUR".into(), 'O') });
+            } else if mine {
                 lines.push(("YOU ARE THIS KNIGHT".into(), '5'));
             } else if run.patron_taken(i, id).is_some() {
                 lines.push(("ADVENTURING WITH A FRIEND".into(), '7'));

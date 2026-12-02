@@ -691,7 +691,7 @@ impl Run {
         if d > 2.6 {
             let pace = if d > 8.0 { 13.0 } else if d > 4.0 { 6.5 } else { 3.5 } * TILE_UNITS * DT;
             let (ux, uy) = unit(spot.0 - w.x, spot.1 - w.y);
-            let grid = Grid { room: self.room(), barred: false };
+            let grid = Grid { surface: self.room(), barred: false, bog: true };
             let to = grid.slide((w.x, w.y), (ux * pace, uy * pace), HERO_RADIUS, Mover::Walker);
             if (to.0 - w.x).abs() + (to.1 - w.y).abs() > 1e-4 {
                 w.moved = self.tick;
@@ -727,7 +727,7 @@ impl Run {
     fn draw_steel(&mut self, w: &mut Wayfarer) {
         let offsets = [(-3.2, 0.4), (3.2, 0.4), (0.0, -3.0)];
         for (kind, (dx, dy)) in GANG.into_iter().zip(offsets) {
-            let grid = Grid { room: self.room(), barred: false };
+            let grid = Grid { surface: self.room(), barred: false, bog: true };
             let (mut x, mut y) = (w.x + dx, w.y + dy);
             if !grid.clear(x, y, kind.radius(), Mover::Walker) {
                 (x, y) = (w.x, w.y);
@@ -945,9 +945,17 @@ impl Run {
                     _ => (SCROLL, "a thunder scroll"),
                 };
                 let hero = self.players.get_mut(&id)?;
-                let room = if choice == Choice::Bomb { hero.bombs < hero.bomb_limit() } else { hero.hand.len() < cards::HAND };
+                let room = match choice {
+                    Choice::Bomb => hero.bombs < hero.bomb_limit(),
+                    Choice::Potion => !hero.flask_full(),
+                    _ => hero.hand.len() < cards::HAND,
+                };
                 if !room {
-                    return Some((if choice == Choice::Bomb { "Your belt is full." } else { "Your hand is full." }.into(), false));
+                    return Some((match choice {
+                        Choice::Bomb => "Your belt is full.",
+                        Choice::Potion => "Your flask is full.",
+                        _ => "Your hand is full.",
+                    }.into(), false));
                 }
                 if !self.pay_road(price) {
                     return Some((format!("The treasury cannot spare {price} gold."), false));
@@ -955,7 +963,9 @@ impl Run {
                 let hero = self.players.get_mut(&id)?;
                 match choice {
                     Choice::Bomb => hero.give_bombs(1),
-                    Choice::Potion => hero.hand.push("potion".into()),
+                    Choice::Potion => {
+                        hero.pour_potion();
+                    }
                     _ => hero.hand.push("thunder-scroll".into()),
                 }
                 w.sold += 1;

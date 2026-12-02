@@ -217,7 +217,7 @@ fn wall_walks_and_turns_with_aim_and_stays_on_open_floor() {
     let hero = run.players.get_mut(&1).unwrap();
     (hero.x, hero.y, hero.aim_x, hero.aim_y) = (1.5, 1.5, -1.0, 0.0);
     for _ in 0..40 { run.walk_skeletons(); }
-    let grid = Grid { room: &run.dungeon.rooms[run.at], barred: true };
+    let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: true, bog: true };
     assert!(run.minions.raised.iter().all(|m| grid.clear(m.x, m.y, HERO_RADIUS, Mover::Hero)));
 }
 
@@ -342,23 +342,169 @@ fn two_callers_keep_their_own_gauges_golems_and_walls() {
     assert!(run.valid_snapshot());
 }
 
+fn slam_weight(run: &Run, kind: AllyKind) -> u32 {
+    let (weight, _, _) = kind.blow().unwrap();
+    run.players[&1].scaled(weight) * run.toughness() / 100
+}
+
 #[test]
 fn golem_tiers_land_their_own_blows_but_keep_the_minions_great_foe_rule() {
-    for (percent, weight) in [(1, 20), (34, 34), (67, 52), (100, 90)] {
+    for (percent, kind) in [(1, AllyKind::FleshGolem), (34, AllyKind::BoneGolem), (67, AllyKind::GraveGolem), (100, AllyKind::Colossus)] {
         let mut run = caller();
         post(&mut run, EnemyKind::Skeleton, (14.0, 12.0), 1000);
         gauge(&mut run, percent);
         run.release_golem(1);
         let minion = &mut run.minions.raised[0];
         (minion.x, minion.y, minion.rising) = (13.5, 12.0, 0);
+        let weight = slam_weight(&run, kind);
+        assert!(weight >= kind.blow().unwrap().0, "never less than its own weight");
         run.tick_minions();
         assert_eq!(run.enemies[0].hp, 1000 - weight);
         assert_eq!(run.enemies[0].wits.foe, 1);
+        assert!(run.enemies[0].chilled > 0, "the slam staggers");
+        assert!(run.minions.graves[&1].slam.is_some(), "the slam is seen");
         run.enemies[0].kind = EnemyKind::Dragon;
         run.minions.raised[0].cooldown = 0;
         run.tick_minions();
         assert_eq!(run.enemies[0].hp, 1000 - weight);
     }
+}
+
+#[test]
+fn a_golem_slam_shakes_every_small_foe_in_its_reach() {
+    let mut run = caller();
+    let near: Vec<u32> = [(14.0, 12.0), (13.0, 13.2), (12.6, 11.0)]
+        .into_iter()
+        .map(|at| post(&mut run, EnemyKind::Skeleton, at, 1000))
+        .collect();
+    let far = post(&mut run, EnemyKind::Skeleton, (22.0, 12.0), 1000);
+    gauge(&mut run, 34);
+    run.release_golem(1);
+    let golem = &mut run.minions.raised[0];
+    (golem.x, golem.y, golem.rising) = (13.4, 12.0, 0);
+    let weight = slam_weight(&run, AllyKind::BoneGolem);
+    run.tick_minions();
+    for id in near {
+        let foe = run.enemies.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(foe.hp, 1000 - weight, "each in its reach takes the slam whole (three is the crowd's whole share)");
+    }
+    assert_eq!(run.enemies.iter().find(|e| e.id == far).unwrap().hp, 1000);
+}
+
+#[test]
+fn a_golem_slam_grows_with_its_callers_arm() {
+    let mut run = caller();
+    post(&mut run, EnemyKind::Skeleton, (14.0, 12.0), 1000);
+    gauge(&mut run, 1);
+    run.release_golem(1);
+    let golem = &mut run.minions.raised[0];
+    (golem.x, golem.y, golem.rising) = (13.5, 12.0, 0);
+    let plain = slam_weight(&run, AllyKind::FleshGolem);
+    run.players.get_mut(&1).unwrap().bonus.damage += 50;
+    let strong = slam_weight(&run, AllyKind::FleshGolem);
+    assert!(strong > plain, "{strong} over {plain}");
+    run.tick_minions();
+    assert_eq!(run.enemies[0].hp, 1000 - strong);
+}
+
+fn guarded() -> Run {
+    let mut run = caller();
+    post(&mut run, EnemyKind::Skeleton, (40.0, 12.0), 1000);
+    run.enemies[0].frozen = 10_000;
+    gauge(&mut run, 34);
+    run.release_golem(1);
+    let golem = &mut run.minions.raised[0];
+    (golem.x, golem.y, golem.rising) = (12.0, 20.0, 0);
+    let hero = run.players.get_mut(&1).unwrap();
+    hero.invulnerable = 0;
+    run
+}
+
+#[test]
+fn a_golem_takes_its_callers_blows_while_it_stands() {
+    let mut run = guarded();
+    let hp = run.players[&1].hp;
+    let golem_hp = run.minions.raised[0].hp;
+    run.projectiles.push(shot((9.0, 12.0), (240.0, 0.0)));
+    step(&mut run, Input::default(), 1);
+    assert_eq!(run.players[&1].hp, hp, "the blow is the golem's");
+    assert!(run.players[&1].invulnerable > 0, "he was struck, and is warded as after any blow");
+    let took = golem_hp - run.minions.raised[0].hp;
+    assert!(took > 0, "the golem paid for it");
+    let soak = run.minions.graves[&1].soaked.expect("the bond flares");
+    assert_eq!(soak.took, took);
+    assert_eq!(soak.tick, run.tick);
+    let hud = run.hud(1, &hud::Keys::FIRST).unwrap().golem.unwrap();
+    assert_eq!(hud.name, "Bone golem");
+    assert_eq!(hud.state, format!("{}/{}", golem_hp - took, golem_hp));
+    assert_eq!((run.players[&1].golem_pool, run.players[&1].golem_took), (0, 0));
+}
+
+#[test]
+fn a_blow_past_the_golems_health_fells_it_and_the_rest_is_his() {
+    let mut run = guarded();
+    run.minions.raised[0].hp = 3;
+    let hp = run.players[&1].hp;
+    run.projectiles.push(shot((9.0, 12.0), (240.0, 0.0)));
+    step(&mut run, Input::default(), 1);
+    assert!(golems(&run).is_empty(), "the golem falls, and crumbles for good");
+    assert!(run.players[&1].hp < hp, "what it could not take is his");
+    assert!(run.cues.iter().any(|c| c == "golem_down"));
+    assert!(run.minions.graves[&1].crumbled.is_some(), "its fall is seen");
+    assert!(run.found.as_ref().is_some_and(|f| f.2 == "BONE GOLEM FALLS"));
+    assert!(run.hud(1, &hud::Keys::FIRST).unwrap().golem.is_none());
+    let hp = run.players[&1].hp;
+    run.players.get_mut(&1).unwrap().invulnerable = 0;
+    run.projectiles.push(shot((9.0, 12.0), (240.0, 0.0)));
+    step(&mut run, Input::default(), 1);
+    assert!(run.players[&1].hp < hp);
+}
+
+#[test]
+fn a_golem_felled_by_foes_crumbles_too() {
+    let mut run = guarded();
+    let golem = &mut run.minions.raised[0];
+    (golem.hp, golem.invulnerable) = (1, 0);
+    run.projectiles.push(shot((12.0, 19.8), (0.0, 1.0)));
+    step(&mut run, Input::default(), 1);
+    assert!(golems(&run).is_empty());
+    assert!(run.cues.iter().any(|c| c == "golem_down"));
+    assert!(run.minions.graves[&1].crumbled.is_some());
+}
+
+#[test]
+fn a_rising_golem_or_none_takes_no_blow() {
+    let mut run = guarded();
+    run.minions.raised[0].rising = RISE;
+    let hp = run.players[&1].hp;
+    run.projectiles.push(shot((9.0, 12.0), (240.0, 0.0)));
+    step(&mut run, Input::default(), 1);
+    assert!(run.players[&1].hp < hp, "still climbing out of the ground");
+    let mut run = caller();
+    let hp = run.players[&1].hp;
+    run.players.get_mut(&1).unwrap().invulnerable = 0;
+    run.projectiles.push(shot((9.0, 12.0), (240.0, 0.0)));
+    step(&mut run, Input::default(), 1);
+    assert!(run.players[&1].hp < hp);
+    assert!(run.hud(1, &hud::Keys::FIRST).unwrap().golem.is_none());
+}
+
+#[test]
+fn the_golems_marks_survive_the_save_the_capture_and_the_wire() {
+    let mut run = guarded();
+    run.projectiles.push(shot((9.0, 12.0), (240.0, 0.0)));
+    step(&mut run, Input::default(), 1);
+    let grave = run.minions.graves[&1].clone();
+    assert!(grave.soaked.is_some());
+    let back: Run = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+    assert_eq!(back.minions.graves[&1], grave);
+    let next = runtime_state::restore(runtime_state::capture(&run).unwrap()).unwrap();
+    assert_eq!(next.minions.graves[&1], grave);
+    let guest = crate::wire::read(&crate::wire::publish(&run).unwrap()).unwrap();
+    assert_eq!(guest.minions.graves[&1], grave);
+    assert!(guest.valid_snapshot());
+    let old: Grave = serde_json::from_str(r#"{"corpses":12}"#).unwrap();
+    assert_eq!((old.slam, old.soaked, old.crumbled), (None, None, None));
 }
 
 #[test]

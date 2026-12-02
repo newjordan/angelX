@@ -195,10 +195,7 @@ impl Run {
         {
             return;
         }
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let mut spots = Vec::new();
         for y in 2..self.room().rows as i32 - 2 {
             for x in 2..self.room().cols as i32 - 2 {

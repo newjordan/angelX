@@ -184,16 +184,31 @@ fn field(kind: RoomKind, x: i32, y: i32) -> Option<char> {
     }
 }
 
+fn base(kind: RoomKind, x: i32, y: i32, on_road: bool) -> Option<char> {
+    if indoor(kind) {
+        return None;
+    }
+    match kind {
+        RoomKind::Strand | RoomKind::Saltworks | RoomKind::Lighthouse | RoomKind::Crag | RoomKind::Observatory => None,
+        RoomKind::Rookery | RoomKind::Cliffs | RoomKind::Marsh | RoomKind::Sluice | RoomKind::SunkenAbbey | RoomKind::Millpond => None,
+        _ if on_road => Some(if hash(x / 3, y / 2, 23) % 5 == 0 { 'b' } else { 'I' }),
+        _ => Some(super::super::ground::grass(x, y)),
+    }
+}
+
 fn ground(cv: &mut Img, run: &Run) {
     let room = run.room();
     let kind = room.kind;
     for y in 0..cv.h {
         for x in 0..cv.w {
             let (tx, ty) = (x / TILE, y / TILE);
+            let on_road = roads(kind).iter().any(|&r| inside(r, tx, ty));
+            if let Some(under) = base(kind, x, y, on_road) {
+                cv.put(x, y, under);
+            }
             if !matches!(room.tile(tx, ty), Tile::Floor | Tile::Door | Tile::Stairs) {
                 continue;
             }
-            let on_road = roads(kind).iter().any(|&r| inside(r, tx, ty));
             let mark = if indoor(kind) {
                 super::flags(x, y)
             } else if kind == RoomKind::Crag && (4..11).contains(&ty) && (3..22).contains(&tx) {
@@ -561,22 +576,31 @@ fn torch(cv: &mut Img, lights: &mut Vec<Light>, x: i32, y: i32, tick: u32, seed:
     lights.push(fire(x, y - im.h + 2, 50.0, 0.4));
 }
 
+fn gate_rock(w: i32, h: i32) -> Img {
+    use crate::render::stack::View;
+    use crate::render::stack_art::stone;
+    use crate::world::materials::Stone;
+    thread_local! {
+        static ROCK: std::cell::RefCell<Option<Img>> = const { std::cell::RefCell::new(None) };
+    }
+    ROCK.with(|r| {
+        r.borrow_mut()
+            .get_or_insert_with(|| {
+                let mut im = Img::new(w, h);
+                for (seed, cx, base) in [(7u32, w / 4, h), (11, w * 3 / 4, h), (5, w / 2, h * 3 / 5)] {
+                    let (rock, o) = stone::outcrop(Stone::Granite, seed).render(View { yaw: 0.0, pitch: 0.8, scale: 2.0 });
+                    im.stamp(&rock, cx - o.0, base - rock.h + (rock.h - o.1).min(6));
+                }
+                stone::soft_outline(&mut im);
+                im
+            })
+            .clone()
+    })
+}
+
 fn gate_arch(tick: u32) -> Img {
     let (w, h) = (GATE_ARCH.2 * TILE, GATE_ARCH.3 * TILE);
-    let mut im = kit::blob(
-        w,
-        h,
-        &[
-            (20.0, 40.0, 20.0, 22.0),
-            (60.0, 40.0, 20.0, 22.0),
-            (40.0, 24.0, 30.0, 22.0),
-        ],
-        &['x', 'S', 'u', 'U', 'v'],
-        0.5,
-        29,
-        2.0,
-    );
-    im.outline_inside('s');
+    let mut im = gate_rock(w, h);
     let (cx, cy) = (40.0f32, 40.0f32);
     let (ar, mr) = (17.0f32, 11.5f32);
     for y in 18..h {

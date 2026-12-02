@@ -72,15 +72,15 @@ impl Tool for ImageGen {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: self.name().into(),
-            description: "Generate or edit a raster image with Codex ImageGen using the signed-in ChatGPT account. Use for user requests to draw, create, or edit images, including artwork for slides. Saves a PNG and shows it on the Stage. Pass workspace image paths for edits or references.".into(),
+            description: "Generate or edit a raster image with Codex ImageGen using the signed-in ChatGPT account. Use for user requests to draw, create, or edit images, including artwork for slides. Saves a PNG and shows it on the Stage. Pass prompt (desired image or edit instructions), path (new workspace-relative .png path such as artwork/cover.png), optional label (short Stage caption), optional references (up to 5 workspace image paths), and optional transparent_background (true for transparency).".into(),
             params: json!({
                 "type": "object",
                 "properties": {
-                    "prompt": {"type": "string", "description": "Describe the desired image, or the changes to make to the reference images."},
-                    "path": {"type": "string", "description": "New workspace-relative PNG path, such as artwork/cover.png."},
-                    "label": {"type": "string", "description": "Optional short caption for the Stage."},
-                    "references": {"type": "array", "maxItems": 5, "items": {"type": "string"}, "description": "Optional workspace paths to reference images."},
-                    "transparent_background": {"type": "boolean", "description": "Request transparency when true."}
+                    "prompt": {"type": "string"},
+                    "path": {"type": "string"},
+                    "label": {"type": "string"},
+                    "references": {"type": "array", "maxItems": 5, "items": {"type": "string"}},
+                    "transparent_background": {"type": "boolean"}
                 },
                 "required": ["prompt", "path"],
                 "additionalProperties": false

@@ -68,6 +68,8 @@ const GHOUL_PACE: f32 = 1.0;
 const ZOMBIE_PACE: f32 = 0.5;
 /// A zombie's hold: a bitten foe walks slowly for a second.
 const ZOMBIE_GRIP: u32 = HZ;
+/// A golem's slam staggers what it strikes: it walks slowly this long.
+const GOLEM_STAGGER: u32 = HZ / 2;
 /// A totem's grave-fire: its weight, how often, how fast and how far.
 const TOTEM_FIRE: (u32, u32, f32, f32) = (14, 15, 14.0, 13.0);
 /// A warden's roar: how often, how long the foes near him see only him,
@@ -259,12 +261,15 @@ impl AllyKind {
         self != AllyKind::Zombie && self != AllyKind::Skeleton && !self.golem() && !self.guild_squire()
     }
 
+    /// A golem's slam: its weight before its caller's arm and the floor
+    /// (`Run::slam_for_golem`), the ticks between, and its reach past a
+    /// foe's size.
     pub fn blow(self) -> Option<(u32, u32, f32)> {
         match self {
-            AllyKind::FleshGolem => Some((20, 24, 1.8)),
-            AllyKind::BoneGolem => Some((34, 22, 2.0)),
-            AllyKind::GraveGolem => Some((52, 20, 2.3)),
-            AllyKind::Colossus => Some((90, 18, 2.8)),
+            AllyKind::FleshGolem => Some((24, 24, 1.9)),
+            AllyKind::BoneGolem => Some((38, 22, 2.2)),
+            AllyKind::GraveGolem => Some((56, 20, 2.5)),
+            AllyKind::Colossus => Some((96, 18, 3.0)),
             _ => None,
         }
     }
@@ -446,10 +451,7 @@ impl Run {
         let Some(lead) = self.players.values().find(|h| h.hp > 0).map(|h| (h.x, h.y)) else {
             return;
         };
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         let Some(hire) = self.hireling.as_mut() else {
             return;
         };
@@ -544,10 +546,7 @@ impl Run {
     /// time, only where it could walk (or fly) itself: never into stone, a
     /// pit or a doorway. Against a wall, it stays put.
     fn nudge(&mut self, index: usize, (ux, uy): (f32, f32)) {
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         let foe = &mut self.enemies[index];
         let mover = if foe.kind.flies() {
             Mover::Flier
@@ -747,6 +746,53 @@ impl Run {
         });
         self.blow_mends(hire, &gifts);
         Some(index)
+    }
+
+    /// A golem slams the ground when a small foe is in its reach, and every
+    /// small foe there takes it (as one stroke on a crowd: `aoe`), and
+    /// staggers. The slam hits as hard as its caller's own arm makes a blow
+    /// (`Hero::scaled`) and grows with the floor as the foes' health does
+    /// (`Run::toughness`), so a golem is worth raising on every floor.
+    pub(super) fn slam_for_golem(&mut self, hire: &mut Hireling) {
+        let Some((weight, every, reach)) = hire.kind.blow() else {
+            return;
+        };
+        let reaches = |foe: &Enemy| (foe.x - hire.x).hypot(foe.y - hire.y) <= reach + foe.radius();
+        if self.small_foe(hire, reaches).is_none() {
+            return;
+        }
+        let struck: Vec<u32> = self
+            .enemies
+            .iter()
+            .filter(|foe| foe.hp > 0 && foe.age >= TELEGRAPH && !great(foe) && self.within(hire, foe) && reaches(foe))
+            .map(|foe| foe.id)
+            .collect();
+        let gifts = self.gifts_for(hire);
+        let owner = hire.summoner;
+        let weight = owner.and_then(|id| self.players.get(&id)).map_or(weight, |h| h.scaled(weight));
+        let weight = gifts.hit(weight * self.toughness() / 100);
+        let at = (hire.x, hire.y);
+        for (i, dealt) in aoe::strike(&mut self.enemies, at, weight, |e| struck.contains(&e.id)) {
+            let foe = &mut self.enemies[i];
+            foe.chilled = foe.chilled.max(GOLEM_STAGGER);
+            if let Some(owner) = owner {
+                foe.wits.foe = owner;
+                if foe.hp == 0 {
+                    self.feel.blow(foe.id, owner, super::gore::Blow::Blast { at });
+                }
+                self.feel.credit(owner, foe.id, dealt, self.tick);
+            }
+        }
+        hire.cooldown = gifts.rest(every);
+        if let Some(owner) = owner {
+            let tick = self.tick;
+            self.minions.graves.entry(owner).or_default().slam = Some(super::minions::Pulse { tick, x: at.0, y: at.1 });
+        }
+        self.sounds.push("rock_land");
+        if matches!(hire.kind, AllyKind::GraveGolem | AllyKind::Colossus) {
+            self.fx.push(Fx::Shake(3));
+        }
+        self.blow_mends(hire, &gifts);
     }
 
     /// A blow of one of a summoner's dead landed: its vamp mends it, and
@@ -1018,6 +1064,11 @@ impl Run {
             if beaumains {
                 self.cues.push("beaumains_down".into());
             }
+            if hire.kind.golem()
+                && let Some(owner) = hire.summoner
+            {
+                self.golem_fell(owner, hire.kind, (hire.x, hire.y));
+            }
             self.sounds.push("hero_hurt");
             return false;
         }
@@ -1056,7 +1107,7 @@ impl Run {
                 AllyKind::Warden => self.roar_for_warden(hire),
                 AllyKind::Totem => self.fire_for_totem(hire),
                 AllyKind::FleshGolem | AllyKind::BoneGolem | AllyKind::GraveGolem | AllyKind::Colossus => {
-                    self.strike_for(hire, hire.kind.blow().unwrap());
+                    self.slam_for_golem(hire);
                 }
                 AllyKind::Skeleton => {}
             }
@@ -1065,10 +1116,7 @@ impl Run {
         if hire.kind == AllyKind::Totem {
             return;
         }
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let pace = HERO_SPEED * Self::pace_of(hire.kind) * DT * gifts.pace();
         // A warden keeps between his knight and what comes, and steps into
         // the shots instead of out of their way.

@@ -128,6 +128,9 @@ pub(super) fn room_list(run: &Run, focus: Option<u32>, legible: bool) -> DrawLis
     scene.add(Layer::Ground, move |cv| factory::paint(cv, false));
     scene.add(Layer::Figures, move |cv| figures_with(cv, run, view, focus));
     scene.add(Layer::Over, move |cv| industry::plates(cv, run, focus));
+    if run.room().kind != RoomKind::Kingdom {
+        scene.add(Layer::Over, move |cv| crate::render::overworld::woods_art::badges(cv, run, (0, 0), focus));
+    }
     scene.add(Layer::Ground, move |cv| { module_effects::draw(cv, run, crate::realm::effects::Layer::Ground); });
     scene.add(Layer::Over, move |cv| { module_effects::draw(cv, run, crate::realm::effects::Layer::Over); });
     scene.add(Layer::Over, move |cv| aerie::poop(cv, run));

@@ -116,8 +116,20 @@ fn write_wish_scroll_shots() {
         save(&format!("scroll-choices-{t}.png"), &seat(&run, 768, 448));
     }
     save("scroll-choices-384.png", &seat(&run, 384, 224));
-    let great = wishing(1);
+    let mut great = wishing(1);
+    great.tick += 7;
     save("scroll-super.png", &seat(&great, 768, 448));
+    let mut spell = wishing(1);
+    spell.drop_offer(1);
+    spell.dungeon.depth = crate::rules::spell_wish::SPELL_FLOOR;
+    spell.players.get_mut(&1).unwrap().spell_wish = true;
+    let star = phrasebook::get("falling-star").unwrap();
+    spell.offer_wish(1, &star.name, Some(&star)).unwrap();
+    spell.tick += 7;
+    save("scroll-spell.png", &seat(&spell, 768, 448));
+    spell.choose(1, 0).unwrap();
+    spell.tick += 2;
+    save("scroll-spell-sealed.png", &seat(&spell, 768, 448));
     let mut sealed = wishing(0);
     sealed.choose(1, 1).unwrap();
     if let Some(last) = sealed.genie.last.as_mut() {

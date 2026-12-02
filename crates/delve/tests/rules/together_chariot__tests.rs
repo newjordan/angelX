@@ -891,6 +891,7 @@ fn a_barge_trades_lane_and_pace_and_is_written_down_for_the_picture() {
 #[test]
 fn a_hard_barge_holds_the_room_through_the_realms_hit_stop() {
     let mut run = boarded_pair();
+    run.set_away(2, true);
     for _ in 0..GATE_TICKS + 5 {
         run.step(&BTreeMap::new());
     }
@@ -904,7 +905,7 @@ fn a_hard_barge_holds_the_room_through_the_realms_hit_stop() {
         race.racers[i].speed = 7.5;
     }
     run.step(&BTreeMap::new());
-    assert!(run.hitstop.left > 0, "a knight's team in a hard barge stops the room");
+    assert!(run.hitstop.left > 0, "a lone knight's team in a hard barge stops the room");
     assert!(run.valid_snapshot());
 }
 

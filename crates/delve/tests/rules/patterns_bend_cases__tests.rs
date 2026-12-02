@@ -59,7 +59,7 @@ fn record_patterns() {
     for round in 0..14u64 {
         for (ri, (room, _pack)) in rooms.iter().enumerate() {
             let barred = (round + ri as u64) % 3 == 0;
-            let grid = Grid { room, barred };
+            let grid = Grid { surface: room, barred, bog: true };
             let (w, h) = (room.width(), room.height());
             let f = |m: &mut Mix, lo: f32, hi: f32| lo + (m.next() % 10_000) as f32 / 10_000.0 * (hi - lo);
             let from = (f(&mut mix, 3.0, w - 3.0), f(&mut mix, 3.0, h - 3.0));

@@ -4,14 +4,18 @@
 //! holds their health along its foot (in the ink of their gear) and their
 //! mana down its side, rimmed in brass for the seat's own knight. A fallen
 //! or away knight's bust goes grey and the card says so. Under the name,
-//! a standing knight's wish for the room: WISH 1 in gold while the window
-//! holds one for them, WISH 0 once spent or until a room is cleared
-//! (`hud::WishHud`). The band is a strip of its own, on black paper: the
-//! room's view starts below it, so nothing in the room is ever under it.
+//! a standing knight's wishes left for the delve, as pips (`wish_row`): a
+//! gold diamond for each plain wish (a hollow one for none), the super
+//! wish's gold star (hollow once spent), and the second floor's spell
+//! wish, a blue spark (`hud::SpellPip`): grey on the first floor while it
+//! is still to come, lit on the second while held, hollow once said, and
+//! gone below it; on the seat's own card, the key that makes them. The
+//! band is a strip of its own, on black paper: the room's view starts
+//! below it, so nothing in the room is ever under it.
 
 use super::super::chrome::{self, Tone};
 use super::*;
-use crate::rules::hud::WishHud;
+use crate::rules::hud::{SpellPip, WishHud};
 use crate::rules::{Hero, MAX_MANA};
 use std::collections::BTreeMap;
 
@@ -61,6 +65,122 @@ pub fn view_rows(h: i32) -> i32 {
     (h - band_rows(h) - hud_rows(h)).max(0)
 }
 
+fn cave_keys(out: &mut Img, run: &Run, id: u32) {
+    use super::super::ink::text_width;
+    if let Some(seat) = run.caves.field_of(id).seats.get(&id) {
+        let depth = run.caves.depth_of(id).unwrap_or(0);
+        let place = if depth == 0 { "CAVE".to_string() } else { format!("L{depth}") };
+        let pack = format!("PACK {}/{}", seat.holds() - seat.room(), seat.holds());
+        for (r, word) in [place, pack].iter().enumerate() {
+            out.text(NATIVE_W - SIDE - text_width(word), 6 + r as i32 * 12, word, 'h');
+        }
+    }
+    let charges = run.home.strata.charges;
+    let depth = run.caves.depth_of(id).unwrap_or(0);
+    let field = run.caves.field_of(id);
+    let at = field.seats.get(&id).map(|s| (i32::from(s.x), i32::from(s.y)));
+    let ground = field.ground();
+    let near = |c: (i32, i32)| at.is_some_and(|a| (a.0 - c.0).abs().max((a.1 - c.1).abs()) <= 2);
+    let head_here = at.and_then(|a| run.home.strata.heads.iter().find(|h| h.layer == depth && (i32::from(h.front.0) - a.0).abs().max((i32::from(h.front.1) - a.1).abs()) <= 1));
+    let second: Vec<(&str, String)> = if near(ground.way_down()) || (depth > 0 && near(ground.way_up())) {
+        use crate::rules::caves::strata::{DEEPEST, tier_of};
+        let at_down = near(ground.way_down());
+        let below = depth + 1;
+        let deepest = depth >= DEEPEST;
+        let open = !deepest && below <= run.caves.sunk.max(1);
+        let step = if at_down { below } else { depth.saturating_sub(1) };
+        let rides = (!at_down || open) && run.ride_to(depth, at_down) != step;
+        let mut row: Vec<(&str, String)> = Vec::new();
+        if rides {
+            row.push(("SPACE", "LIFT".into()));
+        }
+        let tier = field.seats.get(&id).map_or(0, |s| s.tool_tier());
+        if at_down && deepest {
+            row.push(("", "THE DEEPEST: NO WAY ON".into()));
+        } else if at_down && !open && tier < tier_of(below) {
+            row.push(("SHAFT", format!("WANTS A TIER {} PICK", tier_of(below))));
+        } else if at_down && !open {
+            row.push(("E", "SINK A SHAFT, SWING BY SWING".into()));
+        } else {
+            row.push(("E", if at_down { "DOWN" } else { "UP" }.into()));
+        }
+        row
+    } else if let Some(h) = head_here {
+        if h.track.len() >= 2 && h.carts > 0 { vec![("SPACE", "CART RUN".into()), ("E", "TAKE THE PILE".into())] } else { vec![("HOLD E", "TRACK, THEN CARTS".into())] }
+    } else if run.home.strata.heads.is_empty() && depth == 0 {
+        let word = if run.home.strata.deepest == 0 { "FOLLOW WAY DOWN TO THE OLD SHAFT" } else { "THE OLD SHAFT: STAND STILL ON IT" };
+        vec![("NEXT", word.into())]
+    } else if run.home.strata.heads.is_empty() {
+        vec![("NEXT", "FIND A VEIN, HOLD E UNDER IT".into())]
+    } else if run.home.strata.heads.iter().any(|h| h.track.is_empty() && !h.worked_out()) {
+        vec![("NEXT", "A HEAD WANTS TRACK: HOLD E AT IT".into())]
+    } else if run.home.strata.heads.iter().any(|h| h.carts == 0 && !h.worked_out()) {
+        vec![("NEXT", "A HEAD WANTS A CART: HOLD E AT IT".into())]
+    } else {
+        vec![("NEXT", "CARTS CARRY ORE UP".into())]
+    };
+    let taught = run.home.strata.heads.iter().any(|h| h.who == id);
+    let e = if taught { "TAKE · BUILD" } else { "TAP: TAKE · HOLD: BUILD" };
+    let mut first: Vec<(&str, String)> = vec![("Q/F", "DIG".into()), ("SPC", "ROLL".into()), ("E", e.into()), ("X", format!("CHARGE ({charges})"))];
+    let mut second = second;
+    if let Some(a) = at {
+        if let Some(e) = run.elevator_top(depth, a) {
+            second = vec![("SPACE", format!("ELEVATOR DOWN TO LAYER {}", e.layer + 1))];
+        } else if let Some(e) = run.elevator_foot(depth, a) {
+            second = vec![("SPACE", format!("ELEVATOR UP TO LAYER {}", e.layer))];
+        } else if field.laying.contains_key(&id) {
+            second = vec![("LET GO OF E", format!("END THE LINE ({} TRACK LEFT)", run.home.strata.track))];
+        } else if run.home.strata.handlines.iter().any(|l| l.layer == depth && l.ride.is_none() && l.cells.len() >= 2 && (l.cart_cell().0 - a.0).abs().max((l.cart_cell().1 - a.1).abs()) <= 1) {
+            second = vec![("SPACE", "RIDE THE LINE".into())];
+        } else if depth > 0 && run.home.strata.cages > 0 && field.knock.is_none() {
+            second.push(("HOLD E", format!("HANG A CAGE ({} CARRIED)", run.home.strata.cages)));
+        } else if depth > 0 && run.home.strata.track > 0 && field.knock.is_none() {
+            second.push(("HOLD E", format!("LAY TRACK AS YOU WALK ({})", run.home.strata.track)));
+        }
+    }
+    if let Some(cage) = field.cage.as_ref().filter(|_| field.knock.is_none()) {
+        if at.is_some_and(|a| (a.0 - i32::from(cage.x)).abs().max((a.1 - i32::from(cage.y)).abs()) <= 4) {
+            second = vec![("STAND STILL", format!("IN THE CAGE: DOWN TO FLOOR {}", cage.floor))];
+        }
+    }
+    if let Some(k) = field.knock.as_ref() {
+        let magic = field.seats.get(&id).map(|s| s.magic).unwrap_or(0);
+        first = vec![("Q/F", "STRIKE".into()), ("SPC", "ROLL".into()), ("1", format!("BOLT ({magic})")), ("X", format!("CHARGE ({charges})"))];
+        let by_cart = at.is_some_and(|a| k.rails.iter().any(|r| r.ride.is_none() && (r.cart_cell().0 - a.0).abs().max((r.cart_cell().1 - a.1).abs()) <= 1));
+        let rock = field.seats.get(&id).map(crate::rules::Run::rock_carried).unwrap_or(0);
+        second = if at.is_some_and(|a| k.chest_by(a).is_some()) {
+            vec![("E", "OPEN THE CHEST".into())]
+        } else if at.is_some_and(|a| k.mouth_by(a).is_some()) {
+            vec![("HOLD E", format!("STOP THE MOUTH: {} ROCK ({rock} CARRIED)", crate::rules::caves::knocking::STOP_STONE))]
+        } else if by_cart {
+            vec![("SPACE", "RIDE THE CART: IT RUNS THEM DOWN".into())]
+        } else if k.owed() > 0 {
+            vec![("E", "TAP: NEXT · HOLD: BREAK IT OPEN AHEAD".into())]
+        } else if near(ground.way_up()) {
+            vec![("STAND STILL", "UP: LEAVE THE KNOCKING".into())]
+        } else {
+            if k.guardian().is_some() {
+                vec![("NEXT", "FELL THE OLD KNOCKER: OUT OF ITS RING, BOLTS AND CHARGES".into())]
+            } else {
+                let left = k.next_level().map(|n| n.saturating_sub(k.kills)).unwrap_or(crate::rules::caves::knocking::GUARDIAN_AT.saturating_sub(k.kills));
+                let what = if k.next_level().is_some() { "FOR A PIECE OF THE DARK" } else { "TILL THE OLD KNOCKER COMES" };
+                vec![("NEXT", format!("KNOCK {left} MORE DOWN {what}"))]
+            }
+        };
+    }
+    for (r, row) in [first, second].iter().enumerate() {
+        let y = 6 + r as i32 * 12;
+        let mut x = SIDE;
+        for (key, what) in row.iter() {
+            let dim = *key == "X" && charges == 0;
+            out.text(x, y, key, if dim { 'g' } else { 't' });
+            x += text_width(key) + 4;
+            out.text(x, y, what, if dim { 'g' } else { 'J' });
+            x += text_width(what) + 12;
+        }
+    }
+}
+
 pub fn hud_band(run: &Run, focus: Option<u32>) -> Img {
     use super::super::ink::{GLYPH_ADVANCE, text_width};
     if let Some(hud) = super::deathmatch::hud_band(run, focus) { return hud; }
@@ -69,6 +189,10 @@ pub fn hud_band(run: &Run, focus: Option<u32>) -> Img {
         out.put(x, 0, 'K');
     }
     if run.floor_plate(focus).is_some() {
+        return out;
+    }
+    if let Some(id) = focus.filter(|id| run.caves.inside(*id)) {
+        cave_keys(&mut out, run, id);
         return out;
     }
     let mut right = NATIVE_W - SIDE;
@@ -100,8 +224,30 @@ pub fn hud_band(run: &Run, focus: Option<u32>) -> Img {
                 out.text(x, 3, &label, 'Y');
                 out.rect(x, 12, span, 3, 'K');
                 out.rect(x, 12, (span as f32 * corpses.fill) as i32, 3, 'C');
-                let label = "HOLD G: GOLEM";
-                if text_width(label) <= span { out.text(x, 18, label, 'h'); }
+                match hud.golem.as_ref() {
+                    Some(golem) if golem.state == "down" => {
+                        let label = format!("{} DOWN", golem.name.to_uppercase());
+                        let label = if text_width(&label) <= span { label } else { "GOLEM DOWN".into() };
+                        if text_width(&label) <= span { out.text(x, 18, &label, '7'); }
+                    }
+                    Some(golem) => {
+                        let label = format!("{} {}", golem.name.to_uppercase(), golem.state);
+                        let label = if text_width(&label) <= span { label } else { format!("GOLEM {}", golem.state) };
+                        if text_width(&label) <= span { out.text(x, 18, &label, 'h'); }
+                        let flare = run.minions.graves.get(&id).and_then(|g| g.soaked)
+                            .is_some_and(|s| run.tick.saturating_sub(s.tick) < u64::from(crate::rules::minions::SOAK_SHOWN));
+                        out.rect(x, 26, span, 2, 'K');
+                        out.rect(x, 26, (span as f32 * golem.fill) as i32, 2, if flare { 'W' } else { 'Y' });
+                    }
+                    None if run.minions.graves.get(&id).is_some_and(|g| g.crumbled.is_some()) => {
+                        let label = "GOLEM FELL";
+                        if text_width(label) <= span { out.text(x, 18, label, '7'); }
+                    }
+                    None => {
+                        let label = "HOLD G: GOLEM";
+                        if text_width(label) <= span { out.text(x, 18, label, 'h'); }
+                    }
+                }
                 if let Some(wall) = hud.skeleton_wall {
                     let key = if wall.key == "Space" { "SPC" } else { &wall.key };
                     let state = wall.state.strip_suffix(" up").unwrap_or(&wall.state).to_uppercase();
@@ -158,6 +304,9 @@ pub fn hand_plates(run: &Run, focus: Option<u32>, w: i32, h: i32) -> Vec<(usize,
     if run.floor_plate(focus).is_some() {
         return Vec::new();
     }
+    if focus.is_some_and(|id| run.caves.inside(id)) {
+        return Vec::new();
+    }
     let Some(id) = tray::shown(run, focus) else {
         return Vec::new();
     };
@@ -196,7 +345,8 @@ pub fn band_of(run: &Run, focus: Option<u32>, party: Option<&BTreeMap<u32, Hero>
     for (i, (id, hero)) in knights.into_iter().enumerate() {
         let x = card_x(i as i32, n);
         let unmade = hero.unmade(&run.book);
-        card(&mut out, (x, 1, w, spacing(n).1), id, hero, own == Some(id), wish_of(run, id, hero), unmade, run.caves.inside(id));
+        let wish = (wish_of(run, id, hero), SpellPip::of(run, hero));
+        card(&mut out, (x, 1, w, spacing(n).1), id, hero, own == Some(id), wish, unmade, run.caves.inside(id));
     }
     for x in 0..NATIVE_W {
         out.put(x, BAND_H - 1, 'K');
@@ -244,7 +394,7 @@ fn card(
     id: u32,
     hero: &Hero,
     own: bool,
-    wish: WishHud,
+    (wish, spell): (WishHud, Option<SpellPip>),
     unmade: bool,
     in_cave: bool,
 ) {
@@ -307,44 +457,72 @@ fn card(
         };
         out.text(tx, y + 14, &word, ink);
     } else if wish != WishHud::Fallen {
-        let n = wish.remaining();
-        let (long, mid, short) = if unmade && hero.wishes > 0 {
-            (if own { format!("MAKE ME {n} T") } else { format!("MAKE ME {n}") }, format!("MAKE {n}"), format!("M{n}"))
-        } else if wish.great() {
-            (if own { "SUPER WISH T".to_string() } else { "SUPER WISH".to_string() }, "SUPER".to_string(), "S!".to_string())
+        if unmade && hero.wishes > 0 {
+            let n = wish.remaining();
+            let long = if own { format!("MAKE ME {n} T") } else { format!("MAKE ME {n}") };
+            let label = [long, format!("MAKE {n}"), format!("M{n}")]
+                .into_iter()
+                .find(|l| l.chars().count() as i32 <= fits)
+                .unwrap_or_else(|| format!("M{n}"));
+            out.text(tx, y + 14, &label, 'O');
         } else {
-            (if own && n > 0 { format!("WISH {n} T") } else { format!("WISH {n}") }, format!("WISH {n}"), format!("W{n}"))
-        };
-        let label = if long.chars().count() as i32 <= fits {
-            long
-        } else if mid.chars().count() as i32 <= fits {
-            mid
-        } else if !unmade && !wish.great() && wish_pips(out, (tx, y + 15), n, own, room) {
-            return;
-        } else {
-            short
-        };
-        out.text(tx, y + 14, &label, if n > 0 { 'O' } else { 'J' });
+            wish_row(out, (tx, y + 15), room, hero, spell, own);
+        }
     }
 }
 
-fn wish_pips(out: &mut Img, (x, y): (i32, i32), n: u8, own: bool, room: i32) -> bool {
-    const HELD: [&str; 5] = ["..t..", ".OOO.", "OOOOO", ".OOO.", "..O.."];
-    const NONE: [&str; 5] = ["..J..", ".J.J.", "J...J", ".J.J.", "..J.."];
-    let (rows, count) = if n == 0 { (NONE, 1) } else { (HELD, i32::from(n)) };
-    let key = own && n > 0;
-    let w = count * 6 - 1 + if key { 6 + super::super::ink::text_width("T") } else { 0 };
-    if w > room {
-        return false;
+const PIP: [&str; 5] = ["..t..", ".OOO.", "OOOOO", ".OOO.", "..O.."];
+const PIP_NONE: [&str; 5] = ["..J..", ".J.J.", "J...J", ".J.J.", "..J.."];
+const SUPER: [&str; 5] = ["..5..", "55655", ".565.", ".5.5.", "5...5"];
+const SUPER_NONE: [&str; 5] = ["..J..", "JJ.JJ", ".J.J.", ".J.J.", "J...J"];
+const SPARK: [&str; 5] = ["..2..", ".323.", "22w22", ".323.", "..2.."];
+const SPARK_COMING: [&str; 5] = ["..h..", "..h..", "hhJhh", "..h..", "..h.."];
+const SPARK_SAID: [&str; 5] = ["..J..", "..J..", "JJ.JJ", "..J..", "..J.."];
+
+fn wish_row(out: &mut Img, (x, y): (i32, i32), room: i32, hero: &Hero, spell: Option<SpellPip>, own: bool) {
+    use super::super::ink::text_width;
+    let n = hero.wishes.saturating_add(hero.fairy_wishes);
+    let star = hero.great_wishes > 0;
+    let lit = spell == Some(SpellPip::Held);
+    let any = n > 0 || star || lit || hero.star_wish;
+    let icons = 6 + if spell.is_some() { 8 } else { 0 };
+    let key = if own && any { 4 + text_width("T") } else { 0 };
+    let pips = if n == 0 { 5 } else { i32::from(n) * 6 - 1 };
+    let (counted, plain_w) = if pips + 3 + icons <= room {
+        (false, pips)
+    } else {
+        (true, 5 + 2 + text_width(&n.to_string()))
+    };
+    let key = if plain_w + 3 + icons + key <= room { key } else { 0 };
+    let mut px = x;
+    let stamp = |out: &mut Img, rows: &[&str; 5], px: i32| out.stamp(&Img::from_rows(rows), px, y);
+    if n == 0 {
+        stamp(out, &PIP_NONE, px);
+        px += 6;
+    } else if counted {
+        stamp(out, &PIP, px);
+        px = out.text(px + 7, y - 1, &n.to_string(), 'O') + 1;
+    } else {
+        for k in 0..i32::from(n) {
+            stamp(out, &PIP, px + k * 6);
+        }
+        px += i32::from(n) * 6;
     }
-    let pip = Img::from_rows(&rows);
-    for k in 0..count {
-        out.stamp(&pip, x + k * 6, y);
+    px += 2;
+    stamp(out, if star { &SUPER } else { &SUPER_NONE }, px);
+    px += 8;
+    if let Some(spell) = spell {
+        let rows = match spell {
+            SpellPip::Held => &SPARK,
+            SpellPip::Coming => &SPARK_COMING,
+            SpellPip::Spent => &SPARK_SAID,
+        };
+        stamp(out, rows, px);
+        px += 8;
     }
-    if key {
-        out.text(x + count * 6 + 5, y - 1, "T", 'O');
+    if key > 0 {
+        out.text(px + 1, y - 1, "T", 'O');
     }
-    true
 }
 
 pub(super) fn bust(figure: &Img) -> Img {

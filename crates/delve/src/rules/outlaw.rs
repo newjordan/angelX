@@ -109,7 +109,7 @@ impl Showdown {
 }
 
 pub(super) fn own_gravity(enemy: &Enemy, grid: &Grid) -> bool {
-    grid.room.kind == RoomKind::Wanted && enemy.boss.is_some()
+    grid.room().kind == RoomKind::Wanted && enemy.boss.is_some()
 }
 
 pub fn bounty(boss: &Boss, depth: u32) -> u32 {
@@ -141,7 +141,7 @@ pub(super) fn act(
     shots: &mut Vec<Projectile>,
     deeds: &mut foes::Deeds,
 ) {
-    let room = grid.room;
+    let room = grid.room();
     let r = enemy.radius();
     let target = heroes.iter().copied().min_by(|a, b| {
         (a.0 - enemy.x)

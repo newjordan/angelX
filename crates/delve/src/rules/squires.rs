@@ -341,7 +341,7 @@ impl Run {
             if target.is_some() && !matches!(kind, Kind::Ninja | Kind::Shield) && d < range - 2.0 { direction = (-direction.0, -direction.1); }
             else if d <= range { direction = (0.0,0.0); }
             let speed = HERO_SPEED * DT * if kind == Kind::Ninja { 1.4 } else { 0.95 };
-            let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
             (s.body.x,s.body.y) = grid.slide((s.body.x,s.body.y),(direction.0*speed,direction.1*speed),HERO_RADIUS,Mover::Hero);
             if direction.0 != 0.0 { s.body.facing = direction.0; }
         }

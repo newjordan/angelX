@@ -150,7 +150,7 @@ fn record_small() {
             run.enemies.clear();
             run.spawn_boss_at_for_test(bi, 24.0, 8.0);
             let Some(base) = run.enemies.last().cloned() else { continue };
-            let grid = Grid { room: &run.dungeon.rooms[run.at], barred: false };
+            let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: false, bog: true };
             for trial in 0..10 {
                 let mut e = base.clone();
                 e.hp = 1 + mix.below(u64::from(e.max_hp)) as u32;

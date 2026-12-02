@@ -14,7 +14,7 @@ use super::light;
 use crate::ink::{self, bayer, hash, vnoise, Img};
 use crate::rules::caves::mines::{self, PROVE_AT};
 use crate::rules::caves::world::{
-    region_of, Cave, Cell, CELL, FL_SEEN, FLUID_ACID, FLUID_LAVA, FLUID_WATER, MAP_H, MAP_W, NATIVE_H,
+    Cave, Cell, CELL, FL_SEEN, FLUID_ACID, FLUID_LAVA, FLUID_WATER, MAP_H, MAP_W, NATIVE_H,
     NATIVE_W,
 };
 
@@ -223,6 +223,10 @@ pub(crate) struct Light {
 }
 
 impl Light {
+    pub(crate) fn lit_cell(&self, cx: i32, cy: i32) -> bool {
+        self.index(cx, cy).is_some_and(|i| self.lit[i])
+    }
+
     fn index(&self, cx: i32, cy: i32) -> Option<usize> {
         let sx = cx - self.origin.0;
         let sy = cy - self.origin.1;
@@ -344,19 +348,91 @@ struct Seen {
     seed: u32,
     tick: u32,
     ring: Vec<u8>,
+    kept: Vec<(u32, Vec<u8>)>,
+    generation: u32,
 }
 
+const SEEN_KEPT: usize = 12;
+
 thread_local! {
-    static SEEN: RefCell<Seen> = const { RefCell::new(Seen { seed: 0, tick: 0, ring: Vec::new() }) };
+    static SEEN: RefCell<Seen> = const { RefCell::new(Seen { seed: 0, tick: 0, ring: Vec::new(), kept: Vec::new(), generation: 0 }) };
+    static LOOK: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+    static DEEP: RefCell<Option<std::sync::Arc<crate::rules::caves::strata::Stratum>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn painting_stratum() -> Option<std::sync::Arc<crate::rules::caves::strata::Stratum>> {
+    DEEP.with(|d| d.borrow().clone())
+}
+
+pub(crate) fn region_of(x: i32, y: i32) -> (u8, u8) {
+    match LOOK.with(|l| l.get()) {
+        Some(r) if DEEP.with(|d| d.borrow().is_none()) => {
+            let authored = crate::rules::caves::world::region_of(x, y);
+            if authored.0 == 3 { authored } else { (r, 0) }
+        }
+        Some(r) => (r, 0),
+        None => crate::rules::caves::world::region_of(x, y),
+    }
+}
+
+pub(crate) fn paint_layer(deep: Option<std::sync::Arc<crate::rules::caves::strata::Stratum>>) -> LookGuard {
+    let look = deep.as_ref().map(|st| layer_look(st));
+    let was_look = LOOK.with(|l| l.replace(look));
+    let was_deep = DEEP.with(|d| d.replace(deep));
+    LookGuard(was_look, was_deep)
+}
+
+pub(crate) fn paint_look(look: u8) -> LookGuard {
+    let was_look = LOOK.with(|l| l.replace(Some(look)));
+    let was_deep = DEEP.with(|d| d.replace(None));
+    LookGuard(was_look, was_deep)
+}
+
+pub(crate) fn layer_look(st: &crate::rules::caves::strata::Stratum) -> u8 {
+    use crate::rules::caves::strata::Band;
+    match st.palette.first().copied().unwrap_or("limestone") {
+        "basalt" | "voidstone" => 2,
+        "flint" | "slate-block" => 1,
+        "freestone" if matches!(st.band, Band::Brine | Band::Blackwater) => 3,
+        "freestone" => 1,
+        _ => 0,
+    }
+}
+
+pub(crate) struct LookGuard(Option<u8>, Option<std::sync::Arc<crate::rules::caves::strata::Stratum>>);
+
+impl Drop for LookGuard {
+    fn drop(&mut self) {
+        LOOK.with(|l| l.set(self.0));
+        DEEP.with(|d| *d.borrow_mut() = self.1.take());
+    }
 }
 
 pub(crate) fn remember(cave: &mut Cave, light: &Light, seed: u32, tick: u32) {
     SEEN.with(|slot| {
         let mut seen = slot.borrow_mut();
         let n = (MAP_W * MAP_H) as usize;
-        if seen.seed != seed || seen.ring.len() != n || tick < seen.tick {
+        if tick < seen.tick {
+            seen.kept.clear();
+            seen.seed = 0;
+            seen.ring.clear();
+        }
+        if seen.seed != seed || seen.ring.len() != n {
+            let old = std::mem::take(&mut seen.ring);
+            let old_seed = seen.seed;
+            if old.len() == n && old_seed != 0 {
+                seen.kept.retain(|(s, _)| *s != old_seed);
+                seen.kept.push((old_seed, old));
+                if seen.kept.len() > SEEN_KEPT {
+                    seen.kept.remove(0);
+                }
+            }
+            seen.ring = match seen.kept.iter().position(|(s, _)| *s == seed) {
+                Some(k) => seen.kept.remove(k).1,
+                None => vec![0; n],
+            };
             seen.seed = seed;
-            seen.ring = vec![0; n];
+            seen.generation = seen.generation.wrapping_add(1);
         }
         seen.tick = tick;
         let mut fresh: Vec<(i32, i32)> = Vec::new();
@@ -374,6 +450,9 @@ pub(crate) fn remember(cave: &mut Cave, light: &Light, seed: u32, tick: u32) {
                     fresh.push((x, y));
                 }
             }
+        }
+        if !fresh.is_empty() {
+            seen.generation = seen.generation.wrapping_add(1);
         }
         while let Some((x, y)) = fresh.pop() {
             let ring = seen.ring[(y * MAP_W + x) as usize];
@@ -404,6 +483,13 @@ pub(crate) fn remember(cave: &mut Cave, light: &Light, seed: u32, tick: u32) {
             }
         }
     });
+}
+
+pub(crate) fn seen_ring<R>(seed: u32, f: impl FnOnce(&[u8], u32) -> R) -> Option<R> {
+    SEEN.with(|slot| {
+        let seen = slot.borrow();
+        (seen.seed == seed && seen.ring.len() == (MAP_W * MAP_H) as usize).then(|| f(&seen.ring, seen.generation))
+    })
 }
 
 const KIND_NONE: u8 = 0;
@@ -509,9 +595,9 @@ fn sync_plate(plate: &mut Plate, cave: &Cave, (x0, y0, x1, y1): (i32, i32, i32, 
     }
     if memo {
         end_solid();
-        let bake = std::time::Instant::now();
+        let bake = clock_us();
         stamp_veins(plate, cave, x0.max(0), x1.min(MAP_W - 1), y0.max(0), y1.min(MAP_H - 1));
-        note_bake(bake.elapsed().as_micros() as u64);
+        note_bake(clock_us().saturating_sub(bake));
     }
 }
 
@@ -924,9 +1010,9 @@ pub(crate) fn paint(
     );
     let mut words = vec![0u32; (NATIVE_W * NATIVE_H) as usize];
     let own = light.lamps.first().map_or((0, 0), |lamp| lamp.px);
-    let glint = std::time::Instant::now();
+    let glint = clock_us();
     let blinks = blink_cells(cave, sunk, tick);
-    note_glint(glint.elapsed().as_micros() as u64);
+    note_glint(clock_us().saturating_sub(glint));
     let n = (light.cols * light.rows) as usize;
     let mut region = vec![0u8; n];
     let mut beside = vec![255u8; n];

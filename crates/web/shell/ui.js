@@ -113,6 +113,12 @@ function drawSheet(page, text) {
       section = el('section');
       left.append(section);
     }
+    const says = /^↳\s*(.*)$/.exec(line.trim());
+    const ledger = section.querySelector('.rows');
+    if (says && ledger && ledger.lastElementChild) {
+      ledger.append(el('p', 'says', says[1]));
+      continue;
+    }
     const cells = line.trim().split(/\s{2,}/);
     const named = cells.length === 1 && !cells[0].includes(':') && /^[A-Z0-9]/.test(cells[0]);
     if (cells.length === 1 && !named) {

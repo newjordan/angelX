@@ -415,7 +415,7 @@ impl Run {
         }
         let (kind, n) = (raid.theme.kind(), raid.came);
         let (sx, sy) = crate::world::wishes::delve_stand();
-        let grid = Grid { room: &self.dungeon.rooms[self.at], barred: false };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: false, bog: true };
         let (mut x, mut y) = centre_of((sx, sy));
         'find: for ring in 0..4i32 {
             for dy in -ring..=ring {

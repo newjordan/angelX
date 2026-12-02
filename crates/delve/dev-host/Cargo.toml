@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 angel-delve = { path = "..", features = ["testing"] }
 serde_json = "1"
+libc = "0.2"
 angel-net = { path = "../../net" }
 angel-serve = { path = "../../serve" }
 angel-live = { path = "../../live", features = ["v8"] }

@@ -1753,7 +1753,7 @@ impl Run {
             let kind = if boon == Boon::Brawler { AllyKind::Brawler } else { AllyKind::Hound };
             let lead = self.players.iter().find(|(_, h)| h.hp > 0 && !h.stone).map(|(&id, h)| (id, (h.x, h.y)));
             if let Some((id, at)) = lead {
-                let grid = Grid { room: &self.dungeon.rooms[self.at], barred: false };
+                let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: false, bog: true };
                 let at = super::hireling::beside(&grid, at);
                 let mut ally = Hireling::minion(kind, 0, self.dungeon.depth, at, id);
                 if kind == AllyKind::Brawler {

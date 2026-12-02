@@ -252,6 +252,7 @@ fn bounded_queued_wish_prefix_and_votes_ready_queries_preserve_exact_sources() {
         cosmetic_name: String::new(),
         fairy: false,
         star: false,
+        spell: false,
         knight: 1,
         words: "retained source".into(),
         steps: 1,

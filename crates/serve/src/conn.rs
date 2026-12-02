@@ -621,12 +621,22 @@ impl Bucket {
     }
 }
 
+fn link_said(conn: &Conn, began: Instant, why: &str) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("ANGEL_SERVE_LOG_LINKS").is_some_and(|v| v != "0")) {
+        let seat = conn.seat.map_or_else(|| "watching".to_string(), |s| format!("seat {s}"));
+        eprintln!("link {} ({seat}) ended after {:.1} s: {why}", conn.id, began.elapsed().as_secs_f64());
+    }
+}
+
 fn read_loop<G: GameServer>(hub: &Arc<Hub<G>>, conn: &Conn, inlet: &mut impl Inlet) -> bool {
     let counters = &hub.tele.counters;
     let mut bucket = Bucket { tokens: f64::from(MAX_MESSAGES_PER_SEC), at: Instant::now() };
     let mut heard = Instant::now();
+    let began = heard;
     let mut closing_since: Option<Instant> = None;
     let abuse = |text: &str| {
+        link_said(conn, began, text);
         counters.violations.fetch_add(1, SeqCst);
         conn.close(code::POLICY, Some(ToClient::Reject { why: Reject::Abuse, text }.to_vec()));
     };
@@ -648,13 +658,20 @@ fn read_loop<G: GameServer>(hub: &Arc<Hub<G>>, conn: &Conn, inlet: &mut impl Inl
             }
             Heard::Quiet => {
                 if !conn.local && heard.elapsed() >= SILENT_CLOSE && !conn.closing() {
+                    link_said(conn, began, "silent: nothing heard from the page, not even a pong");
                     counters.silent.fetch_add(1, SeqCst);
                     conn.close(code::GOING_AWAY, None);
                 }
                 continue;
             }
-            Heard::Gone => return false,
+            Heard::Gone => {
+                if !conn.closing() {
+                    link_said(conn, began, "the socket ended (no close frame)");
+                }
+                return false;
+            }
             Heard::Broke(v) => {
+                link_said(conn, began, "the socket broke the protocol");
                 counters.violations.fetch_add(1, SeqCst);
                 let text = "the socket broke the protocol";
                 conn.close(v.code(), Some(ToClient::Reject { why: Reject::Abuse, text }.to_vec()));
@@ -662,6 +679,9 @@ fn read_loop<G: GameServer>(hub: &Arc<Hub<G>>, conn: &Conn, inlet: &mut impl Inl
             }
         };
         if let Message::Close(c) = message {
+            if !conn.closing() {
+                link_said(conn, began, &format!("the page closed it (code {})", c.map_or("none".to_string(), |c| c.to_string())));
+            }
             conn.close(c.unwrap_or(code::NORMAL), None);
             return false;
         }
@@ -713,6 +733,7 @@ fn read_loop<G: GameServer>(hub: &Arc<Hub<G>>, conn: &Conn, inlet: &mut impl Inl
                     });
                 }
                 Ok(ToServer::Bye) => {
+                    link_said(conn, began, "the page said goodbye");
                     conn.close(code::NORMAL, None);
                     return true;
                 }
@@ -737,6 +758,7 @@ fn write_loop<G: GameServer, O: Outlet>(hub: Arc<Hub<G>>, conn: Arc<Conn>, mut o
     let mut applied_seen = 0u32;
     let mut held_at = 0u32;
     let mut last_ping = Instant::now();
+    let began = last_ping;
     let sent = |outlet: &mut O, what: Put| -> bool {
         match outlet.put(what) {
             Ok(n) => {
@@ -744,6 +766,9 @@ fn write_loop<G: GameServer, O: Outlet>(hub: Arc<Hub<G>>, conn: Arc<Conn>, mut o
                 true
             }
             Err(_) => {
+                if !conn.closing() {
+                    link_said(&conn, began, "a write failed or made no progress");
+                }
                 tele.counters.write_errors.fetch_add(1, SeqCst);
                 false
             }

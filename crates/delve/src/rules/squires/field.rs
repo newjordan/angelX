@@ -21,10 +21,7 @@ impl Run {
         if self.at_home_now() || self.dungeon.rooms.get(self.at).is_none() {
             return;
         }
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let mut companions = BTreeMap::new();
         for (&owner, hero) in self.players.iter().filter(|(_, h)| !h.absent).take(6) {
             let Some(roster) = self.home.squire_company.rosters.get(&hero.name) else {
@@ -71,10 +68,7 @@ impl Run {
             return;
         }
         let mut companions = std::mem::take(&mut self.squire_field.companions);
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         for (&owner, s) in &mut companions {
             if let Some(hero) = self.players.get(&owner).filter(|h| !h.absent) {
                 (s.actor.x, s.actor.y) = beside(&grid, (hero.x, hero.y));
@@ -108,10 +102,7 @@ impl Run {
         if self.squire_field.companions.is_empty() {
             return;
         }
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let fixed: Vec<_> = self
             .players
             .values()
@@ -207,10 +198,7 @@ impl Run {
                 s.actor.hp = s.actor.max_hp / 2;
                 s.actor.invulnerable = 20;
                 (s.actor.x, s.actor.y) = beside(
-                    &Grid {
-                        room: self.room(),
-                        barred: self.barred(),
-                    },
+                    &Grid { surface: self.room(), barred: self.barred(), bog: true },
                     heel,
                 );
             }
@@ -218,10 +206,7 @@ impl Run {
         }
         if (s.actor.x - heel.0).hypot(s.actor.y - heel.1) > LEASH {
             (s.actor.x, s.actor.y) = beside(
-                &Grid {
-                    room: self.room(),
-                    barred: self.barred(),
-                },
+                &Grid { surface: self.room(), barred: self.barred(), bog: true },
                 heel,
             );
         }
@@ -234,10 +219,7 @@ impl Run {
                     && e.frozen == 0
                     && !e.asleep(self.tick)
                     && (e.x - s.actor.x).hypot(e.y - s.actor.y) < e.radius() + HERO_RADIUS
-                    && Grid {
-                        room: self.room(),
-                        barred: self.barred(),
-                    }
+                    && Grid { surface: self.room(), barred: self.barred(), bog: true }
                     .shot_stop((s.actor.x, s.actor.y), (e.x, e.y))
                     .is_none()
             }) {
@@ -334,10 +316,7 @@ impl Run {
                 Kind::Alchemist => {
                     goal = ranged_goal(s, heel, at, 4.0);
                     if s.actor.cooldown == 0 {
-                        let grid = Grid {
-                            room: self.room(),
-                            barred: self.barred(),
-                        };
+                        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
                         let victims: Vec<_> = self
                             .enemies
                             .iter()
@@ -374,10 +353,7 @@ impl Run {
     }
 
     fn squire_quarry(&self, s: &Companion, heel: (f32, f32)) -> Option<usize> {
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         self.enemies
             .iter()
             .enumerate()
@@ -404,10 +380,7 @@ impl Run {
     }
 
     fn squire_walk(&self, s: &mut Companion, heel: (f32, f32), goal: (f32, f32)) {
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let (dx, dy) = (goal.0 - s.actor.x, goal.1 - s.actor.y);
         if dx.hypot(dy) < 0.8 {
             return;
@@ -490,10 +463,7 @@ impl Run {
     }
 
     fn squire_patient(&self, s: &Companion, heel: (f32, f32), cleanse: bool) -> Option<u32> {
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         self.players
             .iter()
             .filter(|(_, h)| {
@@ -544,10 +514,7 @@ impl Run {
         if s.ability > 0 {
             return false;
         }
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let skull = self
             .players
             .iter()

@@ -204,10 +204,7 @@ impl Run {
                     hero.hp = hero.hp.saturating_add(amount).min(hero.max_hp)
                 }
                 Command::Move { delta } => {
-                    let grid = Grid {
-                        room: &self.dungeon.rooms[self.at],
-                        barred,
-                    };
+let grid = Grid { surface: &self.dungeon.rooms[self.at], barred, bog: true };
                     (hero.x, hero.y) = grid.slide(
                         (hero.x, hero.y),
                         (delta[0], delta[1]),
@@ -221,10 +218,7 @@ impl Run {
                     status,
                     line_of_sight,
                 } => {
-                    let grid = Grid {
-                        room: &self.dungeon.rooms[self.at],
-                        barred,
-                    };
+                    let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
                     for enemy in self.enemies.iter_mut().filter(|enemy| enemy.hp > 0) {
                         if (enemy.x - center[0]).hypot(enemy.y - center[1]) > radius
                             || (line_of_sight

@@ -66,6 +66,7 @@ fn reachable_trades(c: &Catalog) -> BTreeSet<String> {
 pub fn reach(c: &Catalog, with_delve: bool) -> Reach {
     let mut r = Reach { trades: reachable_trades(c), ..Reach::default() };
     r.goods.extend(c.hillside_starter.keys().cloned());
+    r.goods.extend(c.land.iter().cloned());
     r.plans.insert("camp".into());
     r.plans.insert("shaft-hand".into());
     r.plans.insert("castle-yard".into());
@@ -127,6 +128,7 @@ pub fn check(c: &Catalog) -> Vec<Finding> {
     let reserved: BTreeSet<&String> = c.reserved.iter().collect();
     let delve = delve_goods(c);
     let mut made: BTreeSet<String> = delve.clone();
+    made.extend(c.land.iter().cloned());
     for rec in c.recipes.values() {
         made.extend(rec.outputs.keys().cloned());
     }

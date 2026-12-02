@@ -17,7 +17,7 @@ fn tavern(seats: u32) -> Run {
 
 fn patrons() -> (usize, usize) {
     let new = alehouse::PATRONS.iter().position(|p| recruit(p.kit)).expect("a recruit sits in the tavern");
-    let old = alehouse::PATRONS.iter().position(|p| !recruit(p.kit)).expect("the old company sits there too");
+    let old = alehouse::PATRONS.iter().position(|p| !recruit(p.kit) && !crate::rules::knights::is_suit(p.kit)).expect("the old company sits there too");
     (new, old)
 }
 

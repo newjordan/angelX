@@ -85,7 +85,7 @@
       "half_cell_coverage": 23,
       "opaque_pixels": 340,
       "piece": 3,
-      "sha256": "d78118627f330908df9bb358e604686113b4f86ae1fb6175bff8d986ad0cf163",
+      "sha256": "60f7a6f8309684a4a84072bc2ae521ffc0d398fff1b621dbabc2daac2bb70fb9",
       "source_scale": 0.05739514348785872,
       "state": "cry"
     },
@@ -104,7 +104,7 @@
       "half_cell_coverage": 24,
       "opaque_pixels": 349,
       "piece": 4,
-      "sha256": "236943f9fc4bdcf556cf9eedb24119a257a795b039a2f5c9f0036fc228936990",
+      "sha256": "671ac6035f92e3cec58f07cedaade219af94a27a03aed0a72f20a06f02e7766b",
       "source_scale": 0.05739514348785872,
       "state": "cry"
     },
@@ -123,7 +123,7 @@
       "half_cell_coverage": 21,
       "opaque_pixels": 316,
       "piece": 0,
-      "sha256": "89e993bfddd7383f4e782b2624f7481d2e1507b308403f322cc5b1b91000bb30",
+      "sha256": "a36539202b9e38b16f83971ca5bc7faef73962cd6a38979d8d5566f6a2223428",
       "source_scale": 0.05739514348785872,
       "state": "idle"
     },
@@ -180,7 +180,7 @@
       "half_cell_coverage": 23,
       "opaque_pixels": 340,
       "piece": 3,
-      "sha256": "d78118627f330908df9bb358e604686113b4f86ae1fb6175bff8d986ad0cf163",
+      "sha256": "60f7a6f8309684a4a84072bc2ae521ffc0d398fff1b621dbabc2daac2bb70fb9",
       "source_scale": 0.05739514348785872,
       "state": "cry"
     },
@@ -199,7 +199,7 @@
       "half_cell_coverage": 24,
       "opaque_pixels": 349,
       "piece": 4,
-      "sha256": "236943f9fc4bdcf556cf9eedb24119a257a795b039a2f5c9f0036fc228936990",
+      "sha256": "671ac6035f92e3cec58f07cedaade219af94a27a03aed0a72f20a06f02e7766b",
       "source_scale": 0.05739514348785872,
       "state": "cry"
     },
@@ -218,7 +218,7 @@
       "half_cell_coverage": 21,
       "opaque_pixels": 316,
       "piece": 0,
-      "sha256": "89e993bfddd7383f4e782b2624f7481d2e1507b308403f322cc5b1b91000bb30",
+      "sha256": "a36539202b9e38b16f83971ca5bc7faef73962cd6a38979d8d5566f6a2223428",
       "source_scale": 0.05739514348785872,
       "state": "idle"
     }

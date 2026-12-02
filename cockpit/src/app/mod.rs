@@ -871,6 +871,8 @@ pub(crate) struct App {
     pub(crate) reborn_exec: Option<std::path::PathBuf>,
     /// Presentation/module lifecycle for the composited Rust cockpit host.
     pub(crate) module_host: runtime::ModuleHost,
+    /// Persistent unmodified `agy acp` subprocess used when an `agy-acp` seat is selected in `/model`.
+    pub(crate) agy_acp: crate::agent::agy_acp::AgyAcpSession,
 }
 
 /// An approval awaiting the user's keypress; `reply` sends the decision back to
@@ -1409,6 +1411,7 @@ impl App {
             reborn_exec: None,
             module_host,
             live_modules,
+            agy_acp: crate::agent::agy_acp::AgyAcpSession::new(),
         };
         // Wake the village: adopt the persisted hamlet and start the single
         // sensing thread (forge + heads, staggered probes). Never under test —

@@ -212,7 +212,7 @@ fn rubble_fights_charge_at_a_lone_boulder() {
         let mut shatters = Vec::new();
         let mut path = Vec::new();
         for _ in 0..45 {
-            let grid = Grid { room: &run.dungeon.rooms[run.at], barred: true };
+            let grid = Grid { surface: &run.dungeon.rooms[run.at], barred: true, bog: true };
             let e = &mut run.enemies[0];
             let mut deeds = foes::Deeds::default();
             signatures::wind(e, &run.bosses[index], &[(12.0, 20.0)], &grid, 17, &mut deeds);

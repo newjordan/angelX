@@ -194,6 +194,10 @@ fn with_shipped<T: serde::de::DeserializeOwned>(
     };
     let value = answer(shipped, false)
         .or_else(|_| answer(shipped, true))
+        .or_else(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            answer(shipped, true)
+        })
         .unwrap_or_else(|error| panic!("shipped leg {name} failed: {error}"));
     let source = match fallback {
         Some((digest, error)) => LegSource::LiveFallback { digest, error },

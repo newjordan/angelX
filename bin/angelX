@@ -363,7 +363,7 @@ else
     [ ! -e "$HOME/.angelX/angel.env" ] && [ ! -e "$HOME/.angelX/brain-route.json" ] || return 1
     [ -z "${ANGEL_DRIVER:-}${ANGEL_LOCAL_URL:-}${ANGEL_LOCAL_URLS:-}${ANGEL_OPENAI_AUTH_JSON:-}" ] || return 1
     [ ! -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ] && [ ! -f "${GROK_HOME:-$HOME/.grok}/auth.json" ] || return 1
-    ! compgen -v | grep -qE '^(ANGEL_[A-Z0-9_]+_KEY|(OPENAI|DEEPSEEK|XAI|GROK|GLM|ZAI|ZHIPU|BIGMODEL|KIMI|MOONSHOT|OPENROUTER|CEREBRAS|META|QWEN|DASHSCOPE|LONGCAT|ANTHROPIC)_API_KEY)$'
+    ! compgen -v | grep -qE '^(ANGEL_[A-Z0-9_]+_KEY|(OPENAI|DEEPSEEK|XAI|GROK|GLM|ZAI|ZHIPU|BIGMODEL|KIMI|MOONSHOT|OPENROUTER|CEREBRAS|META|QWEN|DASHSCOPE|LONGCAT|ANTHROPIC|GEMINI)_API_KEY)$'
   }
   if [ "${1:-}" = setup ]; then
     [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --text ]; } || _die "usage: angelX setup [--text]"

@@ -82,7 +82,7 @@
       "half_cell_coverage": 23,
       "opaque_pixels": 313,
       "piece": 4,
-      "sha256": "511d5a3ef4bd3831c432f62f960f64f44cbdc48f30f4dadfa2153b6c6446a4c7",
+      "sha256": "6e0d5f28e8bb6e35e52d182f82f660cfd298310bf330be962b37d039446d71dc",
       "source_scale": 0.07111111111111111,
       "state": "owall"
     },
@@ -101,7 +101,7 @@
       "half_cell_coverage": 23,
       "opaque_pixels": 326,
       "piece": 3,
-      "sha256": "b837ca7b5d81ed82b83016a986917dfe2b4af6dcbd0f3ca076b5fc76f3da740d",
+      "sha256": "dbaf522d2a6c42ae6827502eede119791a52e49a8513e817b3de7a7a0e56a176",
       "source_scale": 0.07017543859649122,
       "state": "owall"
     },
@@ -120,7 +120,7 @@
       "half_cell_coverage": 12,
       "opaque_pixels": 168,
       "piece": 11,
-      "sha256": "76f7097dab1215016d5a819a4357bf597e7958a3187f88c54d4c8696f0833544",
+      "sha256": "532378b254c3ab1208d104aa77c6a321ce4719d8fe7d64a611b81e2ecfe561be",
       "source_scale": 0.07239819004524888,
       "state": "owall"
     },
@@ -139,7 +139,7 @@
       "half_cell_coverage": 12,
       "opaque_pixels": 169,
       "piece": 10,
-      "sha256": "d7bce1577ee18d0907ef5a9a6c9e174d4054593042d1e40e04f85532277b68c1",
+      "sha256": "8efc4464703c3942009d15f0ef41efed522e42e439487c0a849fbeb5037af768",
       "source_scale": 0.07272727272727272,
       "state": "owall"
     },
@@ -215,7 +215,7 @@
       "half_cell_coverage": 24,
       "opaque_pixels": 372,
       "piece": 1,
-      "sha256": "dd72c9fbb5ad1764c9967ae44b76d75fe6f26042d5212f40f7ec128425d4f217",
+      "sha256": "ccbd6409e6c6b59b040ecede5ff67477b0cc3e8ded9bc0c0a669c77dcee5d2cb",
       "source_scale": 0.07142857142857142,
       "state": "owall"
     },
@@ -272,7 +272,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 256,
       "piece": 5,
-      "sha256": "8116b0601250361a0550b8dc1824a621fac7e095312e234dc5971ae988ed01d0",
+      "sha256": "b0743e35a7347bc5fe9d78e4b8dc0e24c9180021b9aac5c374e6599a23d0e17e",
       "source_scale": 0.049689440993788817,
       "state": "owall"
     },

@@ -34,6 +34,7 @@
 use super::site::Site;
 use super::trades::{LEARN_HOLD, OFFER_TICKS, Rank, SCHOOLS, Trade};
 use super::*;
+use crate::world::materials::Stone;
 use crate::world::works::{self, Castle, PX_PER_M};
 use crate::world::works_life as life;
 
@@ -94,8 +95,8 @@ pub const CLIMB: u32 = 36;
 
 const STROKE: u32 = 6;
 
-pub const PACE_STONE: f32 = 0.62;
-pub const PACE_MORTAR: f32 = 0.8;
+pub const PACE_STONE: f32 = 0.81;
+pub const PACE_MORTAR: f32 = 0.9;
 
 pub const CRANE_CYCLE: f32 = 9.0;
 const CRANE_DOWN: f32 = 0.78;
@@ -221,6 +222,8 @@ pub struct Yard {
     pub acc: [u32; 8],
     pub done: BTreeMap<u32, (u8, bool)>,
     pub settled: Option<(u32, u64)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bricks: BTreeMap<Stone, u32>,
 }
 
 impl Default for Yard {
@@ -236,6 +239,40 @@ impl Default for Yard {
             acc: [0; 8],
             done: BTreeMap::new(),
             settled: None,
+            bricks: BTreeMap::new(),
+        }
+    }
+}
+
+impl Yard {
+    pub fn mason(&mut self, rock: &str) -> Option<Stone> {
+        self.cut = (self.cut + 1).min(CUT_MAX);
+        let stone = Stone::of_rock(rock)?;
+        *self.bricks.entry(stone).or_default() += 1;
+        self.fit_bricks();
+        Some(stone)
+    }
+
+    pub fn take_cut(&mut self) -> bool {
+        if self.cut == 0 {
+            return false;
+        }
+        self.cut -= 1;
+        self.fit_bricks();
+        true
+    }
+
+    pub fn bricks_of(&self, stone: Stone) -> u32 {
+        self.bricks.get(&stone).copied().unwrap_or(0)
+    }
+
+    pub fn fit_bricks(&mut self) {
+        while self.bricks.values().sum::<u32>() > self.cut {
+            let Some(most) = self.bricks.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| *k) else { break };
+            if let Some(n) = self.bricks.get_mut(&most) {
+                *n -= 1;
+            }
+            self.bricks.retain(|_, n| *n > 0);
         }
     }
 }
@@ -271,6 +308,8 @@ impl Hands {
             && y.crane_extra.is_finite()
             && y.crane_extra >= 0.0
             && y.done.len() <= 16
+            && y.bricks.values().all(|&n| n > 0 && n <= CUT_MAX)
+            && y.bricks.values().sum::<u32>() <= y.cut
     }
 
     pub fn pace(&self, id: u32) -> f32 {
@@ -355,11 +394,15 @@ pub struct Bay {
 }
 
 pub fn bays(castle: &Castle) -> Vec<Bay> {
+    bays_ref(castle).into_owned()
+}
+
+pub fn bays_ref(castle: &Castle) -> std::borrow::Cow<'static, [Bay]> {
     static KEEP: std::sync::OnceLock<Vec<Bay>> = std::sync::OnceLock::new();
     if castle.id == works::KEEP {
-        return KEEP.get_or_init(|| bays_of(castle)).clone();
+        return std::borrow::Cow::Borrowed(KEEP.get_or_init(|| bays_of(castle)).as_slice());
     }
-    bays_of(castle)
+    std::borrow::Cow::Owned(bays_of(castle))
 }
 
 fn bays_of(castle: &Castle) -> Vec<Bay> {
@@ -376,8 +419,13 @@ fn bays_of(castle: &Castle) -> Vec<Bay> {
 }
 
 pub fn limit(castle: &Castle, yard: &Yard, laid: u32) -> u32 {
-    let raised = bays(castle).iter().filter(|b| b.appears < laid).map(|b| b.appears).max().unwrap_or(0).max(yard.timber);
-    bays(castle).iter().map(|b| b.appears).find(|&a| a > raised).unwrap_or(castle.len())
+    limit_at(castle, yard.timber, laid)
+}
+
+pub fn limit_at(castle: &Castle, timber: u32, laid: u32) -> u32 {
+    let bays = bays_ref(castle);
+    let raised = bays.iter().filter(|b| b.appears < laid).map(|b| b.appears).max().unwrap_or(0).max(timber);
+    bays.iter().map(|b| b.appears).find(|&a| a > raised).unwrap_or(castle.len())
 }
 
 pub fn next_bay(castle: &Castle, yard: &Yard, laid: u32) -> Option<Bay> {
@@ -554,6 +602,7 @@ struct Who {
     swing: bool,
     press: bool,
     held: bool,
+    seen: u64,
 }
 
 impl Run {
@@ -595,6 +644,7 @@ impl Run {
                 swing: input.swing && !swing_was,
                 press: input.interact && !use_was,
                 held: input.interact,
+                seen: super::timber::seen_of(input.latch_tick, self.tick, 0),
             });
             let key = super::home::Home::profile_key(hero);
             if self.hands.seats[&id].trade.is_none() {
@@ -722,8 +772,7 @@ impl Run {
             Job::Course => self.course_job(who, castle),
             Job::Yard => {
                 if who.press {
-                    if self.hands.yard.cut > 0 {
-                        self.hands.yard.cut -= 1;
+                    if self.hands.yard.take_cut() {
                         self.hands.seats.entry(id).or_default().carry = Carry::Stone;
                         self.sounds.push("spoil_pickup");
                         self.hand_says(id, "A STONE ON THE HOD");
@@ -841,7 +890,7 @@ impl Run {
         if fresh {
             let blocked = match job {
                 Job::Quarry => (self.keep_live().is_none() && !self.home.stockyard.wants_rubble()).then_some("THE YARD HAS RUBBLE ENOUGH: THE DELVE'S BLOCKS NEED ROOM"),
-                Job::Bench if !self.rough_ready() => Some("NO ROUGH STONE TO CUT"),
+                Job::Bench if !self.rough_ready() && self.block_of(id).is_none() => Some("NO ROUGH STONE TO CUT"),
                 Job::Bench if self.hands.yard.cut >= CUT_MAX => Some("THE YARD IS FULL OF CUT STONE"),
                 Job::Bench if self.needs_template(castle, laid) => Some("A VOUSSOIR NEEDS A TEMPLATE: FROM THE MASTER MASON"),
                 Job::Bay if next_bay(castle, &self.hands.yard, laid).is_none() => Some("THE BAYS STAND AHEAD: OF THE MASONS"),
@@ -852,18 +901,33 @@ impl Run {
                 return;
             }
         }
-        let (began, mut hits, mut flaws, last) = match self.hands.seats[&id].work {
-            Some(Work::Strike { began, hits, flaws, last, .. }) => (began, hits, flaws, last),
-            _ => (tick, 0, 0, 0),
+        let work = match self.hands.seats[&id].work {
+            Some(Work::Strike { began, hits, flaws, last, .. }) => Some((began, hits, flaws, last)),
+            _ => None,
         };
-        let early = began != tick && tick - last < u64::from(period / 2);
-        let grade = if began == tick {
+        let now = match work {
+            Some((_, _, _, last)) if who.seen <= last => tick,
+            _ => who.seen,
+        };
+        let (began, mut hits, mut flaws, last) = work.unwrap_or((now, 0, 0, 0));
+        let early = began != now && now.saturating_sub(last) < u64::from(period / 2);
+        let grade = if began == now {
             Grade::Perfect
         } else if early {
             Grade::Off
         } else {
-            Grade::of(beat_dev(job, tick - began), rank)
+            Grade::of(beat_dev(job, now.saturating_sub(began)), rank)
         };
+        let cut = match grade {
+            _ if began == now => super::timber::Cut::Good,
+            Grade::Perfect => super::timber::Cut::Clean,
+            Grade::Good => super::timber::Cut::Good,
+            Grade::Off => super::timber::Cut::Miss,
+        };
+        self.streak(id, cut);
+        if cut == super::timber::Cut::Clean {
+            self.sounds.push("hit_note");
+        }
         if grade.lands() {
             hits += 1;
         } else {
@@ -886,7 +950,7 @@ impl Run {
         {
             let hand = self.hands.seats.entry(id).or_default();
             hand.struck = tick.max(1);
-            hand.work = Some(Work::Strike { job, began, hits, flaws, last: tick });
+            hand.work = Some(Work::Strike { job, began, hits, flaws, last: now });
         }
         if hits < need {
             return;
@@ -905,27 +969,51 @@ impl Run {
             }
             Job::Bench => {
                 let role = self.next_cut_role(castle, laid);
-                if let Some(site) = self.keep_live() {
+                let carried = self.players.get(&id).and_then(|h| h.block.clone());
+                if let Some(rock) = &carried {
+                    if self.keep_live().is_some() && self.stock_rough(rock, 1) == 0 {
+                        self.hand_says(id, "THE CAMP HAS NO ROOM FOR THE BLOCK");
+                        return;
+                    }
+                    if let Some(h) = self.players.get_mut(&id) {
+                        h.block = None;
+                    }
+                    self.gem_ends(id);
+                    self.relay_ends(id);
+                }
+                let rock = if let Some(site) = self.keep_live() {
                     let good = match role.as_str() {
                         "voussoir" | "chevron" => "voussoir",
                         "quoin" => "quoin",
                         _ => "ashlar",
                     };
-                    if let Err(why) = self.home.industry.hand_dress(crate::kingdom::catalog(), site, good) {
-                        self.hand_says(id, format!("THE BLOCK WAS TAKEN: {}", why.to_uppercase()));
-                        return;
+                    match self.home.industry.hand_dress_from(crate::kingdom::catalog(), site, good, carried.as_deref()) {
+                        Ok(rock) => rock,
+                        Err(why) => {
+                            let line = if carried.is_some() { format!("YOUR BLOCK IS IN THE CAMP'S STOCK, BUT {}", why.to_uppercase()) } else { format!("THE BLOCK WAS TAKEN: {}", why.to_uppercase()) };
+                            self.hand_says(id, line);
+                            return;
+                        }
                     }
-                } else if self.home.stockyard.take_for_cut().is_none() {
+                } else if let Some(rock) = carried {
+                    rock
+                } else if let Some(rock) = self.home.stockyard.take_for_cut() {
+                    rock
+                } else {
                     self.hand_says(id, "THE BLOCK WAS TAKEN");
                     return;
-                }
-                self.hands.yard.cut = (self.hands.yard.cut + 1).min(CUT_MAX);
+                };
+                let stone = self.hands.yard.mason(&rock);
                 if TEMPLATED.contains(&role.as_str()) {
                     self.hands.yard.templates = self.hands.yard.templates.saturating_sub(1);
                 }
                 self.sounds.push("spoil_pickup");
                 self.earn_deeds(id, Trade::BankerMason, 1 + u32::from(clean));
-                self.hand_says(id, format!("CUT: {}", role.to_uppercase().replace('-', " ")));
+                let role = role.to_uppercase().replace('-', " ");
+                self.hand_says(id, match stone {
+                    Some(stone) => format!("CUT: {} {role} FOR THE YARD", stone.word()),
+                    None => format!("CUT: {role}"),
+                });
             }
             Job::Bay => {
                 if let Some(site) = self.keep_live() {
@@ -936,6 +1024,7 @@ impl Run {
                             self.earn_deeds(id, Trade::Carpenter, 2 + u32::from(clean));
                             self.hand_says(id, format!("{n} POLES STAND IN THE YARD"));
                         }
+                        Err(why) if why.contains("no poles") => self.hand_says(id, "NO POLES IN THE CAMP: SPLIT PINE OR BIRCH AT THE CHOPPING BLOCK"),
                         Err(why) => self.hand_says(id, why.to_uppercase()),
                     }
                 } else {
@@ -1177,7 +1266,7 @@ impl Run {
         let now = crane_clock(tick, self.hands.yard.crane_extra);
         let turn = |t: f32| ((t / CRANE_CYCLE) + (1.0 - CRANE_DOWN)).floor();
         if near_site && life::crane(castle, laid, 0.0).is_some() && turn(now) > turn(before) && self.hands.yard.cut > 0 && self.hands.yard.course < COURSE_MAX {
-            self.hands.yard.cut -= 1;
+            self.hands.yard.take_cut();
             self.hands.yard.course += 1;
             self.sounds.push("rock_land");
         }
@@ -1236,15 +1325,16 @@ impl Run {
                     }
                     y.templates -= 1;
                 }
-                y.cut += 1;
-                self.home.stockyard.take_for_cut();
+                if let Some(rock) = self.home.stockyard.take_for_cut() {
+                    self.hands.yard.mason(&rock);
+                }
                 true
             }
             SLOT_HAUL => {
                 if y.cut == 0 || y.course >= COURSE_MAX {
                     return false;
                 }
-                y.cut -= 1;
+                y.take_cut();
                 y.course += 1;
                 true
             }
@@ -1387,12 +1477,20 @@ impl Run {
         if let Some(job) = job {
             let y = &self.hands.yard;
             let line = match job {
-                Job::Quarry => "SWING ON THE BEAT: FIVE BLOWS FREE RUBBLE".to_string(),
+                Job::Quarry => "SWING [Q] ON THE BEAT: FIVE BLOWS FREE RUBBLE".to_string(),
                 Job::Bench => {
-                    if !self.rough_ready() {
+                    let carried = hero.block.as_deref();
+                    if let Some(rock) = carried {
+                        let into = Stone::of_rock(rock).map_or_else(String::new, |s| format!(" {}", s.word()));
+                        format!(
+                            "SWING [Q] ON THE BEAT: MASON YOUR {} BLOCK INTO{into} {}",
+                            super::geology::rock_name(rock).to_uppercase(),
+                            self.next_cut_role(castle, laid).to_uppercase().replace('-', " ")
+                        )
+                    } else if !self.rough_ready() {
                         "NO ROUGH STONE TO CUT: THE STOCKYARD IS BARE".to_string()
                     } else {
-                        format!("SWING ON THE BEAT: CUT {}", self.next_cut_role(castle, laid).to_uppercase().replace('-', " "))
+                        format!("SWING [Q] ON THE BEAT: CUT {}", self.next_cut_role(castle, laid).to_uppercase().replace('-', " "))
                     }
                 }
                 Job::Yard => if y.cut > 0 { "E: TAKE A STONE ON THE HOD".to_string() } else { "NO CUT STONE IN THE YARD".to_string() },
@@ -1400,14 +1498,14 @@ impl Run {
                 Job::Ladder => "HOLD E TO CLIMB AND SET THE LOAD DOWN".to_string(),
                 Job::Wheel => "HOLD E TO WALK THE WHEEL".to_string(),
                 Job::Course => match hand.and_then(|h| h.work) {
-                    Some(Work::Set { plumb: None, .. }) => "SWING WHEN THE PLUMB HANGS TRUE".to_string(),
-                    Some(Work::Set { .. }) => "SWING WHEN THE BUBBLE RIDES THE MARK".to_string(),
+                    Some(Work::Set { plumb: None, .. }) => "SWING [Q] WHEN THE PLUMB HANGS TRUE".to_string(),
+                    Some(Work::Set { .. }) => "SWING [Q] WHEN THE BUBBLE RIDES THE MARK".to_string(),
                     _ if y.course == 0 => "NO STONE AT THE WALL: HOD ONE UP".to_string(),
                     _ if y.mortar == 0 => "NO MORTAR AT THE WALL".to_string(),
-                    _ => "SWING TO SET THE NEXT STONE".to_string(),
+                    _ => "SWING [Q] TO SET THE NEXT STONE".to_string(),
                 },
-                Job::Bay => "SWING ON THE BEAT: SIX KNOCKS RAISE THE BAY".to_string(),
-                Job::Floor => "SWING ON THE BEAT: DRAW A TEMPLATE".to_string(),
+                Job::Bay => "SWING [Q] ON THE BEAT: SIX KNOCKS RAISE THE BAY".to_string(),
+                Job::Floor => "SWING [Q] ON THE BEAT: DRAW A TEMPLATE".to_string(),
                 Job::Board => "E: MAKE A ROUND OF THE LEDGER".to_string(),
             };
             return Some(line);
@@ -1422,7 +1520,7 @@ impl Run {
         let other = near.iter().copied().filter(|j| *j != Job::Ladder).min_by(|a, b| nearest(a).total_cmp(&nearest(b)))?;
         let t = other.trade();
         Some(if reading.holds(&key, t) {
-            format!("{}: SWING OR PRESS E TO TAKE UP THE {}", other.name(), t.name())
+            format!("{}: SWING [Q] OR PRESS E TO TAKE UP THE {}", other.name(), t.name())
         } else {
             let who = super::trades::school_of(t).and_then(|s| super::questline::book().get(s.power)).map_or("A TEACHER", |q| q.teacher.as_str());
             format!("{} NEEDS A {}: {} TEACHES IT", other.name(), t.name(), who.to_uppercase())

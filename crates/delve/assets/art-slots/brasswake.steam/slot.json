@@ -84,7 +84,7 @@
       "half_cell_coverage": 8,
       "opaque_pixels": 105,
       "piece": 0,
-      "sha256": "b0b149e8c28c68430b685f54a9111a99ca15c4e469fa3ba1391df5ed4dd9d90b",
+      "sha256": "5ddf6fcafe56fed6f7eee108497c8e14141a4febf4b12a18fec8a949b55b4b4f",
       "source_scale": 0.09467455621301775,
       "state": "effects-steam-0"
     },
@@ -122,7 +122,7 @@
       "half_cell_coverage": 22,
       "opaque_pixels": 299,
       "piece": 2,
-      "sha256": "a2f58d1bca801cf0ead6b8ca1ddd94c6034f6a80f81d5d472d8ac1de359043f8",
+      "sha256": "abdead92372ec1d907f872c160ce051ca077f931a1b72d56218eac59b43e845d",
       "source_scale": 0.09467455621301775,
       "state": "effects-steam-2"
     },
@@ -141,7 +141,7 @@
       "half_cell_coverage": 20,
       "opaque_pixels": 233,
       "piece": 3,
-      "sha256": "12ee3d00ca429c4484d52d2602d7d168fa3f9d8c960ba8310a7a38c47d751366",
+      "sha256": "713716c10c43341e0fabd5c1c1be4a40ea9004b8b59888b43a5cccec64a6ea20",
       "source_scale": 0.09467455621301775,
       "state": "effects-steam-3"
     },
@@ -312,7 +312,7 @@
       "half_cell_coverage": 8,
       "opaque_pixels": 105,
       "piece": 0,
-      "sha256": "b0b149e8c28c68430b685f54a9111a99ca15c4e469fa3ba1391df5ed4dd9d90b",
+      "sha256": "5ddf6fcafe56fed6f7eee108497c8e14141a4febf4b12a18fec8a949b55b4b4f",
       "source_scale": 0.09467455621301775,
       "state": "effects-steam-0"
     },
@@ -350,7 +350,7 @@
       "half_cell_coverage": 22,
       "opaque_pixels": 299,
       "piece": 2,
-      "sha256": "a2f58d1bca801cf0ead6b8ca1ddd94c6034f6a80f81d5d472d8ac1de359043f8",
+      "sha256": "abdead92372ec1d907f872c160ce051ca077f931a1b72d56218eac59b43e845d",
       "source_scale": 0.09467455621301775,
       "state": "effects-steam-2"
     },
@@ -369,7 +369,7 @@
       "half_cell_coverage": 20,
       "opaque_pixels": 233,
       "piece": 3,
-      "sha256": "12ee3d00ca429c4484d52d2602d7d168fa3f9d8c960ba8310a7a38c47d751366",
+      "sha256": "713716c10c43341e0fabd5c1c1be4a40ea9004b8b59888b43a5cccec64a6ea20",
       "source_scale": 0.09467455621301775,
       "state": "effects-steam-3"
     },

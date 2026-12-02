@@ -937,7 +937,7 @@ pub(super) fn emit(emitter: Emitter, aim: &Aim, shots: &mut Vec<Projectile>) {
             }
         }
         Emitter::Crossfire => {
-            let (w, h) = (aim.grid.room.width(), aim.grid.room.height());
+            let (w, h) = (aim.grid.room().width(), aim.grid.room().height());
             let mark = Path {
                 wait: CROSS_MARK,
                 mark: true,
@@ -958,7 +958,7 @@ pub(super) fn emit(emitter: Emitter, aim: &Aim, shots: &mut Vec<Projectile>) {
             }
         }
         Emitter::Rain => {
-            let (w, h) = (aim.grid.room.width(), aim.grid.room.height());
+            let (w, h) = (aim.grid.room().width(), aim.grid.room().height());
             let n = aim.count(RAIN);
             for i in 0..n {
                 let x = (i as f32 + 0.2 + aim.roll(10 + u64::from(i)) * 0.6) / n as f32 * w;
@@ -1184,10 +1184,7 @@ pub(super) fn reach(grid: &Grid, from: (f32, f32), angle: f32) -> f32 {
 
 /// The renderer clips every ray of a sweep's warning to the same stone.
 pub fn warning_reach(run: &Run, from: (f32, f32), angle: f32) -> f32 {
-    let grid = Grid {
-        room: run.room(),
-        barred: run.barred(),
-    };
+    let grid = Grid { surface: run.room(), barred: run.barred(), bog: true };
     reach(&grid, from, angle)
 }
 
@@ -1651,7 +1648,7 @@ pub(super) fn volley(
         .boss
         .and_then(|i| bosses.get(i as usize))
         .is_some_and(|b| b.id == signatures::ENGINE)
-        && grid.room.kind != RoomKind::Wanted;
+        && grid.room().kind != RoomKind::Wanted;
     let nozzle = (enemy.x - 0.3, enemy.y - 2.2);
     let from = if funnel && grid.shot_stop((enemy.x, enemy.y), nozzle).is_none() {
         nozzle
@@ -1673,11 +1670,11 @@ pub(super) fn volley(
         shield_line,
     };
     if let Some(boss) = enemy.boss.and_then(|b| bosses.get(usize::from(b))) {
-        if grid.room.kind == RoomKind::Wanted && !outlaw::shooting(enemy.stage) {
+        if grid.room().kind == RoomKind::Wanted && !outlaw::shooting(enemy.stage) {
             // An outlaw shoots only from its shooting states.
             return;
         }
-        let wanted = grid.room.kind == RoomKind::Wanted;
+        let wanted = grid.room().kind == RoomKind::Wanted;
         if !signatures::shooting(enemy, boss, wanted) {
             return;
         }

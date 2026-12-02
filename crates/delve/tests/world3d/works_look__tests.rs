@@ -32,7 +32,7 @@ fn every_plan_has_a_material_in_the_table_once() {
         assert_eq!(listed(id), 1, "{id} is in the table once");
         kit += 1;
     }
-    assert_eq!(kit, 76, "the hillside's fifty-eight, the carter's yard, the castle yard, the camp, the five shaft heads, the six the first kit left undrawn and the four that stand against the Deep");
+    assert_eq!(kit, 77, "the hillside's fifty-nine (the store shed since), the carter's yard, the castle yard, the camp, the five shaft heads, the six the first kit left undrawn and the four that stand against the Deep");
     for id in EXTRA {
         assert_eq!(listed(id), 1, "{id} is in the table once");
     }

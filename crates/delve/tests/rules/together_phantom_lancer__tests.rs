@@ -343,7 +343,7 @@ fn juxtapose_is_a_timed_stance() {
 #[test]
 fn juxtapose_makes_an_image_on_about_a_third_of_thrusts_and_never_without_it() {
     let r = arena("phantomlancer", 40.0, 14.0);
-    let grid = Grid { room: r.room(), barred: false };
+    let grid = Grid { surface: r.room(), barred: false, bog: true };
     let mut hero = r.players[&1].clone();
     let mut made = 0;
     for salt in 0..3000u64 {

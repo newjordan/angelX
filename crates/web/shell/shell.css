@@ -360,6 +360,12 @@ button.plate:disabled { color: var(--ink-dim); cursor: default; }
 #sheet .row > .name:only-child { grid-column: 1 / -1; white-space: normal; }
 #sheet .row .name { color: var(--ink); white-space: nowrap; }
 #sheet .cell { color: var(--ink-2); }
+#sheet .rows > .says {
+  grid-column: 1 / -1;
+  margin: 0 0 calc(var(--px) * 3) calc(var(--px) * 6);
+  color: var(--ink-dim);
+  white-space: normal;
+}
 #sheet .cell.locked, #sheet .cell.locked b { color: #7d5a3e; }
 
 .pips { display: inline-flex; gap: var(--px); align-self: start; margin-top: calc(var(--px) * 3); vertical-align: top; }

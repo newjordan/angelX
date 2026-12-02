@@ -186,6 +186,9 @@ pub enum Effect {
     /// Excommunicate: the nearest monster is read out of the room (a
     /// spell's cast).
     Excommunicate(u32),
+    /// A mana potion's draught: N% of the ultimate's charge at once (a
+    /// play card's, drunk with the quaff key).
+    Mana(u32),
     Heal(u32),
     Gold(u32),
     Bombs(u32),
@@ -608,6 +611,16 @@ const SPECS: &[Spec] = &[
         spend: true,
         make: Effect::Immune,
         says: "N seconds untouched by hex, chill, web and hook",
+    },
+    Spec {
+        word: "mana",
+        low: 10,
+        high: 100,
+        cap: 0,
+        hold: false,
+        spend: true,
+        make: Effect::Mana,
+        says: "fill N% of your ultimate's charge at once",
     },
     Spec {
         word: "censer",
@@ -1157,6 +1170,7 @@ impl Effect {
             Effect::Frogs(_) => return ("frogs", 1),
             Effect::Excommunicate(_) => return ("excommunicate", 1),
             Effect::Heal(v)
+            | Effect::Mana(v)
             | Effect::Gold(v)
             | Effect::Bombs(v)
             | Effect::MaxHp(v)
@@ -2377,7 +2391,7 @@ fn nothing(n: &u32) -> bool {
 
 /// What each copy of one card is worth, in percent: the first whole, the
 /// second half, the third a quarter, and nothing after.
-const COPIES: [f32; 3] = [1.0, 0.5, 0.25];
+pub const COPIES: [f32; 3] = [1.0, 0.5, 0.25];
 
 /// The held words, in the order `Bonus::of` sums them.
 const WORDS: [&str; 22] = [
@@ -2769,6 +2783,10 @@ pub const BUILTIN: &[(&str, &str)] = &[
     (
         "potion",
         include_str!("../../../../cockpit/assets/dungeon/cards/potion.card"),
+    ),
+    (
+        "mana-potion",
+        include_str!("../../../../cockpit/assets/dungeon/cards/mana-potion.card"),
     ),
     (
         "bomb",

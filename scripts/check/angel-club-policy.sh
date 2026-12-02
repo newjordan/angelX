@@ -49,7 +49,7 @@ fi
 if ! _angel_api_club_enabled anthropic; then
   unset ANGEL_ANTHROPIC_KEY ANTHROPIC_API_KEY
 fi
-if ! _angel_api_club_enabled carbon; then
+if ! _angel_api_club_enabled carbon && ! _angel_api_club_enabled gemini; then
   unset ANGEL_CARBON_KEY GEMINI_API_KEY
 fi
 unset -f _angel_api_club_enabled

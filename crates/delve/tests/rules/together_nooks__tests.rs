@@ -76,7 +76,7 @@ fn every_floor_below_hangs_its_nook_and_takes_no_monster_away() {
                     2 => (room.width() / 2.0 + offset, room.height() - 3.3),
                     _ => (3.3, room.height() / 2.0 + offset),
                 };
-                assert!(Grid { room, barred: false }.clear(x, y, HERO_RADIUS, Mover::Hero), "{:?} door {door} arrival", room.kind);
+                assert!(Grid { surface: room, barred: false, bog: true }.clear(x, y, HERO_RADIUS, Mover::Hero), "{:?} door {door} arrival", room.kind);
             }
         }
     }
@@ -282,11 +282,13 @@ fn the_still_brews_from_what_a_knight_carries() {
         h.carried.add(Spoil::Bone, 2);
         h.carried.add(Spoil::Wax, 2);
         h.hand.clear();
+        h.flask = 0;
     }
     press(&mut run, 1);
     put(&mut run, 1, JARS[1].0);
     press(&mut run, 1);
-    assert_eq!(run.players[&1].hand, vec!["potion".to_string()]);
+    assert!(run.players[&1].hand.is_empty());
+    assert!(run.players[&1].flask >= crate::rules::flask::POUR);
     assert_eq!(run.players[&1].carried.get(Spoil::Bone), 1);
     assert_eq!(run.players[&1].carried.get(Spoil::Wax), 1);
     run.players.get_mut(&1).unwrap().carried.add(Spoil::Wax, 1);

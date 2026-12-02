@@ -2174,6 +2174,7 @@ fn merchant_cards_obey_hand_capacity_and_holding_fire_never_rebuys() {
             let hero = run.players.get_mut(&1).unwrap();
             (hero.x, hero.y) = ((c as f32 + 0.5) * TILE_UNITS, (r as f32 + 0.5) * TILE_UNITS);
             hero.hand = vec!["potion".into(); cards::HAND];
+            hero.flask = crate::rules::flask::FULL;
             hero.carried = Spoils::default();
             hero.carried.add(Spoil::Gold, 200);
             for _ in 0..merchant::STAND_TICKS {
@@ -2187,6 +2188,7 @@ fn merchant_cards_obey_hand_capacity_and_holding_fire_never_rebuys() {
             let hero = run.players.get_mut(&1).unwrap();
             hero.x += TILE_UNITS;
             hero.hand.clear();
+            hero.flask = 0;
             let fire = inputs(Input {
                 fire: true,
                 ..Default::default()
@@ -2195,14 +2197,15 @@ fn merchant_cards_obey_hand_capacity_and_holding_fire_never_rebuys() {
                 run.step(&fire);
             }
             assert_eq!(run.players[&1].carried.get(Spoil::Gold), 200 - offer.gold);
-            assert_eq!(
-                run.players[&1].hand,
-                [match offer.goods {
-                    merchant::Goods::Potion => "potion",
-                    merchant::Goods::Scroll => "thunder-scroll",
-                    _ => unreachable!(),
-                }]
-            );
+            match offer.goods {
+                merchant::Goods::Potion => {
+                    assert!(run.players[&1].hand.is_empty());
+                    assert!(run.players[&1].flask >= crate::rules::flask::POUR);
+                    assert!(run.players[&1].flask < 2 * crate::rules::flask::POUR, "bought once");
+                }
+                merchant::Goods::Scroll => assert_eq!(run.players[&1].hand, ["thunder-scroll"]),
+                _ => unreachable!(),
+            }
         }
     }
     assert!(camps > 0, "some floors keep a peddler");
@@ -2343,14 +2346,16 @@ fn two_knights_buying_at_once_each_get_their_own_at_once_and_are_told_alone() {
     let friend = run.players.get_mut(&2).unwrap();
     (friend.x, friend.y) = ((c as f32 + 0.5) * TILE_UNITS, (r as f32 + 0.5) * TILE_UNITS);
     friend.hand.clear();
+    friend.flask = 0;
     friend.carried.add(Spoil::Gold, 100);
     for _ in 0..merchant::STAND_TICKS - 1 {
         run.step(&BTreeMap::new());
     }
-    assert_eq!((run.players[&1].bombs, run.players[&2].hand.len()), (0, 0));
+    assert_eq!(run.players[&1].bombs, 0);
+    assert!(run.players[&2].flask < crate::rules::flask::POUR);
     run.step(&BTreeMap::new());
     assert_eq!(run.players[&1].bombs, 1);
-    assert_eq!(run.players[&2].hand, ["potion"]);
+    assert!(run.players[&2].flask >= crate::rules::flask::POUR);
     assert_eq!(run.players[&1].carried.get(Spoil::Gold), 200 - camp.offers[bomb].gold);
     assert_eq!(run.players[&2].carried.get(Spoil::Gold), 100 - camp.offers[potion].gold);
     assert_eq!(run.merchant.approaches[0].sale, Some(merchant::Sale::Bought));
@@ -2380,6 +2385,7 @@ fn two_knights_buying_from_the_treasury_at_once_are_both_paid_in_one_settling() 
         (hero.x, hero.y) = ((c as f32 + 0.5) * TILE_UNITS, (r as f32 + 0.5) * TILE_UNITS);
         hero.bombs = 0;
         hero.hand.clear();
+        hero.flask = 0;
     }
     run.treasury.add(Spoil::Gold, 100);
     for _ in 0..merchant::STAND_TICKS {
@@ -2397,7 +2403,8 @@ fn two_knights_buying_from_the_treasury_at_once_are_both_paid_in_one_settling() 
         run.peddle(p);
     }
     assert_eq!(run.players[&1].bombs, 1);
-    assert_eq!(run.players[&2].hand, ["potion"]);
+    assert!(run.players[&2].flask >= crate::rules::flask::POUR, "poured into the flask");
+    assert!(run.players[&2].hand.is_empty());
     assert_eq!(run.merchant.approaches[0].sale, Some(merchant::Sale::Bought));
     assert_eq!(run.merchant.approaches[1].sale, Some(merchant::Sale::Bought));
     assert!(run.found.is_none());

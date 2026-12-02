@@ -84,11 +84,17 @@ pub(crate) fn code_mode_offload_min_bytes() -> usize {
 }
 
 pub(crate) fn lane_subcall_offload_min_bytes() -> usize {
-    env_usize_opt("ANGEL_HANDLE_SUBCALL_MIN_BYTES").unwrap_or(if is_treebeard() {
+    if let Some(floor) = env_usize_opt("ANGEL_HANDLE_SUBCALL_MIN_BYTES") {
+        return floor;
+    }
+    let explicit_helper = std::env::var("ANGEL_COMPACT_URL")
+        .ok()
+        .is_some_and(|url| !url.trim().is_empty());
+    if is_treebeard() && !explicit_helper {
         512
     } else {
-        2048
-    })
+        16 * 1024
+    }
 }
 
 pub(crate) fn eager_tool_offload_min_bytes() -> usize {

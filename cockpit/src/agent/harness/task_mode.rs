@@ -23,6 +23,9 @@ pub(crate) struct TaskCliArgs {
     pub(crate) max_hops: Option<usize>,
     pub(crate) deadline_secs: Option<usize>,
     pub(crate) tool_profile: Option<String>,
+    pub(crate) tools: Option<String>,
+    pub(crate) system_prompt: Option<String>,
+    pub(crate) system_prompt_file: Option<PathBuf>,
     pub(crate) rollout_capture: Option<String>,
     pub(crate) require_rollout: bool,
     pub(crate) require_rendered_output: bool,
@@ -291,6 +294,69 @@ pub(crate) fn parse_task_args(
                 }
                 out.tool_profile = Some(value);
             }
+            "--tools" => {
+                if !seen.insert("--tools") {
+                    return Err(TaskCliError::invalid(
+                        "--tools may be supplied only once",
+                        out,
+                    ));
+                }
+                let Some(value) = args.next() else {
+                    return Err(TaskCliError::missing(
+                        "--tools requires a comma-separated list of tool names",
+                        out,
+                    ));
+                };
+                let Some(normalized) = normalize_tools_list(&value) else {
+                    return Err(TaskCliError::invalid(
+                        "--tools requires one or more valid comma-separated tool names",
+                        out,
+                    ));
+                };
+                out.tools = Some(normalized);
+            }
+            "--system-prompt" => {
+                if !seen.insert("--system-prompt") {
+                    return Err(TaskCliError::invalid(
+                        "--system-prompt may be supplied only once",
+                        out,
+                    ));
+                }
+                let Some(value) = args.next() else {
+                    return Err(TaskCliError::missing(
+                        "--system-prompt requires text",
+                        out,
+                    ));
+                };
+                if value.trim().is_empty() {
+                    return Err(TaskCliError::invalid(
+                        "--system-prompt must not be blank",
+                        out,
+                    ));
+                }
+                out.system_prompt = Some(value);
+            }
+            "--system-prompt-file" => {
+                if !seen.insert("--system-prompt-file") {
+                    return Err(TaskCliError::invalid(
+                        "--system-prompt-file may be supplied only once",
+                        out,
+                    ));
+                }
+                let Some(value) = args.next() else {
+                    return Err(TaskCliError::missing(
+                        "--system-prompt-file requires a file path",
+                        out,
+                    ));
+                };
+                if value.trim().is_empty() {
+                    return Err(TaskCliError::invalid(
+                        "--system-prompt-file requires a non-empty path",
+                        out,
+                    ));
+                }
+                out.system_prompt_file = Some(PathBuf::from(value));
+            }
             "--rollout" => {
                 if !seen.insert("--rollout") {
                     return Err(TaskCliError::invalid(
@@ -353,6 +419,12 @@ pub(crate) fn parse_task_args(
             out,
         ));
     }
+    if out.system_prompt.is_some() && out.system_prompt_file.is_some() {
+        return Err(TaskCliError::invalid(
+            "--system-prompt and --system-prompt-file cannot both be supplied",
+            out,
+        ));
+    }
     if out.require_rollout && !matches!(out.rollout_capture.as_deref(), Some("shadow" | "local")) {
         return Err(TaskCliError::invalid(
             "--require-rollout requires --rollout shadow or --rollout local",
@@ -360,6 +432,27 @@ pub(crate) fn parse_task_args(
         ));
     }
     Ok(out)
+}
+
+pub(crate) fn normalize_tools_list(raw: &str) -> Option<String> {
+    let mut items = Vec::new();
+    for part in raw.split(',') {
+        let name = part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return None;
+        }
+        if !items.iter().any(|existing| existing == name) {
+            items.push(name.to_string());
+        }
+    }
+    (!items.is_empty()).then(|| items.join(","))
 }
 
 fn valid_runner_identity(value: &str) -> bool {
@@ -399,6 +492,56 @@ pub(crate) struct TaskPaceResolution {
     pub(crate) requested: String,
     pub(crate) pace: TaskPace,
     pub(crate) source: String,
+}
+
+pub(crate) const ENGINEERING_CONTRACT_ENV: &str = "ANGEL_TASK_ENGINEERING_CONTRACT";
+const CLOCK_CHECKPOINT_SECS: &[u64] = &[420, 780, 1200, 1680, 2400];
+
+pub(crate) fn elapsed_clock_checkpoint_note(
+    elapsed_secs: u64,
+    deliverable_mutated: bool,
+    next_idx: &mut usize,
+) -> Option<String> {
+    if !super::env_flag(ENGINEERING_CONTRACT_ENV, false) {
+        return None;
+    }
+    let mut crossed = false;
+    while *next_idx < CLOCK_CHECKPOINT_SECS.len()
+        && elapsed_secs >= CLOCK_CHECKPOINT_SECS[*next_idx]
+    {
+        crossed = true;
+        *next_idx += 1;
+    }
+    if !crossed {
+        return None;
+    }
+    let mins = elapsed_secs / 60;
+    let guidance = if deliverable_mutated {
+        "verify your current target deliverable on disk; NEVER delete/overwrite a valid passing deliverable before a replacement run completes, do not kill/restart a healthy long compute job late, avoid speculative sweeps, and finish as soon as all explicit requirements pass"
+    } else if elapsed_secs >= 780 {
+        "URGENT: no target deliverable edited yet — write a working end-to-end deliverable to its exact required target path NOW before any further exploration or benchmarking"
+    } else {
+        "no target deliverable edited yet; write a working end-to-end deliverable to its exact required target path early before further exploration or benchmarking"
+    };
+    Some(format!("[clock: {mins}m elapsed — {guidance}]"))
+}
+
+pub(crate) fn task_engineering_contract() -> Option<String> {
+    if !super::env_flag(ENGINEERING_CONTRACT_ENV, false) {
+        return None;
+    }
+    let mut contract = String::from(
+        "## Engineering contract\n\
+         - Strict spec fidelity: work strictly from the prompt and workspace files. Translate only operations and constants explicitly written in the repository code or user request. NEVER add unstated preprocessing, standardization, normalization, rescaling, offset/gain adjustments, wrappers, or fallback heuristics—neither in code nor in exported config/data files—and NEVER download external datasets to guess undocumented behavior. Do not infer unstated transforms or magic constants from weight statistics, output magnitudes, or higher confidence on a sample input (rescaling inputs arbitrarily sharpens confidence without proving a transform belongs in the pipeline); include a transform only if its formula or constants appear verbatim in the repo or instructions.\n\
+         - Literal contract & verification: before finishing, re-read every explicit requirement in the prompt (exact file paths, verbatim literal commands/directives/strings including any leading punctuation or sigils even if an interpreter treats them as optional, output formats, generalization beyond sample inputs, and quantitative tolerances), print your final deliverable file(s), and mechanically verify every line on disk against the prompt. When configuring standard tools or log/output formats without a prescribed custom syntax, use the tool's idiomatic standard space-separated format rather than inventing brackets or custom key=value wrappers. When using standard libraries or CLI tools to evaluate constrained metrics, verify against their standard default parameters unless the prompt explicitly specifies non-default flags, and when choosing deterministic parameters subject to numerical bounds or pairwise tolerances, optimize well inside the interior margin (minimizing pairwise discrepancies toward zero) rather than sitting near a threshold edge. Any script evaluated on unseen test inputs must generalize across scale, duration, and appearance variations and fall back cleanly to its best candidate estimate rather than aborting on brittle sample-tuned thresholds.\n\
+         - Deliver-first & atomic replacement: check CPU/RAM limits before heavy jobs, keep exploratory tests and benchmarks short (seconds, not minutes), verify every explicit accuracy/correctness constraint before writing a candidate to its exact required target path early, and NEVER delete or overwrite a valid passing deliverable before a replacement run has finished and passed (write new candidates to a temp path and move atomically on success). Before launching a multi-minute build, simulation, or sampling run, validate syntax and output schema with a quick tiny smoke run (seconds); once a healthy full run starts cleanly, never kill and restart it late unless it has definitively failed or diverged. Stop iterating and finish as soon as all explicit requirements pass.",
+    );
+    if super::env_flag("ANGEL_PROC_PERSISTENT_SERVICES", false) {
+        contract.push_str(
+            "\n- Persistent services: start any daemon or server that must remain running after exit with `proc_run` (`persistent: true`) and verify its live endpoint before finishing.",
+        );
+    }
+    Some(contract)
 }
 
 pub(crate) fn task_system_prompt(workspace: &Path, specialists: &[String]) -> String {

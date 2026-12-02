@@ -628,22 +628,35 @@ pub(super) fn deep_plate(ui: &mut Img, run: &Run, focus: Option<u32>, avoid: &[(
     if !run.sim_hillside() || !crate::world::plan::tabula() || ledger_open(run, focus) || !run.hill_world() {
         return None;
     }
-    let (night, left) = run.deep_clock();
-    let clock = format!("{} {}:{:02}", if night { "NIGHT. DAWN IN" } else { "DAY. DUSK IN" }, left / 60, left % 60);
-    let mut lines: Vec<(String, char)> = vec![(clock, if night { 'z' } else { 'i' })];
-    if let Some(site) = run.sites.keep() {
-        let c = crate::kingdom::catalog();
-        let calm = run.home.industry.calm_at(c, run.home.industry.camp());
-        if calm > 0 {
-            lines.push((format!("KEEP CALMS {} TILES: -{calm} STIR", crate::kingdom::pressure::calm_radius(site.laid)), 'i'));
-            let yard = run.home.industry.yard_stone();
-            if yard > 0 {
-                lines.push((format!("YARD: {yard} STONE"), 'Y'));
+    let building = focus.is_some_and(|id| build::building(run, id));
+    let raid = run.raid_status();
+    if !building && raid.is_none() {
+        return None;
+    }
+    let mut lines: Vec<(String, char)> = Vec::new();
+    if let Some((theme, alive, size)) = raid {
+        lines.push((format!("RAID: {} ({alive} OF {size})", theme.name()), '4'));
+    }
+    if building {
+        let (night, left) = run.deep_clock();
+        let clock = format!("{} {}:{:02}", if night { "NIGHT" } else { "DAY" }, left / 60, left % 60);
+        lines.push((clock, if night { 'z' } else { 'i' }));
+        if let Some(site) = run.sites.keep() {
+            let c = crate::kingdom::catalog();
+            let calm = run.home.industry.calm_at(c, run.home.industry.camp());
+            if calm > 0 {
+                let yard = run.home.industry.yard_stone();
+                let line = if yard > 0 {
+                    format!("CALM -{calm} · YARD {yard}")
+                } else {
+                    format!("KEEP CALM -{calm} ({}T)", crate::kingdom::pressure::calm_radius(site.laid))
+                };
+                lines.push((line, 'i'));
             }
         }
     }
-    if let Some((theme, alive, size)) = run.raid_status() {
-        lines.push((format!("RAID: {} ({alive} OF {size})", theme.name()), '4'));
+    if lines.is_empty() {
+        return None;
     }
     let tw = crate::render::overworld::ink::text_width;
     let w = lines.iter().map(|(l, _)| tw(l)).max().unwrap_or(40) + 10;
@@ -651,7 +664,7 @@ pub(super) fn deep_plate(ui: &mut Img, run: &Run, focus: Option<u32>, avoid: &[(
     let overlaps = |x, y| {
         avoid.iter().any(|&(a, b, aw, ah)| x < a + aw && x + w > a && y < b + ah && y + h > b)
     };
-    let mut y = 40;
+    let mut y = 22;
     while overlaps(5, y) && y + h < NATIVE_H - STRIP_H - 16 {
         y += 2;
     }
@@ -831,20 +844,21 @@ pub(super) fn goal_plate(ui: &mut Img, run: &Run, focus: Option<u32>) -> Option<
     if !run.sim_hillside() || !crate::world::plan::tabula() || ledger_open(run, focus) {
         return None;
     }
-    if focus.and_then(|id| run.kingdom.industry.get(&id)).is_some_and(|b| b.open && b.page == 0 && b.rig.numbers.as_ref().is_some_and(|n| n.card.is_some())) {
+    // Only show the hillside build goal while the builder ([4]) is open so
+    // normal exploration above world stays completely uncluttered.
+    let board = focus.and_then(|id| run.kingdom.industry.get(&id))?;
+    if !board.open || board.page != 0 || board.rig.numbers.as_ref().is_some_and(|n| n.card.is_some()) {
         return None;
     }
     let goals = run.home.industry.goals(crate::kingdom::catalog());
     let m = goals.next()?;
-    let w = 190;
-    let mut lines: Vec<(String, char)> = vec![(format!("GOAL {}", m.name.to_uppercase()), 'Y')];
-    let how = cut(wrap(&m.how, w - 10), 2, w - 10);
+    let w = 168;
+    let mut lines: Vec<(String, char)> = vec![(format!("GOAL: {}", m.name.to_uppercase()), 'Y')];
+    let how = cut(wrap(&m.how, w - 10), 1, w - 10);
     lines.extend(how.into_iter().map(|l| (l, 'i')));
-    let why = cut(wrap(&format!("WHY: {}", m.why), w - 10), 2, w - 10);
-    lines.extend(why.into_iter().map(|l| (l, 'G')));
-    let title: String = lines[0].0.chars().take(31).collect();
+    let title: String = lines[0].0.chars().take(27).collect();
     lines[0].0 = title;
-    let h = lines.len() as i32 * 9 + 5;
+    let h = lines.len() as i32 * 9 + 6;
     let rect = (NATIVE_W - w - 5, 5, w, h);
     super::hud_log::note("goal-plate", rect);
     ui.rect(rect.0, rect.1, w, h, 'K');

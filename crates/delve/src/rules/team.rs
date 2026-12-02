@@ -118,10 +118,7 @@ impl Run {
                 || self.room().kind.in_world())
     }
     fn team_clear(&self, a: (f32, f32), b: (f32, f32)) -> bool {
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let n = ((b.0 - a.0).hypot(b.1 - a.1) * 4.0).ceil().max(1.0) as u32;
         (0..=n).all(|i| {
             let t = i as f32 / n as f32;

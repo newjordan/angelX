@@ -470,11 +470,13 @@ pub(super) fn takes(cv: &mut Img, run: &Run, legible: bool, view: (i32, i32), fo
             cv.rect(x - 1, (y - 10 - age / 3).max(0), 3, 3, ink);
         }
     }
-    let Some((when, who, line)) = run.found.as_ref() else {
+    let Some((when, who, line, why)) = take_to_show(run, focus) else {
         return;
     };
-    let shown = run.tick.saturating_sub(*when) < u64::from(crate::rules::HZ * 5 / 2);
-    if !legible || !shown || Some(*who) != focus || !crate::rules::take_line(line) {
+    let (when, who, line) = (&when, &who, &line);
+    let hold = if why.is_some() { crate::rules::HZ * 6 } else { crate::rules::HZ * 5 / 2 };
+    let shown = run.tick.saturating_sub(*when) < u64::from(hold);
+    if !legible || !shown || Some(*who) != focus || !(crate::rules::take_line(line) || why.is_some()) {
         return;
     }
     let Some(hero) = run.players.get(who) else {
@@ -482,14 +484,40 @@ pub(super) fn takes(cv: &mut Img, run: &Run, legible: bool, view: (i32, i32), fo
     };
     let (x, y) = at(hero.x, hero.y);
     let text: String = line.to_uppercase().chars().take(24).collect();
-    let w = text_width(&text) + 6;
+    let lines = why.map(|w| wrap_words(&w.to_uppercase(), 30)).unwrap_or_default();
+    let w = lines.iter().map(|l| text_width(l)).chain([text_width(&text)]).max().unwrap_or(0) + 6;
+    let h = 11 + lines.len() as i32 * 8;
     let px = super::in_view_x(x, w, view, cv.w);
-    let py = (y - 40).max(0);
-    let mut plate = Img::new(w + 1, 12);
-    super::super::chrome::panel(&mut plate, (0, 0, w, 11), super::super::chrome::Tone::KEY);
+    let py = (y - 40 - lines.len() as i32 * 8).max(0);
+    let mut plate = Img::new(w + 1, h + 1);
+    super::super::chrome::panel(&mut plate, (0, 0, w, h), super::super::chrome::Tone::KEY);
     plate.text(3, 2, &text, 'i');
+    for (i, l) in lines.iter().enumerate() {
+        plate.text(3, 10 + i as i32 * 8, l, 'h');
+    }
     let age = run.tick.saturating_sub(*when) as f32;
-    super::notices::board_from(cv, &plate, (px, py), age, Some((crate::rules::HZ * 5 / 2) as f32), 7.0);
+    super::notices::board_from(cv, &plate, (px, py), age, Some(hold as f32), 7.0);
+}
+
+pub(crate) fn take_to_show(run: &Run, focus: Option<u32>) -> Option<(u64, u32, String, Option<&str>)> {
+    let own = focus.and_then(|f| run.took.get(&f).map(|(t, l, w)| (*t, f, l.clone(), Some(w.as_str()))));
+    let party = run.found.as_ref().filter(|(_, who, _)| Some(*who) == focus).map(|(t, who, l)| (*t, *who, l.clone(), None));
+    [party, own].into_iter().flatten().max_by_key(|(t, _, _, w)| (*t, w.is_some()))
+}
+
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if l.len() + 1 + word.len() <= width => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.chars().take(width).collect()),
+        }
+    }
+    lines.truncate(3);
+    lines
 }
 
 pub(super) fn thief_cries(cv: &mut Img, run: &Run, legible: bool, view: (i32, i32)) {

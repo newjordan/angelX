@@ -292,6 +292,14 @@ pub struct Hero {
     pub ult_charge: u32,
     #[serde(default)]
     pub(super) ult_key: bool,
+    /// The flask's charge (full at `flask::FULL`): the knight's own
+    /// draught, filled by kills and by time, drunk with the flask key. An
+    /// old save's knight comes back to a full one.
+    #[serde(default = "super::flask::full")]
+    pub flask: u32,
+    /// The flask key as last seen. Left out of a save while it is up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) flask_key: bool,
     /// Lady's Veil's wings, ticks left.
     #[serde(default)]
     pub angel: u32,
@@ -418,12 +426,11 @@ pub struct Hero {
     /// Ticks till a borrowed body's spell is ready again (`bodies`).
     #[serde(default, skip_serializing_if = "no_rearm")]
     pub body_rearm: u32,
-    /// Wishes this knight holds (`overclass`): three when a delve starts,
-    /// two at each new floor.
+    /// Wishes this knight holds (`overclass`): three when a delve starts.
     #[serde(default)]
     pub wishes: u8,
-    /// Super wishes held: one each time a floor's boss falls. A super wish
-    /// takes two steps of a wish's ladder at once.
+    /// Super wishes held: one when a delve starts. A super wish takes two
+    /// steps of a wish's ladder at once, and is spent only when picked.
     #[serde(default)]
     pub great_wishes: u8,
     /// Fairy wishes held (`nooks::gnome`): the next wish lands three steps
@@ -444,6 +451,11 @@ pub struct Hero {
     /// It fades when the party leaves the star's room, and with the floor.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub star_wish: bool,
+    /// The second floor's spell wish (`spell_wish`): one wish for a great
+    /// spell on its own key, a big blast with a long recharge. Given on
+    /// arriving on floor 2, gone with it; never a gift to the knight's gun.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spell_wish: bool,
     /// The shape this knight began as, under the identity start
     /// (`identity`): none for a knight who began with a kit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -468,6 +480,15 @@ pub struct Hero {
     /// not in it, and draws as it always has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_aside: Vec<String>,
+    /// The suit of armour worn over whatever calling the knight follows: one
+    /// of the four code-drawn knights' harnesses, or the realm's own knight
+    /// (`knights::SUITS`). The look only; the calling is untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suit: Option<String>,
+    /// The last few cards this knight took, newest last: the Tab sheet reads
+    /// them back with their plain words, for a take missed in a fight.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<String>,
     /// The floor whose budget holds this knight's wishes (`cards::WISH_BUDGET`):
     /// the floor they stand on, kept by `Run::step`.
     #[serde(default, skip_serializing_if = "is_zero_floor")]
@@ -483,6 +504,11 @@ pub struct Hero {
     /// by its stone's catalogue id (`quarrying`): heavy, so it slows them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<String>,
+    /// The log this knight carries from a tree they felled to the chopping
+    /// block, by its wood (`timber`): heavy, so it slows them. A knight
+    /// carries a log or a block, never both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<crate::world::materials::Wood>,
     /// The fallen friend whose skull this knight carries (`skulls`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carrying_skull: Option<u32>,
@@ -490,6 +516,22 @@ pub struct Hero {
     /// away from the bones (`skulls`); none while it lies with them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skull_at: Option<(f32, f32)>,
+    /// What a Gravecaller's golem can still take of his blows this tick,
+    /// and what it has taken (`minions::Run::bind_golems`): set as a tick's
+    /// play begins, paid to the golem when its blows are done, and nothing
+    /// between ticks. The host's alone; no view draws it.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::rules::runtime_state::omit",
+        deserialize_with = "crate::rules::runtime_state::transient"
+    )]
+    pub(super) golem_pool: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::rules::runtime_state::omit",
+        deserialize_with = "crate::rules::runtime_state::transient"
+    )]
+    pub(super) golem_took: u32,
     /// Ground covered since the last footstep.
     #[serde(default)]
     pub stride: f32,
@@ -627,6 +669,8 @@ impl Hero {
             glass: false,
             ult_charge: 0,
             ult_key: false,
+            flask: super::flask::FULL,
+            flask_key: false,
             angel: 0,
             blessed: 0,
             slashes: 0,
@@ -676,15 +720,21 @@ impl Hero {
             freedom_wishes: 0,
             place_wish: None,
             star_wish: false,
+            spell_wish: false,
             offer: None,
             mirror_wish: false,
             set_aside: Vec::new(),
+            suit: None,
+            recent: Vec::new(),
             wish_floor: 0,
             dead_wishes: BTreeMap::new(),
             dead_gifts: Default::default(),
             block: None,
+            log: None,
             carrying_skull: None,
             skull_at: None,
+            golem_pool: 0,
+            golem_took: 0,
             stride: 0.0,
             tool: 0,
             fire_cooldown: 0,
@@ -777,6 +827,12 @@ impl Hero {
             let owner = self.name.trim().to_lowercase();
             let damage = self.squire.as_mut().filter(|s| s.owner == owner)
                 .map_or(damage, |s| s.guard(self.x, self.y, damage));
+            // A Gravecaller's golem takes what is left of the blow while it
+            // stands, all it can (`minions`); the rest is his.
+            let soaked = damage.min(self.golem_pool);
+            self.golem_pool -= soaked;
+            self.golem_took += soaked;
+            let damage = damage - soaked;
             self.hp = self.hp.saturating_sub(damage);
             self.invulnerable = self.hit_ward;
             self.curio_biscuit();
@@ -810,7 +866,7 @@ fn hundred() -> u32 {
 
 /// Percent of a hit that mail turns aside, by pieces worn. Songs and cards
 /// share the same ceiling.
-const ARMOR_TURNS: [u32; 3] = [0, 6, 11];
+pub(crate) const ARMOR_TURNS: [u32; 3] = [0, 6, 11];
 
 /// The share of a hit `armor` pieces of mail turn aside, in percent: a
 /// knight's, or one of a summoner's dead (`dead_wishes`).
@@ -960,6 +1016,12 @@ impl Hero {
                 Effect::Blink(v) => self.blink = v,
                 Effect::Immune(v) => self.immune = self.immune.max(v * HZ),
                 Effect::Censer(v) => self.censer = self.censer.saturating_add(v),
+                // A mana potion: the ultimate full (or N% fuller) at once,
+                // for a knight who has one to charge.
+                Effect::Mana(v) if self.shape.is_none() || self.ult.is_some() => {
+                    let add = super::ults::ULT_FULL.saturating_mul(v.min(100)) / 100;
+                    self.ult_charge = self.ult_charge.saturating_add(add).min(super::ults::ULT_FULL);
+                }
                 _ => {}
             }
         }

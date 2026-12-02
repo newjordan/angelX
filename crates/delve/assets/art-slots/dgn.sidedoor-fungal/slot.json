@@ -101,7 +101,7 @@
       "half_cell_coverage": 32,
       "opaque_pixels": 377,
       "piece": 3,
-      "sha256": "3428230673168a1bbf7fa7afc693ac44908e1b90e3d95c53ebcaa71d10548661",
+      "sha256": "a56506f2469d353c0c2b5cfa2578e3cf49f7a59edd70eef7a6d0ff9958120f26",
       "source_scale": 0.0943952802359882,
       "state": "door"
     },
@@ -139,7 +139,7 @@
       "half_cell_coverage": 32,
       "opaque_pixels": 394,
       "piece": 5,
-      "sha256": "7c54281cc786c7f413b3d964b16af5754cfd575b403dbf6bc1bca569b8164ed4",
+      "sha256": "27a6eb06606817b9637a3978d7e620a0fa5b6917033e6611e443dffdfb4fcc85",
       "source_scale": 0.0943952802359882,
       "state": "door"
     },
@@ -177,7 +177,7 @@
       "half_cell_coverage": 30,
       "opaque_pixels": 357,
       "piece": 4,
-      "sha256": "ef43614ef7c1605727726c224765e1cf1d707b8ab66e13d6eb6786a7426737e7",
+      "sha256": "0a01861a67d0d78961e2e180e1c888a08e3211b53ef7911971a2454743a3035a",
       "source_scale": 0.0943952802359882,
       "state": "door"
     },
@@ -215,7 +215,7 @@
       "half_cell_coverage": 31,
       "opaque_pixels": 348,
       "piece": 0,
-      "sha256": "eaba6833287d94f6f977cbee6ad6007b1678e0097edc129e2587225d74ac23c4",
+      "sha256": "96a0b9cadd7d03a803a074ea898fd4f374c5b7f4afd3fd631c1c85ed917de1ef",
       "source_scale": 0.0943952802359882,
       "state": "door"
     },
@@ -253,7 +253,7 @@
       "half_cell_coverage": 32,
       "opaque_pixels": 374,
       "piece": 2,
-      "sha256": "5a2cb058ee834a424629e2dda045d740fdad61f16321a333ec31854b47572256",
+      "sha256": "f022f259a799e2d26baabae51276997eddd7381ce367e467dd9a27f20b97e903",
       "source_scale": 0.0943952802359882,
       "state": "door"
     },
@@ -291,7 +291,7 @@
       "half_cell_coverage": 32,
       "opaque_pixels": 341,
       "piece": 1,
-      "sha256": "901d3c804cb32bfa922c0ff0546593e62e21ea168b66c778bffbc2fee5bb67e4",
+      "sha256": "d4806d582b0cee2bcf3fb895f2f38a33e7ec165a118b11f29753b73aca025dff",
       "source_scale": 0.0943952802359882,
       "state": "door"
     },

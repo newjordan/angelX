@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "angelX-cockpit"
-version = "0.2.86"
+version = "0.2.87"
 dependencies = [
  "angel-code-mode",
  "angel-delve",

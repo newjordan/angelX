@@ -171,11 +171,21 @@ fn the_walkers_ground_is_everywhere_but_the_castle_the_camps_and_the_gate() {
 
 #[test]
 #[ignore = "needs the blank-slate plan standing: ANGEL_REALM_PLAN=tabula cargo test -p angel-delve --lib world::plan -- --include-ignored"]
-fn nothing_else_is_on_the_map_no_posts_halts_finds_dressing_or_set_pieces() {
+fn nothing_else_is_on_the_map_no_posts_halts_dressing_or_set_pieces_and_finds_only_out_in_the_country() {
     assert!(super::tabula(), "{NEEDS_TABULA}");
     assert!(crate::world::signs::posts().is_empty());
     assert!(crate::world::waystations::placed().is_empty());
-    assert!(crate::world::finds::finds(7).is_empty());
+    use crate::kingdom::hillside as hs;
+    let finds = crate::world::finds::finds(7);
+    assert_eq!(finds.len(), crate::world::finds::COUNT, "a full set of finds");
+    let keep = (i32::from(hs::KEEP_CENTRE.0), i32::from(hs::KEEP_CENTRE.1));
+    for f in finds.iter() {
+        assert!((f.at.0 - keep.0).abs().max((f.at.1 - keep.1).abs()) >= 20, "off the Keep's land: {:?}", f.at);
+        assert!(hs::WOODS.iter().all(|w| !hs::in_rect((f.at.0 as i16, f.at.1 as i16), *w)), "not in a wood: {:?}", f.at);
+        assert!(CAMPS.iter().all(|&c| { let s = tabula::camp_stand(c); (s.0 - f.at.0).abs().max((s.1 - f.at.1).abs()) > 7 }), "not at a camp: {:?}", f.at);
+    }
+    let kinds: std::collections::BTreeSet<String> = finds.iter().map(|f| format!("{:?}", f.kind)).collect();
+    assert_eq!(kinds.len(), 8, "every kind");
     let dressing = crate::world::dressing::get();
     assert!(dressing.pieces.is_empty() && dressing.camps.is_empty());
     assert_eq!(crate::world::map::set_pieces().count(), 0);

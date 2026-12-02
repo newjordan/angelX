@@ -128,7 +128,7 @@ pub(super) fn panel(cv: &mut Img, run: &Run, focus: Option<u32>) {
             format!("H CATCH X{}", r.combo)
         }
     } else {
-        "H TAP / HOLD".to_string()
+        return;
     };
     let w = super::super::ink::text_width(&text) + 14;
     let (x, y) = (cv.w - w - 5, 6);

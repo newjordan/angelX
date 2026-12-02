@@ -103,7 +103,7 @@
       "half_cell_coverage": 40,
       "opaque_pixels": 526,
       "piece": 0,
-      "sha256": "f09012195c199b1cbfdf9a888ed0fa78a49fe0910f73762ea657e9ac3de62cb8",
+      "sha256": "4c016d46bb898f4611d7a1c271eb6ad578697a41b597e4b3b97fbdbad9183216",
       "source_scale": 0.09696969696969697,
       "state": "drop"
     },
@@ -122,7 +122,7 @@
       "half_cell_coverage": 30,
       "opaque_pixels": 312,
       "piece": 7,
-      "sha256": "b1b7c765a2c38d2b0705f1e949c1485d748bd2dedf012e9bff0992a2370722b6",
+      "sha256": "bd1cc493cd54caa523bd07af0f116968be2a19108189a12ee9fa4b4d5ac4fb52",
       "source_scale": 0.09696969696969697,
       "state": "drop"
     },
@@ -141,7 +141,7 @@
       "half_cell_coverage": 8,
       "opaque_pixels": 83,
       "piece": 11,
-      "sha256": "5f227280337ec2c8dd59fb7d5b3337d16069ab09177db32dbad38b73fb1c9124",
+      "sha256": "0d494f71ed328d930666113d23d9c76d7520f147d1896e9e35c8aa742fddbac4",
       "source_scale": 0.09696969696969697,
       "state": "drop"
     },
@@ -331,7 +331,7 @@
       "half_cell_coverage": 40,
       "opaque_pixels": 526,
       "piece": 0,
-      "sha256": "f09012195c199b1cbfdf9a888ed0fa78a49fe0910f73762ea657e9ac3de62cb8",
+      "sha256": "4c016d46bb898f4611d7a1c271eb6ad578697a41b597e4b3b97fbdbad9183216",
       "source_scale": 0.09696969696969697,
       "state": "drop"
     },
@@ -350,7 +350,7 @@
       "half_cell_coverage": 30,
       "opaque_pixels": 312,
       "piece": 7,
-      "sha256": "b1b7c765a2c38d2b0705f1e949c1485d748bd2dedf012e9bff0992a2370722b6",
+      "sha256": "bd1cc493cd54caa523bd07af0f116968be2a19108189a12ee9fa4b4d5ac4fb52",
       "source_scale": 0.09696969696969697,
       "state": "drop"
     },
@@ -369,7 +369,7 @@
       "half_cell_coverage": 8,
       "opaque_pixels": 83,
       "piece": 11,
-      "sha256": "5f227280337ec2c8dd59fb7d5b3337d16069ab09177db32dbad38b73fb1c9124",
+      "sha256": "0d494f71ed328d930666113d23d9c76d7520f147d1896e9e35c8aa742fddbac4",
       "source_scale": 0.09696969696969697,
       "state": "drop"
     },

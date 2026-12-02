@@ -29,7 +29,7 @@ fn configured_chunk_tokens_default_and_clamps_are_stable() {
     unsafe { std::env::set_var("ANGEL_COMPACT_CHUNK_TOKENS", "1") };
     assert_eq!(configured_compact_chunk_tokens(), 1_024);
     unsafe { std::env::set_var("ANGEL_COMPACT_CHUNK_TOKENS", "999999") };
-    assert_eq!(configured_compact_chunk_tokens(), 64_000);
+    assert_eq!(configured_compact_chunk_tokens(), 160_000);
     unsafe { std::env::set_var("ANGEL_COMPACT_CHUNK_TOKENS", "not-a-number") };
     assert_eq!(configured_compact_chunk_tokens(), 12_000);
 }
@@ -1420,5 +1420,48 @@ fn the_window_leg_decision_costs_a_bounded_number_of_microseconds() {
         timings[timings.len() * 95 / 100].as_secs_f64() * 1e6,
         timings[timings.len() - 1].as_secs_f64() * 1e6,
         native_timings[native_timings.len() / 2].as_secs_f64() * 1e6,
+    );
+}
+
+#[test]
+fn fast_compaction_preserves_multiline_bullets_without_self_repeating_files_or_facts() {
+    let mut window = vec![
+        user("Optimize the Glimmer decode kernel."),
+        ChatMsg::assistant_calls(vec![
+            ToolCall {
+                id: "r1".into(),
+                name: "read_file".into(),
+                args: serde_json::json!({"path": "AGENTS.md"}),
+            },
+            ToolCall {
+                id: "w1".into(),
+                name: "write_file".into(),
+                args: serde_json::json!({"path": "src/kernel.cu", "content": "v1"}),
+            },
+        ]),
+        ChatMsg::tool("r1", "agents doc"),
+        ChatMsg::tool("w1", "wrote src/kernel.cu"),
+        asst("First paired timing run completed."),
+    ];
+    let mut note = compact_window_fast(&window, "w", "s", 20_000, false)
+        .unwrap()
+        .inline_note;
+    for round in 0..20 {
+        window = vec![
+            ChatMsg::harness(note),
+            asst("First paired timing run completed."),
+            asst(&format!("Round {round} probe checked.")),
+        ];
+        note = compact_window_fast(&window, "w", "s", 20_000, false)
+            .unwrap()
+            .inline_note;
+    }
+    assert_eq!(note.matches("- read `AGENTS.md`").count(), 1);
+    assert_eq!(note.matches("- modified `src/kernel.cu`").count(), 1);
+    let parsed = parse_sections(&note);
+    let files = &parsed.iter().find(|(n, _)| n == "Files").unwrap().1;
+    assert!(
+        files.contains('\n'),
+        "Files bullets must stay newline-separated: {files}"
     );
 }

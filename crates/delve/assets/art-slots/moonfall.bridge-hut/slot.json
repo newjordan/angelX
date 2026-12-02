@@ -38,7 +38,7 @@
       "opaque_pixels": 2242,
       "piece": 0,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "4b4c882d00ad0713702486f7f9dadad37a86fb49d4b3877ec102e2c0c9ae3c0c",
+      "sha256": "69b87df7717df0da279fae7c99c49dbe766c81b6dbf45452427d2d6ddde795ba",
       "source_scale": 0.09775967413441955,
       "state": "day"
     },
@@ -58,7 +58,7 @@
       "opaque_pixels": 2244,
       "piece": 2,
       "reviewed_processing_sha256": "f5d268424f9d03ce81d89730f7c704aa3f54fae7b0827b2f30646b7f3fdd7f5e",
-      "sha256": "e49bbbd59c1361ee7fa402e4a6db772068169a84927488f09092c196cd0397b2",
+      "sha256": "6047d383ea4de2b1e653c9cc0e5dd857e83f7c3d975825773944b592aeded9ea",
       "source_scale": 0.09775967413441955,
       "state": "lit"
     },
@@ -78,7 +78,7 @@
       "opaque_pixels": 2259,
       "piece": 1,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "c7abc18490ef438e276e74e42138214f448007dff0b165df91451316cbcc4bfe",
+      "sha256": "4fdb2a115a6cc0e3e14faf1272aaae16d0f1f7375370fee69fdf85fcdfabd96d",
       "source_scale": 0.09775967413441955,
       "state": "night"
     },
@@ -98,7 +98,7 @@
       "opaque_pixels": 2242,
       "piece": 0,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "4b4c882d00ad0713702486f7f9dadad37a86fb49d4b3877ec102e2c0c9ae3c0c",
+      "sha256": "69b87df7717df0da279fae7c99c49dbe766c81b6dbf45452427d2d6ddde795ba",
       "source_scale": 0.09775967413441955,
       "state": "day"
     },
@@ -118,7 +118,7 @@
       "opaque_pixels": 2244,
       "piece": 2,
       "reviewed_processing_sha256": "f5d268424f9d03ce81d89730f7c704aa3f54fae7b0827b2f30646b7f3fdd7f5e",
-      "sha256": "e49bbbd59c1361ee7fa402e4a6db772068169a84927488f09092c196cd0397b2",
+      "sha256": "6047d383ea4de2b1e653c9cc0e5dd857e83f7c3d975825773944b592aeded9ea",
       "source_scale": 0.09775967413441955,
       "state": "lit"
     },
@@ -138,7 +138,7 @@
       "opaque_pixels": 2259,
       "piece": 1,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "c7abc18490ef438e276e74e42138214f448007dff0b165df91451316cbcc4bfe",
+      "sha256": "4fdb2a115a6cc0e3e14faf1272aaae16d0f1f7375370fee69fdf85fcdfabd96d",
       "source_scale": 0.09775967413441955,
       "state": "night"
     }

@@ -98,6 +98,39 @@ fn shrink(im: &Img, (ox, oy): (i32, i32)) -> Img {
 }
 
 pub(super) fn flat(run: &Run, focus: Option<u32>) -> (Img, Img) {
+    if let Some(site) = run.sites.keep()
+        && let Some(castle) = site.castle()
+    {
+        let shown = run.site_shown(site);
+        let built = if run.site_replay.is_some() { shown } else { run.hands.yard.timber };
+        let shares = run.wood_shares();
+        let d = super::super::keep_stack::diorama(castle, shown, built, &site.lost, run.tick, run.crane_seconds(), &run.kingdom.woods, &|at| crate::rules::timber::left_of(&shares, at), (NATIVE_W, NATIVE_H));
+        let (lens, castle_only, mut over) = (d.lens, d.castle.clone(), d.castle);
+        over.stamp(&d.before, 0, 0);
+        let mark = |u: (f32, f32)| lens.place(u.0 * UNIT, u.1 * UNIT);
+        let (yx, yy) = mark(crate::rules::quarrying::yard_spot());
+        if !run.home.stockyard.stone.is_empty() {
+            over.rect(yx - 2, yy - 2, 5, 2, 'i');
+            over.rect(yx - 2, yy - 2, 5, 1, 'H');
+        }
+        let (bx, by) = mark(crate::rules::timber::block_spot());
+        over.rect(bx - 1, by - 1, 2, 2, 'P');
+        if run.home.stockyard.log_count() > 0 {
+            over.rect(bx + 2, by - 2, 4, 2, 'R');
+            over.rect(bx + 2, by - 2, 4, 1, 'o');
+        }
+        for (&id, hero) in run.players.iter().filter(|(id, h)| h.hp > 0 && !run.caves.inside(**id)) {
+            let (wx, wz) = (hero.x * UNIT, hero.y * UNIT);
+            if lens.hidden(&castle_only, wx, wz) {
+                continue;
+            }
+            let (x, y) = lens.place(wx, wz);
+            over.rect(x - 1, y - 5, 3, 5, 'H');
+            over.rect(x - 1, y - 4, 3, 3, if Some(id) == focus { 'o' } else { super::party::seat_ink(id) });
+        }
+        corner(&mut over, run, focus);
+        return (d.ground, over);
+    }
     let (ox, oy) = origin();
     let scenery = shrink(&super::super::kingdom::atlas(&run.kingdom.wishes), (ox, oy));
     let mut over = Img::new(NATIVE_W, NATIVE_H);
@@ -109,7 +142,7 @@ pub(super) fn flat(run: &Run, focus: Option<u32>) -> (Img, Img) {
         let flat = if site.bands.is_empty() { keep_flat::flat_gapped(castle, shown, &site.lost) } else { keep_flat::flat_banded(castle, shown, &site.lost, &site.bands) };
         over.stamp(&shrink(&flat.img, (ox - flat.at.0, oy - flat.at.1)), 0, 0);
         let built = if run.site_replay.is_some() { shown } else { run.hands.yard.timber };
-        let work = keep_flat::falsework_built(castle, shown, built, (run.crane_seconds() * crate::rules::HZ as f32) as u32);
+        let work = keep_flat::falsework_built(castle, shown, built, (run.crane_seconds() * crate::rules::HZ as f32) as u32, run.site_replay.is_none() && run.poles_short());
         over.stamp(&shrink(&work, (ox - flat.at.0, oy - flat.at.1)), 0, 0);
     }
     for (&id, hero) in run.players.iter().filter(|(_, h)| h.hp > 0) {
@@ -142,27 +175,69 @@ fn hint_up(run: &Run) -> bool {
 
 const CORNER: (i32, i32) = (5, 5);
 
+pub(super) fn season_line(run: &Run) -> Option<String> {
+    use crate::world::weather::{season_at, spell_at, until_next, TURNING};
+    if !super::super::ambient::on() || !run.hill_world() {
+        return None;
+    }
+    let tick = run.tick;
+    let left = until_next(tick);
+    let when = if left <= TURNING {
+        let mins = left.div_ceil(60 * u64::from(crate::rules::HZ));
+        format!("{} IN {mins} MIN", season_at(tick).next().name())
+    } else {
+        season_at(tick).name().to_string()
+    };
+    Some(format!("{when} · {}", spell_at(tick, run.seed).name()))
+}
+
 fn corner_lines(run: &Run, focus: Option<u32>) -> Vec<(String, char)> {
-    let mut lines = vec![(super::kingdom::WORKS_LABEL.to_string(), 'y')];
-    if !works::on_map() || !near(run, focus, 40.0) {
+    let clock = if run.sim_hillside() && run.hill_world() {
+        let (night, left) = run.deep_clock();
+        Some(format!("{} {}:{:02}", if night { "NIGHT" } else { "DAY" }, left / 60, left % 60))
+    } else {
+        None
+    };
+    let head = match (&clock, works::on_map() && near(run, focus, 18.0)) {
+        (Some(c), _) => format!("[4] WORKS · {c}"),
+        (None, true) => {
+            if let Some(site) = run.sites.keep()
+                && let Some(castle) = site.castle()
+            {
+                let shown = run.site_shown(site);
+                format!("[4] WORKS · KEEP {shown}/{}", castle.len())
+            } else {
+                "[4] WORKS".to_string()
+            }
+        }
+        (None, false) => match season_line(run) {
+            Some(s) => format!("[4] WORKS · {s}"),
+            None => "[4] WORKS".to_string(),
+        },
+    };
+    let mut lines = vec![(head, 'y')];
+    if !works::on_map() || !near(run, focus, 18.0) {
         return lines;
     }
     let Some(site) = run.sites.keep() else { return lines };
     let Some(castle) = site.castle() else { return lines };
     let shown = run.site_shown(site);
-    let stage = if shown >= castle.len() {
-        "THE KEEP STANDS".to_string()
-    } else {
-        short(&castle.stages[castle.stage_at(shown)].name)
-    };
-    let count = format!("KEEP {}/{}", shown, castle.len());
-    if hint_up(run) {
-        lines.push((format!("{count}  {stage}"), 'h'));
-        lines.push(("HOLD N TO STAND BACK".to_string(), 'j'));
-    } else {
-        lines.push((count, 'h'));
-        lines.push((stage, 'G'));
+    let short_poles = run.keep_live().and_then(|site| {
+        let want = crate::kingdom::catalog().works.poles_standing;
+        let have = run.home.industry.yard_stock(site, "pole");
+        (have < want && shown < castle.len()).then(|| format!("POLES {have}/{want}"))
+    });
+    if let Some(line) = short_poles {
+        lines.push((line, 'o'));
+    } else if on() {
+        let stage = if shown >= castle.len() {
+            "THE KEEP STANDS".to_string()
+        } else {
+            short(&castle.stages[castle.stage_at(shown)].name)
+        };
+        lines.push((format!("KEEP {shown}/{}  {stage}", castle.len()), 'h'));
     }
+    let _ = hint_up(run);
     lines
 }
 

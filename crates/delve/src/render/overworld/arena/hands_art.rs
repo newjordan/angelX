@@ -86,41 +86,32 @@ fn teacher(q: &crate::rules::questline::Questline, cloak: char) -> Img {
 
 const CLOAKS: [char; 7] = ['S', 'R', 'g', '[', 'u', ']', 'C'];
 
-fn outcrop(rough: u32) -> Img {
-    let mut im = Img::new(40, 28);
-    im.ellipse(20.0, 24.0, 18.0, 3.0, 'j');
-    for &(cx, cy, rx, ry) in &[(20.0, 18.0, 17.0, 7.5), (12.5, 13.0, 9.5, 7.0), (27.0, 11.5, 8.5, 7.5), (19.0, 8.0, 6.5, 5.0)] {
-        im.ellipse(cx, cy, rx, ry, 'G');
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum StonePic {
+    Face,
+    Bricks(crate::world::materials::Stone),
+}
+
+fn stone_pic(p: StonePic) -> Img {
+    use crate::render::stack_art::stone;
+    use crate::world::materials::Stone;
+    thread_local! {
+        static PICS: std::cell::RefCell<std::collections::HashMap<StonePic, Img>> = std::cell::RefCell::new(std::collections::HashMap::new());
     }
-    for &(cx, cy, rx, ry) in &[(11.5, 10.0, 6.5, 3.5), (25.5, 7.5, 6.0, 3.5), (18.0, 5.5, 4.5, 2.5)] {
-        im.ellipse(cx, cy, rx, ry, 'J');
-        im.ellipse(cx - 1.2, cy - 1.0, rx * 0.6, ry * 0.5, 'h');
-    }
-    for x in 4..37 {
-        im.put(x, 22, 'j');
-        if x % 3 != 0 {
-            im.put(x, 21, 'j');
-        }
-    }
-    for (x0, y0, x1, y1) in [(10, 14, 12, 21), (20, 10, 21, 21), (28, 12, 26, 21), (16, 7, 18, 11)] {
-        im.line(x0, y0, x1, y1, 'g');
-    }
-    for x in 5..34 {
-        if x % 2 == 0 {
-            im.put(x, 15 + (x / 9) % 2, 'c');
-        }
-    }
-    for x in [6, 7, 15, 24, 31, 32] {
-        im.put(x, 21, 'm');
-        im.put(x + 1, 22, 'l');
-    }
-    for k in 0..rough.min(8) {
-        let (bx, by) = (3 + (k as i32 % 4) * 8, 23 - (k as i32 / 4) * 3);
-        im.rect(bx, by, 7, 4, 'U');
-        im.rect(bx, by, 7, 1, 'v');
-        im.rect(bx + 6, by + 1, 1, 3, 'u');
-    }
-    im
+    PICS.with(|pics| {
+        pics.borrow_mut()
+            .entry(p)
+            .or_insert_with(|| {
+                let stack = match p {
+                    StonePic::Face => stone::quarry_face(Stone::Limestone, 1),
+                    StonePic::Bricks(s) => stone::bricks(s, 1),
+                };
+                let (mut im, _) = stack.render(crate::render::stack::View { yaw: 0.0, pitch: 0.8, scale: 1.0 });
+                stone::soft_outline(&mut im);
+                im
+            })
+            .clone()
+    })
 }
 
 fn tub(fill: u32) -> Img {
@@ -238,7 +229,7 @@ fn gauge(meter: Meter, now: u64) -> Img {
 }
 
 fn plate(lines: &[(String, char)]) -> Img {
-    let w = lines.iter().map(|(t, _)| super::super::super::ink::text_width(t)).max().unwrap_or(0) + 6;
+    let w = lines.iter().map(|(t, _)| crate::render::overworld::ink::text_width(t)).max().unwrap_or(0) + 6;
     let h = lines.len() as i32 * 9 + 3;
     let mut im = Img::new(w, h);
     im.rect(0, 0, w, h, 'K');
@@ -272,13 +263,43 @@ pub(super) fn props(over: &mut Img, run: &Run, origin: (i32, i32), view: (i32, i
         let at = place(bay.at);
         put.lay(&Img::from_rows(&["c...c", ".c.c.", "..c..", ".c.c.", "c...c"]), (at.0 - 2, at.1 - 2));
     }
-    put.stand(&outcrop(0), place(hands::QUARRY), true, 0, -0.2);
+    put.stand(&stone_pic(StonePic::Face), place(hands::QUARRY), true, 0, -0.2);
+    for (k, (&stone, _)) in y.bricks.iter().enumerate().take(5) {
+        let at = place([crate::world::works_life::YARD[0] + 1.2 * k as f32, crate::world::works_life::YARD[1] + 1.4]);
+        put.stand(&stone_pic(StonePic::Bricks(stone)), at, true, 0, 0.0);
+    }
     put.stand(&tub(y.tub), place(hands::TUB), true, 0, 0.0);
     for (k, school) in SCHOOLS.iter().enumerate() {
         let Some(q) = crate::rules::questline::book().get(school.power) else { continue };
         let fig = teacher(q, CLOAKS[k % CLOAKS.len()]);
         put.stand(&fig, place(school.at), true, 0, 0.0);
     }
+    let (x0, x1) = SCHOOLS.iter().fold((f32::MAX, f32::MIN), |(a, b), s| (a.min(s.at[0]), b.max(s.at[0])));
+    let south = SCHOOLS.iter().map(|s| s.at[1]).fold(f32::MAX, f32::min);
+    if run.kingdom.woods.best.0 >= 3 {
+        put.stand(&best_plate(&run.kingdom.woods.best), place([(x0 + x1) / 2.0, south - 4.6]), false, 0, 0.0);
+    }
+}
+
+fn best_plate(best: &(u16, String)) -> std::rc::Rc<Img> {
+    thread_local! {
+        static PLATE: std::cell::RefCell<Option<((u16, String), std::rc::Rc<Img>)>> = const { std::cell::RefCell::new(None) };
+    }
+    PLATE.with(|p| {
+        let mut p = p.borrow_mut();
+        if let Some((k, im)) = p.as_ref().filter(|(k, _)| k == best) {
+            let _ = k;
+            return std::rc::Rc::clone(im);
+        }
+        let line = format!("BEST STREAK X{} {}", best.0, best.1.to_uppercase());
+        let w = crate::render::overworld::ink::text_width(&line) + 6;
+        let mut im = Img::new(w, 9);
+        im.rect(0, 0, w, 9, 'k');
+        im.text(3, 1, &line, '5');
+        let im = std::rc::Rc::new(im);
+        *p = Some((best.clone(), std::rc::Rc::clone(&im)));
+        im
+    })
 }
 
 pub const WORD_TICKS: u64 = 90;
@@ -446,50 +467,38 @@ fn hud_lines(run: &Run, focus: Option<u32>) -> Vec<(String, char)> {
     let reading = run.trades();
     let mut lines: Vec<(String, char)> = Vec::new();
     let hand = run.hands.seats.get(&id);
-    match hand.and_then(|h| h.trade) {
-        Some(t) => {
-            let deeds = reading.deeds(&key, t);
-            let rank = Rank::of(deeds).unwrap_or(Rank::Apprentice);
-            let next = Rank::next_at(deeds).map_or(String::new(), |n| format!("/{n}"));
-            lines.push((format!("{} {} {}{}", t.name(), rank.name(), deeds, next), 'o'));
-        }
-        None => lines.push(("NO TRADE: A TEACHER AT THE BAILEY".to_string(), 'j')),
-    }
-    if let Some(p) = run.hand_prompt(id) {
+    let (ox, oz) = works::origin_px();
+    let near_yard = (hero.x * UNIT - ox).hypot(hero.y * UNIT - oz) <= 14.0 * 16.0;
+    let carrying = hand.is_some_and(|h| !matches!(h.carry, Carry::Nothing)) || hero.block.is_some() || hero.log.is_some();
+    if let Some(p) = run.hand_prompt(id).or_else(|| run.timber_prompt(id)) {
         lines.push((p, 'H'));
     }
-    if hand.is_some_and(|h| h.trade.is_some()) || !reading.held(&key).is_empty() {
-        let y = &run.hands.yard;
+    if (near_yard || carrying)
+        && let Some(t) = hand.and_then(|h| h.trade)
+    {
+        let deeds = reading.deeds(&key, t);
+        let rank = Rank::of(deeds).unwrap_or(Rank::Apprentice);
+        let next = Rank::next_at(deeds).map_or(String::new(), |n| format!("/{n}"));
         let load = match hand.map(|h| h.carry) {
-            Some(Carry::Stone) => " STONE ON THE HOD",
-            Some(Carry::Mortar) => " MORTAR ON THE HOD",
+            Some(Carry::Stone) => " · STONE",
+            Some(Carry::Mortar) => " · MORTAR",
             _ => "",
         };
-        lines.push((format!("ROUGH {} CUT {} WALL {} MORTAR {}{}", run.yard_view().held(), y.cut, y.course, y.mortar, load), 'G'));
+        lines.push((format!("{} {} {}{}{}", t.name(), rank.name(), deeds, next, load), 'o'));
     }
-    if let Some(site) = run.sites.keep()
-        && site.tally().iter().any(|&(seat, _)| seat != 0)
-    {
-        let mut line = String::from("TALLY");
-        for (seat, n) in site.tally().into_iter().take(3) {
-            let name = if seat == 0 { "REALM".to_string() } else { run.players.get(&u32::from(seat)).map_or_else(|| format!("SEAT{seat}"), |h| h.name.to_uppercase()) };
-            line.push_str(&format!(" {} {}", name.chars().take(6).collect::<String>(), n));
-        }
-        if site.true_count() > 0 {
-            line.push_str(&format!(" TRUE {}", site.true_count()));
-        }
-        lines.push((line, 'h'));
+    if near_yard && carrying {
+        let y = &run.hands.yard;
+        lines.push((format!("ROUGH {} CUT {} WALL {} MORTAR {}", run.yard_view().held(), y.cut, y.course, y.mortar), 'G'));
     }
-    if reading.holds(&key, Trade::ClerkOfWorks)
+    if near_yard
+        && reading.holds(&key, Trade::ClerkOfWorks)
         && let Some(castle) = run.sites.keep().and_then(|s| s.castle())
     {
         lines.push((run.clerk_line(castle), 'y'));
     }
     let _ = trades::MASTER;
     if super::super::stand_back::on() {
-        let first = lines.first().cloned();
-        let tally = lines.iter().find(|(t, _)| t.starts_with("TALLY")).cloned();
-        lines = first.into_iter().chain(tally).collect();
+        lines.truncate(1);
     }
     lines.into_iter().flat_map(|(t, ink)| wrap(&t, HUD_WIDTH).into_iter().map(move |l| (l, ink))).collect()
 }
@@ -500,7 +509,7 @@ fn wrap(text: &str, width: i32) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match out.last_mut() {
-            Some(line) if super::super::super::ink::text_width(&format!("{line} {word}")) <= width => {
+            Some(line) if crate::render::overworld::ink::text_width(&format!("{line} {word}")) <= width => {
                 line.push(' ');
                 line.push_str(word);
             }
@@ -518,7 +527,9 @@ mod tests {
 
     #[test]
     fn the_gauges_and_props_draw() {
-        assert!(outcrop(8).solid(12, 12) && outcrop(8).solid(5, 24));
+        let face = stone_pic(StonePic::Face);
+        let drawn = (0..face.h).flat_map(|y| (0..face.w).map(move |x| (x, y))).filter(|&(x, y)| face.solid(x, y)).count();
+        assert!(face.w >= 12 && face.h >= 10 && drawn > 100, "{}x{} {drawn}", face.w, face.h);
         assert!(tub(9).solid(5, 8));
         assert!(tracing_floor().solid(3, 3));
         assert!(stone().solid(4, 2));

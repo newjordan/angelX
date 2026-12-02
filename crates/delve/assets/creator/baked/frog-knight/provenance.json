@@ -26,14 +26,14 @@
     "strike": "attack[8]"
   },
   "written": {
-    "library-v1-attack-strip.png": "9a02ade4d9dc82f72dc2b9b6faffd90895188d502f5a3bee2b2d3688c0d9f905",
-    "library-v1-idle-strip.png": "5adb2dbefd84e3df0c4561906eaee756af71a1ff6d44f73daca8d6d21879545f",
-    "library-v1-rest.png": "2dbd9d86410df81aa0481bc8fd5193e1499f09e7946f7f6612aa9f7699b8f3fa",
-    "library-v1-strike.png": "15033bfb361a8d56b0bd08e75a00d029cf54def4416b08ab7adac37eb2fc0de6",
-    "library-v1-walk-east-strip.png": "2ddcac9b3b10a2a8f3f0ce469e9161584114c99a6605cf9ae3fc2e9bf3b534c2",
-    "library-v1-walk-south-strip.png": "d01b19c505612d92364b72ad329a3281f6099958ad94e0613926de4b081ebc44",
-    "library-v1-ways.png": "ab957dc9302406e07f5105a8eed66f868ea21118cc7f1bb359517c3bdb608bff",
-    "library-v1-windup.png": "6c2768550cc1d79947101a1e41926a3415c6aded3c8ffa36a9f317f28c44e6ad"
+    "library-v1-attack-strip.png": "2848f0013c24e2483068449e7d3832fe2a644ec9e570e68c95641b07e029413a",
+    "library-v1-idle-strip.png": "8d8cdef28f71b245fb35163aa39f2fb873a335d2eac50c628e9b31c8651f6b32",
+    "library-v1-rest.png": "5e9dc77bffe5badf4e95f34d8340ed48d4d3351ef8a934523b9b06a269acc850",
+    "library-v1-strike.png": "d4487a6c1838d80d86a0a76725de40273a31be03acf3e80d8b09fc1bf1f4276b",
+    "library-v1-walk-east-strip.png": "699ab5199f79ca9f483c8dd358416a3d37e10aa76dc055bf7ce4cc7b3e8777c6",
+    "library-v1-walk-south-strip.png": "f624eb9e62c582a24b0987f58bfe59a0bc366444f1124cc30f69bca0984aaf73",
+    "library-v1-ways.png": "860bba3e6a2bc80d57a3f3fb85f5bcfe4cd24380cfb086d53bfeeb3f01578e0c",
+    "library-v1-windup.png": "5f2d85e483bf57e7bbcf4c5b71c63a360b8297ff483e7e0beb9f10f4c76fec05"
   },
   "unregistered": true,
   "ways": {

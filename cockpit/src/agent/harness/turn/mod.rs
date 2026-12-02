@@ -7,6 +7,7 @@ mod classify;
 mod competition;
 mod dispatch;
 mod effort_leg;
+mod number_sweep;
 mod provider_failure;
 mod silence_guard;
 mod reasoning;
@@ -117,6 +118,7 @@ pub(crate) enum TurnStopReason {
     CaptureFailure,
     CheckpointFailure,
     ProviderError,
+    Declined,
     NeedsPro,
 }
 
@@ -132,6 +134,7 @@ impl TurnStopReason {
             Self::CaptureFailure => "capture_failure",
             Self::CheckpointFailure => "checkpoint_failure",
             Self::ProviderError => "provider_error",
+            Self::Declined => "declined",
             Self::NeedsPro => "needs_pro",
         }
     }
@@ -169,7 +172,8 @@ impl TurnStopReason {
             Self::ExecutionBlocked
             | Self::CaptureFailure
             | Self::CheckpointFailure
-            | Self::ProviderError => flags(false, false, false),
+            | Self::ProviderError
+            | Self::Declined => flags(false, false, false),
             Self::IdleTimeout => None,
         }
     }
@@ -1351,17 +1355,19 @@ fn run_turn_tiered(
     let mut loops = book::l_loops::Loops::from_env();
     let toolcall_scavenge = env_flag("ANGEL_TOOLCALL_SCAVENGE", false);
     let history_cap = env_usize("ANGEL_HISTORY_MAX_MSGS", 0);
+    let context_budget = env_usize("ANGEL_CONTEXT_BUDGET_TOKENS", 0);
+    let compact_keep = env_usize("ANGEL_COMPACT_KEEP_RECENT", 12).max(2);
+    let compact_keep_token_target = env_usize("ANGEL_COMPACT_KEEP_RECENT_TOKENS", 20_000);
+    let mut effective_budget = compaction_budget(club, context_budget);
     let rolling_rewrite_hops = if std::env::var_os("ANGEL_ROLLING_REWRITE_HOPS").is_none()
-        && club.provider_compaction_budget().is_some()
+        && (club.provider_compaction_budget().is_some()
+            || effective_budget == 0
+            || club.prompt_cache_capable())
     {
         0
     } else {
         env_usize("ANGEL_ROLLING_REWRITE_HOPS", 12)
     };
-    let context_budget = env_usize("ANGEL_CONTEXT_BUDGET_TOKENS", 0);
-    let compact_keep = env_usize("ANGEL_COMPACT_KEEP_RECENT", 12).max(2);
-    let compact_keep_token_target = env_usize("ANGEL_COMPACT_KEEP_RECENT_TOKENS", 20_000);
-    let mut effective_budget = compaction_budget(club, context_budget);
     let mut compact_keep_tokens = if compact_keep_token_target == 0 {
         0
     } else {
@@ -1391,15 +1397,21 @@ fn run_turn_tiered(
     let hooks = Hooks::load();
     let action_capsule_mode = mode_for(registry);
     let turn_start = std::time::Instant::now();
-    let _request_wall = (turn_budget > 0).then(|| {
+    let mut next_clock_checkpoint_idx = 0usize;
+    let mut workspace_mutated_seen = false;
+    let request_wall_secs = request_wall_secs_for(turn_budget);
+    let _request_wall = (request_wall_secs > 0).then(|| {
         super::formation_budget::RequestWallScope::enter(
-            turn_start + std::time::Duration::from_secs(turn_budget as u64),
+            turn_start + std::time::Duration::from_secs(request_wall_secs as u64),
         )
     });
     let mut timing = TaskTimingAccumulator::default();
     let _background_scope = timing.background.enter(turn_start);
     let turn_deadline = (turn_budget > 0)
         .then(|| turn_start.checked_add(Duration::from_secs(turn_budget as u64)))
+        .flatten();
+    let request_wall_deadline = (request_wall_secs > 0)
+        .then(|| turn_start.checked_add(Duration::from_secs(request_wall_secs as u64)))
         .flatten();
     crate::agent::harness::trajectory::reset_first_action();
     crate::agent::turn::phase::mark("trajectory_reset");
@@ -1476,18 +1488,23 @@ fn run_turn_tiered(
     let glm_last_hop_answered = std::cell::Cell::new(false);
     let mut green_verify_achieved = false;
     let mut green_verify_nudge_emitted = false;
-    let post_edit_review = book::d3456_advisories::post_edit_review_enabled();
+    let book_cues_enabled = env_flag("ANGEL_BOOK_CUES", true);
+    let post_edit_review = book_cues_enabled && book::d3456_advisories::post_edit_review_enabled();
     let mut post_edit_logic_reviewed = false;
     let mut weak_verification_pending = false;
     let mut weak_verification_told = false;
     let mut mutation_thrash = book::d3456_advisories::MutationThrash::default();
     let mut peripheral_fanout = book::d3456_advisories::PeripheralFanout::default();
-    let first_write_limit = book::d3456_advisories::first_write_limit();
-    let no_edit_guard = book::d3456_advisories::no_edit_guard_armed();
+    let first_write_limit = if book_cues_enabled {
+        book::d3456_advisories::first_write_limit()
+    } else {
+        0
+    };
+    let no_edit_guard = book_cues_enabled && book::d3456_advisories::no_edit_guard_armed();
     let mut prewrite_calls = 0usize;
     let mut first_write_attempted = false;
     let mut first_write_nudge_emitted = false;
-    let final_mile_hops = if research_turn {
+    let final_mile_hops = if research_turn || !book_cues_enabled {
         0
     } else {
         env_usize(
@@ -1514,6 +1531,7 @@ fn run_turn_tiered(
     let mut failed_checks = 0usize;
     let mut red_seen = effort_leg::RedSeen::default();
     let mut silence = silence_guard::SilenceGuard::default();
+    let mut number_sweep = number_sweep::NumberSweep::default();
     let task_wall_secs = if turn_budget > 0 {
         turn_budget
     } else {
@@ -1577,6 +1595,7 @@ fn run_turn_tiered(
     let mut cached_tool_schema_tokens = estimate_tool_tokens(&defs);
     let mut hist_tokens = HistoryTokenRoll::default();
     hist_tokens.recompute(history);
+    let mut last_provider_input: Option<(usize, usize)> = None;
     let write_exp = |stop: &str,
                      ok: bool,
                      hop: usize,
@@ -2190,19 +2209,25 @@ fn run_turn_tiered(
                 .iter()
                 .any(|b| matches!(*b, "compaction splice" | "history prune"));
         let hist_tok = if history_rewritten {
+            last_provider_input = None;
             hist_tokens.recompute(history)
         } else {
             hist_tokens.observe(history)
         };
+        let prompt_tok = match last_provider_input {
+            Some((reported, anchor_len)) if anchor_len <= history.len() => {
+                reported.saturating_add(estimate_tokens_without_replay(&history[anchor_len..]))
+            }
+            _ => hist_tok.saturating_add(cached_tool_schema_tokens),
+        };
         let bg_defer = crate::agent::compaction::sync_compaction_uses_model()
             && bg_owner
             && bg_compact_inflight(registry)
-            && hist_tok + cached_tool_schema_tokens
-                <= effective_budget.saturating_add(effective_budget / 10);
+            && prompt_tok <= effective_budget.saturating_add(effective_budget / 10);
         if cache_stable
             && !bg_defer
             && effective_budget > 0
-            && hist_tok + cached_tool_schema_tokens > effective_budget
+            && prompt_tok > effective_budget
         {
             let aged = age_tool_results_at_boundary(history);
             aged_inspection_results.set(aged_inspection_results.get().saturating_add(aged.results));
@@ -2213,20 +2238,27 @@ fn run_turn_tiered(
             );
             if aged.results > 0 || aged.excerpts_dropped > 0 {
                 hop_breakers.push("tool-aging boundary");
+                last_provider_input = None;
                 hist_tokens.recompute(history);
                 deferred_rewrite_hops.set(0);
             }
         }
-        let compaction_used = estimate_tokens(history) + estimate_tool_tokens(&defs);
+        let compaction_used = match last_provider_input {
+            Some((reported, anchor_len)) if anchor_len <= history.len() => {
+                reported.saturating_add(estimate_tokens_without_replay(&history[anchor_len..]))
+            }
+            _ => estimate_tokens(history) + estimate_tool_tokens(&defs),
+        };
         let over_budget_for_compaction =
             effective_budget > 0 && compaction_used > effective_budget;
         let model_compaction_requested = crate::agent::compaction::sync_compaction_uses_model();
         if !bg_defer && !over_budget_for_compaction && !model_compaction_requested {
             crate::agent::harness::compact::speak_cache_budget_lift(events);
         }
+        let mut compacted_this_hop = false;
         if !bg_defer
             && (over_budget_for_compaction || model_compaction_requested)
-            && maybe_compact_for_turn(
+            && maybe_compact_for_turn_with_used(
                 club,
                 history,
                 effective_budget,
@@ -2235,8 +2267,11 @@ fn run_turn_tiered(
                 &defs,
                 registry,
                 events,
+                Some(compaction_used),
             )
         {
+            compacted_this_hop = true;
+            last_provider_input = None;
             hop_breakers.push("sync compaction");
             hist_tokens.recompute(history);
         }
@@ -2244,61 +2279,91 @@ fn run_turn_tiered(
             && rolling_rewrite_hops > 0
             && deferred_rewrite_hops.get() >= rolling_rewrite_hops.max(4);
         let rolling_rewrite_min_tokens = env_usize("ANGEL_ROLLING_REWRITE_MIN_TOKENS", 24_000);
-        let rolling_rewrite_min_tokens = if rolling_rewrite_min_tokens > 0 {
+        let rolling_rewrite_min_tokens = if rolling_rewrite_min_tokens > 0 && effective_budget > 0 {
             rolling_rewrite_min_tokens.min(effective_budget / 6)
         } else {
-            0
+            rolling_rewrite_min_tokens
         };
         let rolling_flush =
             rolling_flush && hist_tok + cached_tool_schema_tokens >= rolling_rewrite_min_tokens;
-        if cache_stable
-            && (rolling_flush
-                || hop_breakers.iter().any(|b| {
-                    matches!(
-                        *b,
-                        "compaction splice" | "sync compaction" | "history prune"
-                    )
-                }))
-        {
-            let aged = age_tool_results_at_boundary(history);
-            let shrunk = maybe_shrink_tool_arguments(history);
-            let deduped = maybe_dedupe_inspection_results(history);
-            aged_inspection_results.set(aged_inspection_results.get().saturating_add(aged.results));
-            aged_inspection_bytes_saved.set(
-                aged_inspection_bytes_saved
-                    .get()
-                    .saturating_add(aged.bytes_saved),
-            );
-            tool_argument_shrinks.set(tool_argument_shrinks.get().saturating_add(shrunk.calls));
-            tool_argument_bytes_saved.set(
-                tool_argument_bytes_saved
-                    .get()
-                    .saturating_add(shrunk.bytes_saved),
-            );
-            duplicate_inspection_results =
-                duplicate_inspection_results.saturating_add(deduped.results);
-            duplicate_inspection_bytes_saved =
-                duplicate_inspection_bytes_saved.saturating_add(deduped.bytes_saved);
-            hist_tokens.recompute(history);
-            deferred_rewrite_hops.set(0);
-            if rolling_flush {
-                hop_breakers.push("rolling boundary flush");
+        let boundary_already_broken = hop_breakers.iter().any(|b| {
+            matches!(
+                *b,
+                "compaction splice" | "sync compaction" | "history prune"
+            )
+        });
+        if cache_stable && (rolling_flush || boundary_already_broken) {
+            let min_saved_bytes = if boundary_already_broken || rolling_rewrite_min_tokens == 0 {
+                0
+            } else {
+                env_usize("ANGEL_ROLLING_REWRITE_MIN_SAVED_BYTES", 16_384) as u64
+            };
+            let mut candidate = if min_saved_bytes > 0 {
+                Some(history.clone())
+            } else {
+                None
+            };
+            let target_history = candidate.as_mut().unwrap_or(history);
+            let aged = age_tool_results_at_boundary(target_history);
+            let shrunk = maybe_shrink_tool_arguments(target_history);
+            let deduped = maybe_dedupe_inspection_results(target_history);
+            let total_saved = aged
+                .bytes_saved
+                .saturating_add(shrunk.bytes_saved)
+                .saturating_add(deduped.bytes_saved);
+            if total_saved >= min_saved_bytes {
+                if let Some(updated) = candidate {
+                    *history = updated;
+                }
+                aged_inspection_results
+                    .set(aged_inspection_results.get().saturating_add(aged.results));
+                aged_inspection_bytes_saved.set(
+                    aged_inspection_bytes_saved
+                        .get()
+                        .saturating_add(aged.bytes_saved),
+                );
+                tool_argument_shrinks
+                    .set(tool_argument_shrinks.get().saturating_add(shrunk.calls));
+                tool_argument_bytes_saved.set(
+                    tool_argument_bytes_saved
+                        .get()
+                        .saturating_add(shrunk.bytes_saved),
+                );
+                duplicate_inspection_results =
+                    duplicate_inspection_results.saturating_add(deduped.results);
+                duplicate_inspection_bytes_saved =
+                    duplicate_inspection_bytes_saved.saturating_add(deduped.bytes_saved);
+                last_provider_input = None;
+                hist_tokens.recompute(history);
+                deferred_rewrite_hops.set(0);
+                if rolling_flush {
+                    hop_breakers.push("rolling boundary flush");
+                }
+            } else {
+                deferred_rewrite_hops.set(0);
             }
         }
-        let context_fit = if over_budget_for_compaction {
+        let context_fit = if over_budget_for_compaction && !compacted_this_hop {
             fit_tool_results_to_budget(history, effective_budget, &defs)
         } else {
             0
         };
         if context_fit > 0 {
             hop_breakers.push("context-fit trim");
+            last_provider_input = None;
             hist_tokens.recompute(history);
             let _ = events.send(TurnEvent::Notice(format!(
                 "trimmed {context_fit} recent tool result(s) to fit the active context window"
             )));
         } else if !infeasible_context_notice_sent
+            && !compacted_this_hop
             && effective_budget > 0
-            && hist_tokens.observe(history) + cached_tool_schema_tokens > effective_budget
+            && match last_provider_input {
+                Some((reported, anchor_len)) if anchor_len <= history.len() => {
+                    reported.saturating_add(estimate_tokens_without_replay(&history[anchor_len..]))
+                }
+                _ => hist_tokens.observe(history).saturating_add(cached_tool_schema_tokens),
+            } > effective_budget
         {
             infeasible_context_notice_sent = true;
             let _ = events.send(TurnEvent::Notice(format!(
@@ -2328,10 +2393,16 @@ fn run_turn_tiered(
             deliver_job_completions(registry, history, events);
         }
         let hist_tok = hist_tokens.observe(history);
+        let gauge_used = match last_provider_input {
+            Some((reported, anchor_len)) if anchor_len <= history.len() => {
+                reported.saturating_add(estimate_tokens_without_replay(&history[anchor_len..]))
+            }
+            _ => hist_tok.saturating_add(cached_tool_schema_tokens),
+        };
         registry
             .gauge
             .used_tokens
-            .store(hist_tok + cached_tool_schema_tokens, Ordering::Relaxed);
+            .store(gauge_used, Ordering::Relaxed);
         registry
             .gauge
             .budget_tokens
@@ -2366,6 +2437,9 @@ fn run_turn_tiered(
             )));
         }
         let mut provider_attempt = 0usize;
+        const MAX_RESERVATION_CORRECTIONS: usize = 6;
+        let mut reservation_corrections = 0usize;
+        let mut last_reservation: Option<crate::agent::club::ReservationRefusal> = None;
         let mut empty_reply_noted = false;
         let output_cap_notes = std::cell::Cell::new(0usize);
         let notes_workspace = registry.current_workspace().to_path_buf();
@@ -2384,13 +2458,24 @@ fn run_turn_tiered(
                 } else {
                     return;
                 }
-                let mut note = book::warpath(
-                    &notes_workspace,
-                    &[book::Raise::new(route, error.to_string())],
-                );
-                if route != book::x_execution::EMPTY {
-                    note.push_str(&format!("\n({error})"));
-                }
+                let note = if book_cues_enabled {
+                    let mut note = book::warpath(
+                        &notes_workspace,
+                        &[book::Raise::new(route, error.to_string())],
+                    );
+                    if route != book::x_execution::EMPTY {
+                        note.push_str(&format!("\n({error})"));
+                    }
+                    note
+                } else if route == book::x_execution::EMPTY {
+                    "Your previous reply was empty. Continue with a concrete tool call or response."
+                        .to_string()
+                } else {
+                    format!(
+                        "Your previous response reached the output token cap before completing ({error}). \
+                         Continue concisely in smaller steps (for example, write notes or one focused file per turn)."
+                    )
+                };
                 history.push(ChatMsg::harness(note));
             };
         crate::agent::turn::phase::mark("context_assembled");
@@ -2411,7 +2496,11 @@ fn run_turn_tiered(
             }
             let calibration = crate::agent::club::model_defaults::pin_request();
             let before_advice = history.len();
-            let handoff = book_continuity.prepare(history, &club.resolved_route_identity());
+            let handoff = if book_cues_enabled {
+                book_continuity.prepare(history, &club.resolved_route_identity())
+            } else {
+                false
+            };
             live_research.poll(registry.current_workspace(), history, handoff);
             if let Some(notice) = registry
                 .rl()
@@ -2492,6 +2581,7 @@ fn run_turn_tiered(
                         None
                     }
                 };
+            let hop_input_before = club.token_usage().map(|u| u.total_input);
             let hop_cache_before = hop_cache_ledger.then(|| {
                 (
                     club.cache_usage(),
@@ -2529,7 +2619,7 @@ fn run_turn_tiered(
             let mut provider_not_started = false;
             let _ledger = book::connect::enter(registry.current_workspace());
             let retained_before = club.truncation_usage().retained_partials;
-            let result = with_turn_deadline_cancel(cancel, turn_deadline, |effective_cancel| {
+            let result = with_turn_deadline_cancel(cancel, request_wall_deadline, |effective_cancel| {
                 crate::agent::turn::phase::mark("bind_run_identity");
                 club.bind_run_identity(effective_effort.as_deref())?;
                 if effective_cancel.load(Ordering::Acquire)
@@ -2684,6 +2774,14 @@ fn run_turn_tiered(
                         record_rollout_error!("policy response", error);
                     }
                     drop(calibration);
+                    if let (Some(before_in), Some(usage)) = (hop_input_before, club.token_usage()) {
+                        let hop_in = usage.total_input.saturating_sub(before_in);
+                        if hop_in > 0 {
+                            let anchored = hop_in.saturating_add(usage.last_reasoning);
+                            last_provider_input =
+                                Some((usize::try_from(anchored).unwrap_or(usize::MAX), history.len()));
+                        }
+                    }
                     if let Some((cache_snap, input_snap)) = hop_cache_before {
                         let cache_now = club.cache_usage();
                         let input_now = club
@@ -2773,10 +2871,75 @@ fn run_turn_tiered(
                     {
                         request_overflows.set(request_overflows.get().saturating_add(1));
                     }
+                    let reservation_refused =
+                        crate::agent::club::error_indicates_reservation_exceeds(&err);
+                    if reservation_refused
+                        && !emitted_answer
+                        && !incomplete_stream
+                        && !cancel.load(Ordering::Relaxed)
+                    {
+                        let refusal = crate::agent::club::reservation_refusal(&err);
+                        let shrinking = match (&refusal, &last_reservation) {
+                            (Some(now), Some(earlier)) => now.smaller_than(earlier),
+                            _ => true,
+                        };
+                        if shrinking && reservation_corrections < MAX_RESERVATION_CORRECTIONS {
+                            let before = context_tokens(history, &defs);
+                            let target = refusal
+                                .as_ref()
+                                .map_or(before / 2, |refusal| refusal.context_budget(before))
+                                .max(256);
+                            let mut after = before;
+                            if target < before {
+                                compact_for_reservation_local(
+                                    history,
+                                    target,
+                                    compact_keep,
+                                    compact_keep_token_target.min(target / 2),
+                                    &defs,
+                                    registry,
+                                    events,
+                                );
+                                after = context_tokens(history, &defs);
+                                if after < before {
+                                    if effective_budget > 0 {
+                                        effective_budget = effective_budget.min(target);
+                                        compact_keep_tokens = if compact_keep_token_target == 0 {
+                                            0
+                                        } else {
+                                            compact_keep_token_target.min(effective_budget / 2)
+                                        };
+                                    }
+                                    hop_breakers.push("reservation compaction");
+                                }
+                            }
+                            if after < before
+                                || crate::agent::club::error_notes_lower_output_limit(&err)
+                            {
+                                reservation_corrections += 1;
+                                if emitted_reasoning {
+                                    let _ = events.send(TurnEvent::SuppressPartial);
+                                }
+                                let amounts =
+                                    refusal.as_ref().map_or_else(String::new, |refusal| {
+                                        format!(
+                                            " ({:.4} needed held, {:.4} available)",
+                                            refusal.required, refusal.available
+                                        )
+                                    });
+                                let _ = events.send(TurnEvent::Notice(format!(
+                                    "the gateway would not hold credit for this request{amounts}; made the request smaller before asking again (conversation {before} → {after} estimated tokens, correction {reservation_corrections}/{MAX_RESERVATION_CORRECTIONS})"
+                                )));
+                                last_reservation = refusal;
+                                continue;
+                            }
+                        }
+                    }
                     if !emitted_answer
                         && !incomplete_stream
                         && !cancel.load(Ordering::Relaxed)
                         && context_overflow
+                        && !reservation_refused
                         && overflow_recoveries < max_overflow_recoveries
                         && effective_budget > 0
                     {
@@ -2802,6 +2965,7 @@ fn run_turn_tiered(
                             } else {
                                 compact_keep_token_target.min(effective_budget / 2)
                             };
+                            last_provider_input = None;
                             hop_breakers.push("overflow compaction");
                             overflow_recoveries += 1;
                             if emitted_reasoning {
@@ -2819,6 +2983,7 @@ fn run_turn_tiered(
                         && !cancel.load(Ordering::Relaxed)
                         && session_recoveries < session_recovery_budget
                         && !is_permanent_provider_error(&err)
+                        && !reservation_refused
                         && let Some((fault, note)) = recover_session(
                             club,
                             registry,
@@ -2898,9 +3063,13 @@ fn run_turn_tiered(
                         leg_source,
                         leg_digest,
                     );
-                    crate::agent::harness::trajectory::note_stop_reason(
-                        TurnStopReason::ProviderError,
-                    );
+                    let stop_reason =
+                        if crate::agent::club::error_indicates_refusal(&err) {
+                            TurnStopReason::Declined
+                        } else {
+                            TurnStopReason::ProviderError
+                        };
+                    crate::agent::harness::trajectory::note_stop_reason(stop_reason);
                     log_trajectory(club, history, "", hop, false, None);
                     eprintln!(
                         "[turn] {} provider call failed on hop {hop} after {} retry attempt(s): {err}{}",
@@ -2923,6 +3092,12 @@ fn run_turn_tiered(
                     );
                     let retry_disposition = if stop_after_session_recovery {
                         "not retried: the long-session recovery latch owned this fault".to_string()
+                    } else if reservation_refused {
+                        format!(
+                            "not sent again: the gateway will not hold credit for this request \
+                             and it could not be made smaller ({reservation_corrections} \
+                             correction(s) tried)"
+                        )
                     } else if is_permanent_provider_error(&err) {
                         "not retried: permanent provider error (authentication, configuration, \
                          or exhausted quota)"
@@ -2953,7 +3128,7 @@ fn run_turn_tiered(
                     observed_failure!(
                         TurnFailure::new(
                             format!("{err}; {retry_disposition}{}", leg_note(&failure.leg)),
-                            TurnStopReason::ProviderError,
+                            stop_reason,
                             hop,
                         ),
                         "provider_error"
@@ -3323,12 +3498,14 @@ fn run_turn_tiered(
                         continue;
                     }
                 }
-                if let Some((cells, shown)) = checkpoint.engage_with(
-                    registry.current_workspace(),
-                    &stop_facts,
-                    left.is_some(),
-                    !mutation_seen && !workspace_changed,
-                ) {
+                if book_cues_enabled
+                    && let Some((cells, shown)) = checkpoint.engage_with(
+                        registry.current_workspace(),
+                        &stop_facts,
+                        left.is_some(),
+                        !mutation_seen && !workspace_changed,
+                    )
+                {
                     crate::agent::harness::trajectory::note_hop_stamps(
                         &shown.iter().map(|raise| raise.route).collect::<Vec<_>>(),
                     );
@@ -3416,7 +3593,9 @@ fn run_turn_tiered(
                 observed_outcome!(TurnOutcome::answer(answer, hop), "answer");
             }
             crate::agent::club::ClubReply::Calls(mut calls) => {
-                super::task_mode::append_test_after_write(&mut calls, hop);
+                if registry.has_tool("run_tests") {
+                    super::task_mode::append_test_after_write(&mut calls, hop);
+                }
                 let mut raised: Vec<book::Raise> = Vec::new();
                 cues.observe_calls(calls.iter().map(|call| call.name.as_str()));
                 if let Some(origin) = research_origin.as_deref() {
@@ -3430,7 +3609,10 @@ fn run_turn_tiered(
                 }
                 let private_reasoning = crate::agent::club::take_pending_tool_reasoning();
                 let tool_content = crate::agent::club::take_pending_tool_content();
-                let silence_note = silence.observe(tool_content.as_deref(), &calls);
+                let reasoned = private_reasoning
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty());
+                let silence_note = silence.observe(tool_content.as_deref(), &calls, reasoned);
                 let responses_replay = crate::agent::club::take_pending_responses_replay();
                 let repaired_call_ids = normalize_tool_call_ids(&mut calls, history, hop);
                 if repaired_call_ids > 0 {
@@ -3750,6 +3932,12 @@ fn run_turn_tiered(
                                 && !classify::is_red_test_shell_run(call, result)
                         });
                 let error_streak = errors.observe(all_errored);
+                let sweep_note = number_sweep.observe(
+                    calls
+                        .iter()
+                        .zip(results.iter())
+                        .map(|(call, (_, _, outcome))| (call, outcome.execution)),
+                );
                 for (result, _, outcome) in results.iter() {
                     timing.note_tool_result(
                         !matches!(
@@ -4129,6 +4317,8 @@ fn run_turn_tiered(
                     {
                         raised.push(raise);
                     }
+                    let (result, native_media) =
+                        crate::agent::tools::vision::take_native_tool_media(result);
                     let capped = cap_tool_output_owned(result, ctx_window);
                     let identity = inspection_identity_for_offload(call, &capped);
                     let digest_body = (digesting.len() < super::compactor::per_hop()
@@ -4158,15 +4348,43 @@ fn run_turn_tiered(
                         .flatten();
                     let handoff = super::compactor::handoff_job(&off.content)
                         .map(|job| (job, off.content.clone(), call.name.clone()));
-                    history.push(
-                        ChatMsg::tool(call_id, off.content)
-                            .with_tool_receipt(call, tool_outcome)
-                            .with_routing_receipt(routing)
-                            .with_verified_workspace(
-                                registry.current_workspace(),
-                                history[call_history_index].tool_calls.len() == 1,
-                            ),
-                    );
+                    let mut tool_msg = ChatMsg::tool(call_id, off.content)
+                        .with_tool_receipt(call, tool_outcome)
+                        .with_routing_receipt(routing)
+                        .with_verified_workspace(
+                            registry.current_workspace(),
+                            history[call_history_index].tool_calls.len() == 1,
+                        );
+                    let had_native_media = !native_media.is_empty();
+                    if had_native_media {
+                        tool_msg.attachments = native_media.into();
+                    }
+                    history.push(tool_msg);
+                    if had_native_media {
+                        let max_images = std::env::var("ANGEL_VISION_NATIVE_MAX_IMAGES")
+                            .ok()
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if max_images > 0 {
+                            let mut total_images: usize = history
+                                .iter()
+                                .filter(|m| m.role == ChatRole::Tool)
+                                .map(|m| m.attachments.len())
+                                .sum();
+                            if total_images > max_images {
+                                for msg in history.iter_mut() {
+                                    if total_images <= max_images {
+                                        break;
+                                    }
+                                    if msg.role == ChatRole::Tool && !msg.attachments.is_empty() {
+                                        total_images =
+                                            total_images.saturating_sub(msg.attachments.len());
+                                        msg.attachments = std::sync::Arc::from([]);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if off.offloaded
                         && let (Some((named, body)), Some(Some(helper))) = (digest_body, &compactor)
                     {
@@ -4256,6 +4474,16 @@ fn run_turn_tiered(
                             .is_some_and(|after| before != after)
                     });
                 crate::agent::harness::trajectory::note_progress_hop(progress_mutated);
+                workspace_mutated_seen |= mutation_seen || progress_mutated;
+                if let Some(clock_note) = super::task_mode::elapsed_clock_checkpoint_note(
+                    turn_start.elapsed().as_secs(),
+                    workspace_mutated_seen,
+                    &mut next_clock_checkpoint_idx,
+                ) {
+                    let _ = events.send(TurnEvent::Notice(clock_note.clone()));
+                    let updated = format!("{}\n\n{clock_note}", history[last_tool_index].content);
+                    history[last_tool_index].content = updated.into();
+                }
                 {
                     let missing_paths = super::sentinel::missing_artifact_paths(
                         &sentinel_artifacts,
@@ -4375,12 +4603,12 @@ fn run_turn_tiered(
                         (Some(before), Some(after)) => before != after,
                         _ => successful_mutation_this_hop,
                     };
-                if weak_verification_pending && !weak_verification_told {
+                if book_cues_enabled && weak_verification_pending && !weak_verification_told {
                     weak_verification_told = true;
                     raised.push(book::Raise::new(book::d3456_advisories::WEAK, None));
                 }
                 weak_verification_pending = false;
-                if green_verify_achieved && !green_verify_nudge_emitted {
+                if book_cues_enabled && green_verify_achieved && !green_verify_nudge_emitted {
                     green_verify_nudge_emitted = true;
                     raised.push(book::Raise::new(
                         if competition {
@@ -4531,8 +4759,10 @@ fn run_turn_tiered(
                         }
                     }
                 }
-                raised.extend(error_streak);
-                raised.extend(cues.take());
+                if book_cues_enabled {
+                    raised.extend(error_streak);
+                    raised.extend(cues.take());
+                }
                 loops.latch(&mut raised, progress_mutated);
                 raised.retain(book::Raise::available);
                 for raise in &raised {
@@ -4542,7 +4772,10 @@ fn run_turn_tiered(
                         loop_facts.push(raise.clone());
                     }
                 }
-                if !raised.is_empty() && history[last_tool_index].role == ChatRole::Tool {
+                if book_cues_enabled
+                    && !raised.is_empty()
+                    && history[last_tool_index].role == ChatRole::Tool
+                {
                     let (looped, rest): (Vec<_>, Vec<_>) = raised
                         .iter()
                         .cloned()
@@ -4596,6 +4829,11 @@ fn run_turn_tiered(
                     let _ = events.send(TurnEvent::Notice(note.clone()));
                     history.push(ChatMsg::harness(note));
                 }
+                if let Some(note) = sweep_note {
+                    crate::agent::harness::trajectory::note_escalation(hop, "number-sweep");
+                    let _ = events.send(TurnEvent::Notice(note.clone()));
+                    history.push(ChatMsg::harness(note));
+                }
             }
         }
     }
@@ -4605,14 +4843,63 @@ pub(crate) fn configured_turn_deadline_secs() -> usize {
     env_usize("ANGEL_TURN_DEADLINE_SECS", 0)
 }
 
+pub(crate) fn deadline_epoch_remaining_secs() -> Option<usize> {
+    let epoch = std::env::var("ANGEL_DEADLINE_EPOCH")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)?;
+    let margin = std::env::var("ANGEL_DEADLINE_MARGIN_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(30);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let remaining = epoch.saturating_sub(now).saturating_sub(margin);
+    Some(usize::try_from(remaining).unwrap_or(usize::MAX))
+}
+
 pub(crate) fn configured_turn_deadline_secs_for(competition: bool) -> usize {
-    if std::env::var_os("ANGEL_TURN_DEADLINE_SECS").is_some() {
-        return env_usize("ANGEL_TURN_DEADLINE_SECS", 0);
+    let base = if std::env::var_os("ANGEL_TURN_DEADLINE_SECS").is_some() {
+        env_usize("ANGEL_TURN_DEADLINE_SECS", 0)
+    } else if competition && std::env::var_os("ANGEL_COMPETITION_TURN_DEADLINE_SECS").is_some() {
+        env_usize("ANGEL_COMPETITION_TURN_DEADLINE_SECS", 0)
+    } else {
+        0
+    };
+    match deadline_epoch_remaining_secs() {
+        Some(rem) => {
+            let cap = rem.max(1);
+            if base == 0 { cap } else { base.min(cap) }
+        }
+        None => base,
     }
-    if competition && std::env::var_os("ANGEL_COMPETITION_TURN_DEADLINE_SECS").is_some() {
-        return env_usize("ANGEL_COMPETITION_TURN_DEADLINE_SECS", 0);
+}
+
+pub(crate) fn request_wall_secs_for(turn_budget: usize) -> usize {
+    if turn_budget == 0 {
+        return 0;
     }
-    0
+    let Some(epoch) = std::env::var("ANGEL_DEADLINE_EPOCH")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+    else {
+        return turn_budget;
+    };
+    let drain_floor = std::env::var("ANGEL_DEADLINE_DRAIN_FLOOR_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(15);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let hard_rem = usize::try_from(epoch.saturating_sub(now).saturating_sub(drain_floor))
+        .unwrap_or(usize::MAX)
+        .max(1);
+    turn_budget.max(hard_rem)
 }
 
 fn last_user_task(history: &[ChatMsg]) -> String {

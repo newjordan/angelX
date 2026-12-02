@@ -18,8 +18,9 @@ mod live;
 mod bard_stream;
 
 pub const VOICE_LEVEL: f32 = SFX_LEVEL;
-const MUSIC_LEVEL: f32 = 0.15;
+const MUSIC_LEVEL: f32 = 0.48;
 const SFX_LEVEL: f32 = 0.5;
+const BARD_LEVEL: f32 = 0.82;
 const MAX_AT_ONCE: usize = 5;
 const SFX_BYTES_PER_SECOND: f32 = 12_000.0;
 
@@ -360,7 +361,7 @@ impl Audio {
         if !cfg!(any(test, feature = "testing"))
             && angel_delve::rules::bard::is_slice(name)
             && let Some(dir) = self.dir().map(|d| d.join("sfx"))
-            && bard_stream::heard(&dir, name, SFX_LEVEL, now)
+            && bard_stream::heard(&dir, name, BARD_LEVEL, now)
         {
             self.last.insert(name, now);
             self.played += 1;
@@ -383,7 +384,13 @@ impl Audio {
             .push(now + Duration::from_secs_f32(seconds.min(2.0)));
         self.played += 1;
         if let Some(file) = file.filter(|f| f.is_file()) {
-            let level = if is_voice(name) { self.voices.level } else { SFX_LEVEL };
+            let level = if song {
+                BARD_LEVEL
+            } else if is_voice(name) {
+                self.voices.level
+            } else {
+                SFX_LEVEL
+            };
             play_once(&file, level);
         }
     }

@@ -2135,6 +2135,51 @@ fn a_provider_retry_veto_is_sent_once() {
 }
 
 #[test]
+fn a_full_provider_queue_is_retried_through_the_veto() {
+    let _guard = crate::tests::env_lock();
+    let _retries = EnvGuard::set("ANGEL_HTTP_RETRIES", "1");
+    let _rate_retries = EnvGuard::set("ANGEL_HTTP_RATELIMIT_RETRIES", "1");
+    let _queue_retries = EnvGuard::set("ANGEL_HTTP_QUEUE_RETRIES", "3");
+    let _backoff = EnvGuard::set("ANGEL_HTTP_BACKOFF_MS", "1");
+    let _rate_backoff = EnvGuard::set("ANGEL_HTTP_RATELIMIT_BACKOFF_MS", "1");
+    // Cerebras' answer while its serving queue is full: a 429 that also says
+    // "do not retry", though the same bytes are served once the queue drains.
+    let queue_full = {
+        let body = r#"{"message":"We're experiencing high traffic right now! Please try again soon.","type":"too_many_requests_error","param":"queue","code":"queue_exceeded"}"#;
+        format!(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nx-should-retry: false\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let served = concat!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    )
+    .to_string();
+
+    // The queue drains after two full answers; the third send is served.
+    let (base, requests, handle) =
+        serve_seq(vec![queue_full.clone(), queue_full.clone(), served]);
+    let club = HttpClub::new("cerebras", base, "fixture", None);
+    let reply = stream_once(&club, &AtomicBool::new(false));
+    handle.join().unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 3, "{reply:?}");
+    assert!(reply.is_ok(), "{reply:?}");
+
+    // The queue never drains: the queue budget (3 retries) runs out and the
+    // error carries no veto marker, so the turn may still try again.
+    let (base, requests, handle) = serve_seq(vec![queue_full; 5]);
+    let club = HttpClub::new("cerebras", base, "fixture", None);
+    let error = stream_once(&club, &AtomicBool::new(false)).expect_err("queue stays full");
+    handle.join().unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 4, "{error}");
+    assert!(error.starts_with("HTTP 429: "), "{error}");
+    assert!(!error.contains(PROVIDER_RETRY_VETO), "{error}");
+}
+
+#[test]
 fn only_a_rejected_certificate_is_a_permanent_transport_failure() {
     for error in [
         "https://api.x.ai/v1/chat/completions: Connection Failed: tls connection init failed: invalid peer certificate: UnknownIssuer",

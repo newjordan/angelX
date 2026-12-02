@@ -84,7 +84,7 @@
       "half_cell_coverage": 35,
       "opaque_pixels": 524,
       "piece": 10,
-      "sha256": "413f607c46fb9a1654e67e6b416b4e26342d6bef5459566ac43ed9c4cfcb9bc1",
+      "sha256": "cf2d09c3c303c4b23fee745be62690b375941eddd9a4af247260262959abd5fc",
       "source_scale": 0.100418410041841,
       "state": "gate"
     },
@@ -103,7 +103,7 @@
       "half_cell_coverage": 35,
       "opaque_pixels": 498,
       "piece": 0,
-      "sha256": "5826a9514e4f7230f5680104f92e8c44ddce934f4c7881590a65d24562a85a4d",
+      "sha256": "8ab113dad4864df2d2c84668f748e19f1678c153ba2e9a83315f4e63029e6b83",
       "source_scale": 0.09716599190283401,
       "state": "gate"
     },
@@ -122,7 +122,7 @@
       "half_cell_coverage": 35,
       "opaque_pixels": 502,
       "piece": 9,
-      "sha256": "3c1f4c595ce5d044927157aa9c5019a2a254e5acd37943f91198caf107782835",
+      "sha256": "4cfcbf49c7cd5c25c6d87dee94f591e24d8a233e4ce68e4b9f734c1249ed1406",
       "source_scale": 0.08823529411764706,
       "state": "gate"
     },
@@ -141,7 +141,7 @@
       "half_cell_coverage": 34,
       "opaque_pixels": 488,
       "piece": 1,
-      "sha256": "dc408316472f3806750abce7f91d57ddd3f5a59bbafabc8ff02cda2e56afcad2",
+      "sha256": "5f21d64fe1c88fe79320ad19bab47b07c566180a4022dbbdaab4dfcad2ba769c",
       "source_scale": 0.0963855421686747,
       "state": "gate"
     },
@@ -160,7 +160,7 @@
       "half_cell_coverage": 33,
       "opaque_pixels": 495,
       "piece": 2,
-      "sha256": "4c5ca8ba94a3dfdca258e8895f1c35d1243a4d0f0dd3b19a2183653cb2907931",
+      "sha256": "1c6b76882923d7adf7b2e50b7120eacdbe6af73b299b8cacf6896a27c85118b9",
       "source_scale": 0.09561752988047809,
       "state": "gate"
     },
@@ -179,7 +179,7 @@
       "half_cell_coverage": 34,
       "opaque_pixels": 482,
       "piece": 11,
-      "sha256": "5c10162c742a99e13190d2865eb6287809b9e962ba8f9481874f2a228b638b3d",
+      "sha256": "bda381a2da0a0401b579edda82da0ffcd2a81c5491eb02cf3eb5152d469dbf0f",
       "source_scale": 0.09716599190283401,
       "state": "gate"
     },
@@ -293,7 +293,7 @@
       "half_cell_coverage": 34,
       "opaque_pixels": 508,
       "piece": 8,
-      "sha256": "b032dc5e91281304942d4488081635cb7d67c9505d984ac755934fe15f83caeb",
+      "sha256": "5bb8d870f18e0539b1324ef6d026ff4c2bb806d81783b0a0071bd02bc80dd2ca",
       "source_scale": 0.10344827586206896,
       "state": "gate"
     },

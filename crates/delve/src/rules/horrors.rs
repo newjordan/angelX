@@ -235,10 +235,7 @@ impl Run {
         if doings.lures.is_empty() {
             return;
         }
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         for (x, y) in doings.lures {
             for h in self
                 .players

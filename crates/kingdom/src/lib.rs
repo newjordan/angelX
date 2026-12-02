@@ -21,6 +21,7 @@ pub mod books;
 pub mod numbers;
 pub mod goals;
 pub mod seam;
+pub mod bank;
 pub mod pace;
 pub mod first_chain;
 pub mod patterns;

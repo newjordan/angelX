@@ -110,7 +110,7 @@ fn the_company_sits_in_the_tavern_by_calling_and_never_by_name() {
     for kit in knights::COMPANY {
         assert_eq!(alehouse::PATRONS.iter().filter(|p| p.kit == kit.id).count(), 1, "{}", kit.id);
     }
-    assert_eq!(alehouse::PATRONS.len(), knights::COMPANY.len());
+    assert_eq!(alehouse::PATRONS.len(), knights::COMPANY.len() + 1);
     for p in &alehouse::PATRONS {
         if let Some(class) = classes::CLASSES.iter().find(|c| c.kit == p.kit) {
             assert_eq!(p.label, class.name);
@@ -149,7 +149,7 @@ fn the_company_sits_in_the_tavern_by_calling_and_never_by_name() {
 fn e_at_a_patron_makes_you_that_knight() {
     let mut r = start(2);
     r.step(&BTreeMap::new());
-    for (i, p) in alehouse::PATRONS.iter().enumerate().filter(|(i, _)| alehouse::patron_room(*i) == RoomKind::Alehouse) {
+    for (i, p) in alehouse::PATRONS.iter().enumerate().filter(|(i, p)| alehouse::patron_room(*i) == RoomKind::Alehouse && !knights::is_suit(p.kit)) {
         r.alehouse.company_page = (0..COMPANY_PAGES).find(|&page| patron_visible(page, i)).unwrap();
         tap(&mut r, 1, before(p));
         let h = &r.players[&1];
@@ -208,9 +208,11 @@ fn the_keeper_sells_a_potion_a_bomb_and_a_second_wind_for_the_purse() {
     r.step(&BTreeMap::new());
     r.players.get_mut(&1).unwrap().hand.clear();
     r.players.get_mut(&1).unwrap().bombs = 0;
+    r.players.get_mut(&1).unwrap().flask = 0;
     let before = gold(&r, 1);
     hold(&mut r, 1, alehouse::TAPS[0]);
-    assert_eq!(r.players[&1].hand, vec!["potion".to_string()]);
+    assert!(r.players[&1].flask >= crate::rules::flask::POUR, "{}", r.players[&1].flask);
+    assert!(r.players[&1].hand.is_empty());
     assert_eq!(gold(&r, 1), before - alehouse::POURS[0].price);
     hold(&mut r, 1, alehouse::TAPS[1]);
     assert_eq!(r.players[&1].bombs, 1);
@@ -712,10 +714,14 @@ fn the_whole_company_sits_in_the_hall_and_every_seat_selects_its_kit() {
         }
         assert_eq!(alehouse::spot_near_in(alehouse::patron_room(i), p.at.0 * TILE_UNITS, p.at.1 * TILE_UNITS, r.tick, r.alehouse.company_page), Some(Spot::Patron(i)));
         tap(&mut r, 1, before(p));
-        assert_eq!(r.players[&1].knight.as_deref(), Some(p.kit));
+        if knights::is_suit(p.kit) {
+            assert_eq!(r.players[&1].suit.as_deref(), Some(p.kit));
+        } else {
+            assert_eq!(r.players[&1].knight.as_deref(), Some(p.kit));
+        }
         seen.insert(p.kit);
     }
-    assert_eq!(seen.len(), knights::COMPANY.len());
+    assert_eq!(seen.len(), knights::COMPANY.len() + 1);
 }
 
 #[test]
@@ -727,10 +733,10 @@ fn the_notice_board_reads_a_note_and_leaves_the_company_in_the_hall() {
     assert_eq!(r.alehouse.company_page, 0, "the board turns no page");
     assert!((0..PATRONS.len()).all(|i| patron_visible(r.alehouse.company_page, i)));
     r.pick_patron(1, 1);
-    assert_eq!(r.players[&1].knight.as_deref(), Some(PATRONS[1].kit), "every patron can be picked");
-    let old = r.players[&1].knight.clone();
+    assert_eq!(r.players[&1].suit.as_deref(), Some(PATRONS[1].kit), "every patron can be picked: the Crusader is a suit");
+    let old = (r.players[&1].knight.clone(), r.players[&1].suit.clone());
     r.pick_patron(1, usize::MAX);
-    assert_eq!(r.players[&1].knight, old, "invalid patron indices are ignored");
+    assert_eq!((r.players[&1].knight.clone(), r.players[&1].suit.clone()), old, "invalid patron indices are ignored");
     let saved = serde_json::to_value(&r.alehouse).unwrap();
     let mut legacy = saved.clone();
     legacy.as_object_mut().unwrap().remove("company_page");
@@ -795,4 +801,24 @@ fn old_twenty_bay_mid_hold_restores_and_cancels_without_equipping() {
     assert!(restored.alehouse.arm_holds.is_empty());
     assert_eq!(restored.players[&1].arm, old_arm, "obsolete hold must never grant an unrelated wall arm");
     assert!(restored.valid_snapshot());
+}
+
+#[test]
+fn a_suit_is_worn_over_the_calling_and_shared() {
+    let mut r = start(2);
+    r.step(&BTreeMap::new());
+    let calling = r.players[&1].knight.clone();
+    let arm = r.players[&1].arm.clone();
+    let plume = PATRONS.iter().position(|p| p.kit == "plumed-bucket").unwrap();
+    r.pick_patron(1, plume);
+    r.pick_patron(2, plume);
+    for id in [1, 2] {
+        assert_eq!(r.players[&id].suit.as_deref(), Some("plumed-bucket"), "both wear it");
+        assert!(r.players[&id].owned.helmet && r.players[&id].owned.body);
+    }
+    assert_eq!(r.players[&1].knight, calling, "the calling is untouched");
+    assert_eq!(r.players[&1].arm, arm, "and its arm");
+    let realm = PATRONS.iter().position(|p| p.kit == knights::REALM_SUIT).unwrap();
+    r.pick_patron(1, realm);
+    assert_eq!(r.players[&1].suit.as_deref(), Some(knights::REALM_SUIT));
 }

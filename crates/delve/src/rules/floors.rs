@@ -509,6 +509,7 @@ impl Run {
         }
         self.pots_broken.clear();
         self.pips_map();
+        self.floor_began = self.tick.max(1);
         if from_home {
             if self.squire_company_reserved || self.squire_company_claimed {
                 self.squire_pending_delves = self.squire_pending_delves.saturating_add(1);
@@ -541,9 +542,12 @@ impl Run {
             self.cues.push("run_start".into());
             for hero in self.players.values_mut() {
                 (hero.wishes, hero.great_wishes) = (0, 0);
+                hero.spell_wish = false;
             }
             if !self.identity || depth != 1 {
-                self.give_wishes(overclass::START_WISHES, 0);
+                self.give_wishes(overclass::START_WISHES, overclass::START_SUPER_WISHES);
+            } else {
+                self.give_wishes(0, overclass::START_SUPER_WISHES);
             }
             if let Ok(list) = std::env::var("ANGEL_DELVE_STRESS_WISHES") {
                 let ids: Vec<String> = list.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
@@ -566,9 +570,12 @@ impl Run {
             self.outfit_kingdom_gear();
         } else {
             self.refill_winds();
-            self.give_wishes(self.floor_wishes(), 0);
+            if self.floor_wishes() > 0 {
+                self.give_wishes(self.floor_wishes(), 0);
+            }
             self.raised_gifts(false);
         }
+        self.spell_wish_new_floor();
         self.collapse_at = (self.mode == fortune::Mode::Collapse && !village)
             .then(|| self.tick + u64::from(fortune::Mode::collapse_secs(depth) * HZ));
         self.cues.push(format!("descend:{depth}"));

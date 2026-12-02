@@ -17,6 +17,7 @@ pub struct Pose {
     squires: Vec<(u32, u32, f32, f32)>,
     cameras: Vec<(u32, Option<(f32, f32)>)>,
     outside: BTreeMap<u32, usize>,
+    caves_seats: Vec<(u32, u16, f32, f32)>,
 }
 
 impl Run {
@@ -34,6 +35,10 @@ impl Run {
             players: self.players.iter().map(|(&id, h)| (id, h.x, h.y)).collect(),
             enemies: self.enemies.iter().map(|e| (e.id, e.x, e.y)).collect(),
             squires: self.lane_squires.iter().map(|s| (s.owner, s.recruit.id, s.x, s.y)).collect(),
+            caves_seats: self.caves.all_seats().into_iter().map(|(id, d, mut s)| {
+                s.ensure_feet();
+                (id, d, s.fx, s.fy)
+            }).collect(),
         }
     }
 
@@ -60,14 +65,27 @@ impl Run {
         shots: Option<&[Projectile]>,
         f: impl FnOnce(&Run) -> T,
     ) -> T {
+        self.drawn_with_cave(before, alpha, own, None, shots, f)
+    }
+
+    pub fn drawn_with_cave<T>(
+        &mut self,
+        before: &Pose,
+        alpha: f32,
+        own: Option<(u32, &Hero)>,
+        cave_own: Option<(u32, u16, caves::Seat)>,
+        shots: Option<&[Projectile]>,
+        f: impl FnOnce(&Run) -> T,
+    ) -> T {
         let now = self.pose();
         let places: Vec<(f32, f32)> = self.projectiles.iter().map(|p| (p.x, p.y)).collect();
         self.blend(before, alpha);
+        let swapped_cave = cave_own.and_then(|(id, depth, seat)| {
+            let field = if depth == 0 { Some(&mut self.caves) } else { self.caves.deep.get_mut(&depth) };
+            field.and_then(|fld| fld.seats.insert(id, seat).map(|was| (id, depth, was)))
+        });
         let swapped = own.map(|(id, hero)| (id, self.players.insert(id, hero.clone())));
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         self.shoulders.seat_riders(&grid, &mut self.players);
         let mut mine: Vec<(usize, Projectile)> = Vec::new();
         let theirs = self.projectiles.len();
@@ -113,6 +131,12 @@ impl Run {
                 None => self.players.remove(&id),
             };
         }
+        if let Some((id, depth, was)) = swapped_cave {
+            let field = if depth == 0 { Some(&mut self.caves) } else { self.caves.deep.get_mut(&depth) };
+            if let Some(fld) = field {
+                fld.seats.insert(id, was);
+            }
+        }
         self.put_back(&now, &places);
         out
     }
@@ -136,6 +160,12 @@ impl Run {
         for &(owner, id, x, y) in &now.squires {
             if let Some(squire) = self.lane_squires.iter_mut().find(|s| s.owner == owner && s.recruit.id == id) {
                 (squire.x, squire.y) = (x, y);
+            }
+        }
+        for &(id, depth, fx, fy) in &now.caves_seats {
+            let field = if depth == 0 { Some(&mut self.caves) } else { self.caves.deep.get_mut(&depth) };
+            if let Some(seat) = field.and_then(|f| f.seats.get_mut(&id)) {
+                (seat.fx, seat.fy) = (fx, fy);
             }
         }
         for (shot, &(x, y)) in self.projectiles.iter_mut().zip(shots) {
@@ -179,10 +209,7 @@ impl Run {
             .then(|| map::geography(&self.kingdom.wishes));
         let shield_free = !self.works.flights.iter().any(|f| f.owner == id);
         let tune = &self.tune;
-        let grid = Grid {
-            room: &self.dungeon.rooms[at],
-            barred,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[at], barred: self.barred(), bog: true };
         let Some(hero) = self.players.get_mut(&id) else {
             return false;
         };
@@ -199,7 +226,7 @@ impl Run {
             .filter(|m| m.room == at && outside.is_none())
             .and_then(|m| {
                 let way = if walk != (0.0, 0.0) { walk } else { (dx, dy) };
-                m.glide(id, grid.room, (hero.x, hero.y), way, speed * DT)
+                m.glide(id, grid.room(), (hero.x, hero.y), way, speed * DT)
             });
         if let Some(to) = glided {
             let moved = (to.0 - hero.x, to.1 - hero.y);
@@ -229,10 +256,7 @@ impl Run {
         let outside = self.exits.outside.get(&id);
         let at = outside.map_or(self.at, |e| e.at);
         let barred = outside.is_none() && self.barred();
-        let grid = Grid {
-            room: &self.dungeon.rooms[at],
-            barred,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[at], barred: self.barred(), bog: true };
         let enemies: &[Enemy] = if outside.is_none() { &self.enemies } else { &[] };
         let flying = volley_in_flight(&self.projectiles, id);
         let Some(hero) = self.players.get_mut(&id).filter(|h| h.possessed.is_none()) else {
@@ -302,10 +326,7 @@ impl Run {
         let to = (from.0 + shot.vx * DT * ticks, from.1 + shot.vy * DT * ticks);
         let outside = self.exits.outside.get(&id);
         let at = outside.map_or(self.at, |e| e.at);
-        let grid = Grid {
-            room: &self.dungeon.rooms[at],
-            barred: outside.is_none() && self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[at], barred: outside.is_none() && self.barred(), bog: true };
         let to = match grid
             .shot_stop_body(from, to, patterns::body(shot))
             .filter(|_| shot.traits.back != 2)
@@ -367,6 +388,13 @@ impl Run {
         for (id, x, y) in &before.enemies {
             if let Some(enemy) = view.enemies.iter_mut().find(|e| e.id == *id) {
                 (enemy.x, enemy.y) = (back(enemy.x, *x), back(enemy.y, *y));
+            }
+        }
+        for &(id, depth, fx, fy) in &before.caves_seats {
+            let field = if depth == 0 { Some(&mut view.caves) } else { view.caves.deep.get_mut(&depth) };
+            if let Some(seat) = field.and_then(|f| f.seats.get_mut(&id)) {
+                seat.ensure_feet();
+                (seat.fx, seat.fy) = (back(seat.fx, fx), back(seat.fy, fy));
             }
         }
         for shot in &mut view.projectiles {

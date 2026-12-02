@@ -1,17 +1,19 @@
-//! Wishes, held by each knight (the operator, 2026-10-18: "when game starts
-//! we get 3 wishes now, and killing bosses grants a super wish, and new
-//! floors grant 2 smaller wishes ... so each round in effect feel like you
-//! have 3 wishes").
+//! Wishes, held by each knight (the players, 2026-11-20: "have a super
+//! wish, 3 regular wishes, and a 'spell wish' that occurs only on the
+//! second floor").
 //!
-//! Every knight holds [`START_WISHES`] when a delve starts, gets
-//! [`FLOOR_WISHES`] more at each floor below, and a super wish when the
-//! floor's boss falls (its guardian, the dragon in its lair). A knight
-//! makes a wish whenever they hold one (`Run::wish`); a known wish (the
-//! phrasebook) is granted at once, in the running game, and every friend's
-//! mirror shows it next tick. A super wish takes two steps of the wish's
-//! ladder, and a ladder climbs to its fourth and fifth tiers only deep
-//! enough down ([`top_tier`]). The window is only the moment the game says
-//! so: its sign and the Herald's call, closed by the next fight.
+//! Every knight holds [`START_WISHES`] and [`START_SUPER_WISHES`] when a
+//! delve starts, and on the second floor a spell wish (`spell_wish`): that
+//! is a delve's whole allowance, shown on the party band as what is left.
+//! A floor's boss gives a wishmote, not a wish; each new floor gives every
+//! knight [`FLOOR_WISHES`] (the players, 2026-11-21: "floors should give 3
+//! wishes per"). A knight makes a wish
+//! whenever they hold one, anywhere (T, or E at a lamp): a plain wish is
+//! spent by default, and the super wish only when its choice on the scroll
+//! is picked. A super wish takes two steps of the wish's ladder, and a
+//! ladder climbs to its fourth and fifth tiers only deep enough down
+//! ([`top_tier`]). The window is only the moment the game says so: its
+//! sign and the Herald's call, closed by the next fight.
 
 use super::*;
 
@@ -23,10 +25,13 @@ pub struct Window {
     pub given: u8,
     #[serde(default)]
     pub great: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spell: bool,
 }
 
 pub const START_WISHES: u8 = 3;
-pub const FLOOR_WISHES: u8 = 2;
+pub const START_SUPER_WISHES: u8 = 1;
+pub const FLOOR_WISHES: u8 = 3;
 pub const MOST_WISHES: u8 = 9;
 
 pub const TIER_FLOORS: [u32; phrasebook::MAX_TIERS - 3] = [2, FLOORS];
@@ -87,12 +92,11 @@ impl Run {
             hero.wishes = hero.wishes.saturating_add(plain).min(MOST_WISHES);
             hero.great_wishes = hero.great_wishes.saturating_add(great).min(MOST_WISHES);
         }
-        self.window = Some(Window { opened: self.tick, wished: Vec::new(), given: plain, great: great > 0 });
+        self.window = Some(Window { opened: self.tick, wished: Vec::new(), given: plain, great: great > 0, spell: false });
         self.cues.push("window".into());
     }
 
     pub(super) fn boss_wishes(&mut self) {
-        self.give_wishes(0, 1);
         for hero in self.players.values_mut().filter(|h| !h.absent) {
             hero.carried.add(Spoil::Wishmote, 1);
         }
@@ -105,14 +109,15 @@ impl Run {
         }
         let behind = depth - 1 + u32::from(whole);
         for hero in self.players.values_mut().filter(|h| !h.absent) {
-            let unspent = u32::from(hero.wishes) + u32::from(hero.great_wishes);
+            let unspent = u32::from(hero.wishes) + u32::from(hero.great_wishes) + u32::from(hero.spell_wish);
             hero.carried.add(Spoil::Wishmote, unspent.min(behind));
             (hero.wishes, hero.great_wishes) = (0, 0);
+            hero.spell_wish = false;
         }
     }
 
     pub fn can_wish(&self, id: u32) -> bool {
-        self.players.get(&id).is_some_and(|h| h.hp > 0 && (h.wishes + h.great_wishes + h.fairy_wishes > 0 || h.star_wish))
+        self.players.get(&id).is_some_and(|h| h.hp > 0 && (h.wishes + h.great_wishes + h.fairy_wishes > 0 || h.star_wish || h.spell_wish))
     }
 
     pub fn spend_wish(&mut self, id: u32) -> Option<bool> {
@@ -186,7 +191,7 @@ impl Run {
 
     pub fn wish(&mut self, id: u32, wish: &phrasebook::Wish) -> Result<String, String> {
         if !self.can_wish(id) {
-            return Err("No wishes held: each floor brings two, and its boss a super wish.".into());
+            return Err(super::genie::NONE_LEFT.into());
         }
         if let Some(why) = self.identity_refusal(id, wish) {
             self.tell(id, wish_kept(&why));
@@ -236,11 +241,15 @@ impl Run {
     }
 
     pub(super) fn wishes_for_newcomer(&mut self, id: u32) {
+        let spell = self.spell_floor_here();
         if self.dungeon.depth >= 1
             && let Some(hero) = self.players.get_mut(&id)
             && hero.wishes + hero.great_wishes == 0
+            && !hero.spell_wish
         {
             hero.wishes = START_WISHES;
+            hero.great_wishes = START_SUPER_WISHES;
+            hero.spell_wish = spell;
         }
     }
 
@@ -260,6 +269,10 @@ impl Run {
     }
 
     pub fn grant(&mut self, id: u32, wish: &phrasebook::Wish) -> Result<String, String> {
+        self.grant_made(id, wish, None)
+    }
+
+    pub(super) fn grant_made(&mut self, id: u32, wish: &phrasebook::Wish, made: Option<Card>) -> Result<String, String> {
         let Some(hero) = self.players.get(&id) else {
             return Err("no such knight".into());
         };
@@ -271,7 +284,9 @@ impl Run {
         let Some(tier) = wish.next_tier(&hero.deck) else {
             return Err(format!("{} is already granted in full", wish.name));
         };
-        let mut card = if self.fairy_grant == Some(id) {
+        let mut card = if let Some(card) = made {
+            card
+        } else if self.fairy_grant == Some(id) {
             wish.card_graded(tier, artistry::Grade::Legendary)?
         } else {
             wish.card(tier)?

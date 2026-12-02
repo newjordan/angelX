@@ -229,6 +229,9 @@ pub(crate) enum ProviderContract {
     /// The first-party Anthropic Messages seat (`ANGEL_ANTHROPIC_*`, including
     /// an `ANGEL_ANTHROPIC_URL` forwarder): it replays its signed thinking.
     Anthropic,
+    /// The Z.ai / BigModel GLM seat (`ANGEL_GLM_*`, including an
+    /// `ANGEL_GLM_URL` forwarder).
+    Glm,
 }
 
 pub struct HttpClub {
@@ -324,6 +327,13 @@ pub struct HttpClub {
     /// doomed generation before the ladder rescued it. Remembering the level
     /// that worked starts the *next* turn there instead.
     learned_output_budget: AtomicU64,
+    /// Ceiling a metering gateway's budget reservation imposed, in tokens
+    /// (0 = none). The gateway holds back a worst case per request (input
+    /// plus the whole output limit, no cache allowance), so near the end of
+    /// a run's credit a large ask is refused before it is sent. The club
+    /// steps its own output limit down — visibly, in its log — and the
+    /// resend fits. Only ever shrinks within a run.
+    reservation_output_cap: AtomicU64,
     /// Monotonic invalidation key for the Bag's immutable route snapshot.
     route_state_revision: AtomicU64,
     /// Cumulative effort-gate events (withheld requests, learned rejections).
@@ -468,6 +478,7 @@ impl RequestOutputBudget {
 struct StreamUsageCommit<'a> {
     club: &'a HttpClub,
     latest: Option<super::usage::ReportedUsage>,
+    raw_usage: serde_json::Map<String, serde_json::Value>,
     accounting: super::AccountingAttempt<'a>,
 }
 
@@ -480,11 +491,17 @@ impl<'a> StreamUsageCommit<'a> {
         Self {
             club,
             latest: None,
+            raw_usage: serde_json::Map::new(),
             accounting,
         }
     }
 
     fn observe(&mut self, frame: &serde_json::Value) {
+        if let Some(obj) = frame.get("usage").and_then(serde_json::Value::as_object) {
+            for (k, v) in obj {
+                self.raw_usage.insert(k.clone(), v.clone());
+            }
+        }
         if let Some(newer) = frame.get("usage").and_then(super::usage::parse_http_usage) {
             self.latest
                 .get_or_insert_with(Default::default)
@@ -494,6 +511,10 @@ impl<'a> StreamUsageCommit<'a> {
                     .observe(Some(self.club.accounting_observation(usage)));
             }
         }
+    }
+
+    fn raw_usage(&self) -> Option<serde_json::Value> {
+        (!self.raw_usage.is_empty()).then(|| serde_json::Value::Object(self.raw_usage.clone()))
     }
 }
 
@@ -563,9 +584,10 @@ const DEEPSEEK_HARNESS_COMPACTION_BUDGET: usize = 678_464;
 const DEEPSEEK_MODEL_CARD_MAX_TOKENS: u32 = 256_000;
 
 /// GLM-5.3's output cap when no operator cap is set: the API's own ceiling
-/// (z.ai answers `[1,131072]` for glm-5.3 and glm-5.3-flash). Left unset, the
-/// provider default cut a 15-minute high-effort think off mid-reasoning with
-/// no answer and no call (`finish_reason=length`, a competition night 2026-10-01).
+/// (z.ai answers `[1,131072]` for glm-5.3 and glm-5.3-flash, and for glm-5.4
+/// on 2026-11-23). Left unset, the provider default cut a 15-minute
+/// high-effort think off mid-reasoning with no answer and no call
+/// (`finish_reason=length`, a competition night 2026-10-01).
 const GLM_MODEL_CARD_MAX_TOKENS: u32 = 131_072;
 
 pub(crate) fn is_deepseek_v4_model(model_l: &str) -> bool {
@@ -583,10 +605,16 @@ pub(crate) fn is_deepseek_v4_model(model_l: &str) -> bool {
 /// *route* may claim these is decided by the route itself, because the same id
 /// string on a local or unknown endpoint is a different checkpoint.
 pub(crate) fn static_model_input_modalities(model_l: &str) -> Option<&'static [&'static str]> {
-    if is_deepseek_v4_flash(model_l) {
+    if is_deepseek_v4_flash(model_l)
+        || matches!(model_l, "glm-5.3-flash" | "k3")
+        || model_l.contains("kimi-k3")
+        || is_muse_spark_model(model_l)
+    {
         return Some(&["text", "image"]);
     }
-    if is_deepseek_v4_pro(model_l) || matches!(model_l, "deepseek-chat" | "deepseek-reasoner") {
+    if is_deepseek_v4_pro(model_l)
+        || matches!(model_l, "deepseek-chat" | "deepseek-reasoner" | "glm-5.3")
+    {
         return Some(&["text"]);
     }
     None
@@ -602,9 +630,13 @@ pub(crate) fn static_model_window(model_l: &str) -> Option<(usize, bool)> {
         // retain the provider's always-on context cache.
         return Some((1_000_000, true));
     }
-    if matches!(m, "glm-5.3" | "glm-5.3-flash" | "glm-5.2") {
-        // Z.ai GLM-5.3 / GLM-5.3-Flash / GLM-5.2: 1M context, measured prefix
-        // cache on the coding-plan endpoint (see backend_prompt_cache_capable).
+    if matches!(m, "glm-5.3" | "glm-5.4" | "glm-5.3-flash" | "glm-5.2") {
+        // Z.ai GLM-5.3 / GLM-5.4 / GLM-5.3-Flash / GLM-5.2: 1M context, measured
+        // prefix cache on the coding-plan endpoint (see
+        // backend_prompt_cache_capable). GLM-5.4's cache engages later than its
+        // siblings': a 2026-11-23 probe read 0 cached of 2,266 tokens where
+        // glm-5.3 read 2,240, then 8,960 of 8,986 at a 9k prefix. Its 1M
+        // window is the model card's figure, not measured.
         return Some((1_000_000, true));
     }
     if is_grok_xhigh_model(m) {
@@ -622,6 +654,15 @@ pub(crate) fn static_model_window(model_l: &str) -> Option<(usize, bool)> {
     if m == "claude-opus-5-5" {
         // Claude Opus 5.5: 1M context, prompt cache on the Messages API.
         return Some((1_000_000, true));
+    }
+    if matches!(
+        m,
+        "gemini-4-carbon" | "gemini-4-hydrogen" | "gemini-4-neon" | "gemini-4-argon"
+    ) {
+        // Google Gemini 4 API (`GET /v1beta/models` inputTokenLimit: 1,048,576).
+        // The OpenAI-compatible endpoint rejects `prompt_cache_key` with 400, so
+        // keep supports_cache false here.
+        return Some((1_048_576, false));
     }
     if m.contains("claude") || m.contains("opus") || m.contains("sonnet") {
         return Some((200_000, true));
@@ -667,6 +708,11 @@ pub(crate) fn static_model_window(model_l: &str) -> Option<(usize, bool)> {
         // automatic prefix hit, OpenAI-dialect accounting, and a usage frame
         // under `stream_options.include_usage`.
         return Some((1_048_576, true));
+    }
+    if is_muse_spark_model(m) {
+        // Meta Muse Spark / Wonder (including OpenRouter / Fireworks prefixed open-weight IDs):
+        // 1M context, native prefix cache.
+        return Some((1_000_000, true));
     }
     if m.contains("qwen") {
         // Alibaba DashScope Qwen / Qwen Coding Plan: 1M or 262k context, automatic prefix cache.
@@ -776,9 +822,21 @@ const HTTP_EFFORT_LEVELS: [&str; 4] = ["none", "low", "medium", "high"];
 /// Grok 4.7 and Grok 4.6. No `none` rung; `xhigh` is the top. Grok 4.5 stops
 /// at `high` and stays on the generic ladder.
 const GROK_46_HTTP_EFFORT_LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+const KIMI_K3_HTTP_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 fn is_grok_xhigh_model(model_l: &str) -> bool {
     matches!(model_l, "grok-4.7" | "grok-4.6")
+}
+
+fn is_kimi_k3_model(model_l: &str) -> bool {
+    model_l == "k3"
+        || model_l.contains("kimi-k3")
+        || model_l.starts_with("k3.")
+        || model_l.starts_with("k3-")
+}
+
+fn is_muse_spark_model(model_l: &str) -> bool {
+    model_l.contains("muse-spark") || model_l.contains("muse-wonder")
 }
 /// Current DeepSeek V4 thinking-mode controls (verified 2026-09-17 against the
 /// provider's thinking-mode guide): thinking is on by default at `high`, the
@@ -790,7 +848,9 @@ const DEEPSEEK_V4_HTTP_EFFORT_LEVELS: [&str; 4] = ["none", "low", "high", "max"]
 /// GLM-5.3 / GLM-5.3-Flash accept `reasoning_effort` rungs low / high / max
 /// with thinking locked on (verified 2026-08-28 against the coding endpoint:
 /// `low` bounds reasoning_tokens; `thinking.type: "disabled"` is rejected).
-const GLM_53_LOCKED_HTTP_EFFORT_LEVELS: [&str; 3] = ["low", "high", "max"];
+/// GLM-5.4 shares the ladder: those are the three levels z.ai documents for
+/// it. Its effort field also accepts other spellings without an error.
+const GLM_LOCKED_HTTP_EFFORT_LEVELS: [&str; 3] = ["low", "high", "max"];
 
 /// How a backend expects its reasoning/thinking control spelled on the wire.
 /// One canonical operator ladder (`none/low/medium/high`) is translated into
@@ -811,6 +871,11 @@ pub(crate) enum ReasoningDialect {
 /// honest rungs instead of pretending four distinct efforts exist.
 fn dialect_effort_levels(dialect: ReasoningDialect, model_l: &str) -> &'static [&'static str] {
     match dialect {
+        ReasoningDialect::OpenAiEffort
+            if is_kimi_k3_model(model_l) || is_muse_spark_model(model_l) =>
+        {
+            &KIMI_K3_HTTP_EFFORT_LEVELS
+        }
         ReasoningDialect::OpenAiEffort if is_grok_xhigh_model(model_l) => {
             &GROK_46_HTTP_EFFORT_LEVELS
         }
@@ -819,7 +884,7 @@ fn dialect_effort_levels(dialect: ReasoningDialect, model_l: &str) -> &'static [
         }
         ReasoningDialect::OpenAiEffort => &HTTP_EFFORT_LEVELS,
         ReasoningDialect::GlmThinking if glm_thinking_locked_on(model_l) => {
-            &GLM_53_LOCKED_HTTP_EFFORT_LEVELS
+            &GLM_LOCKED_HTTP_EFFORT_LEVELS
         }
         ReasoningDialect::GlmThinking | ReasoningDialect::QwenEnableThinking => &["none", "high"],
     }
@@ -964,8 +1029,59 @@ pub(crate) fn is_reasoning_field_rejection(error: &str, dialect: ReasoningDialec
 /// model ids as their UI label (`tencent/hy3:free`), which is not a usable
 /// shell-variable suffix; recognize the provider URL before falling back to
 /// a sanitized club label.
+pub(crate) fn is_openrouter_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("openrouter.ai")
+        || lower.contains("/openrouter/")
+        || lower.ends_with("/openrouter")
+}
+
+pub(crate) fn openrouter_provider_routing(url: &str) -> Option<serde_json::Value> {
+    if !is_openrouter_url(url) {
+        return None;
+    }
+    let parse_list = |key: &str| -> Option<Vec<String>> {
+        let raw = std::env::var(key).ok()?;
+        let items: Vec<String> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        (!items.is_empty()).then_some(items)
+    };
+    let mut map = serde_json::Map::new();
+    if let Some(order) = parse_list("ANGEL_OPENROUTER_PROVIDER_ORDER") {
+        map.insert("order".into(), serde_json::json!(order));
+    }
+    if let Some(only) = parse_list("ANGEL_OPENROUTER_PROVIDER_ONLY") {
+        map.insert("only".into(), serde_json::json!(only));
+    }
+    if let Some(ignore) = parse_list("ANGEL_OPENROUTER_PROVIDER_IGNORE") {
+        map.insert("ignore".into(), serde_json::json!(ignore));
+    }
+    if let Ok(raw) = std::env::var("ANGEL_OPENROUTER_ALLOW_FALLBACKS") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => {
+                map.insert("allow_fallbacks".into(), serde_json::json!(true));
+            }
+            "0" | "false" | "no" | "off" => {
+                map.insert("allow_fallbacks".into(), serde_json::json!(false));
+            }
+            _ => {}
+        }
+    }
+    if let Ok(raw) = std::env::var("ANGEL_OPENROUTER_PROVIDER_SORT") {
+        let sort = raw.trim();
+        if !sort.is_empty() {
+            map.insert("sort".into(), serde_json::json!(sort));
+        }
+    }
+    (!map.is_empty()).then_some(serde_json::Value::Object(map))
+}
+
 fn env_prefix_for(name: &str, base_url: &str) -> String {
-    if base_url.to_ascii_lowercase().contains("openrouter.ai") {
+    if is_openrouter_url(base_url) {
         return "OPENROUTER".to_string();
     }
     name.chars()
@@ -1478,17 +1594,228 @@ fn glm_thinking_default_on_from_env() -> bool {
         .unwrap_or(false)
 }
 
+/// Preserved Thinking for Z.ai GLM-5.x coding agents: when enabled, sends
+/// `thinking.clear_thinking = false` and `clear_thinking = false` and replays
+/// captured `reasoning_content` across assistant tool-call turns so Z.ai keeps
+/// multi-hop reasoning continuity and KV prefix cache hot.
+fn glm_preserved_thinking_enabled() -> bool {
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(glm_preserved_thinking_from_env)
+    }
+    #[cfg(test)]
+    glm_preserved_thinking_from_env()
+}
+
+fn glm_preserved_thinking_from_env() -> bool {
+    std::env::var("ANGEL_GLM_PRESERVED_THINKING")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "enabled"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn glm_temperature_from_env() -> Option<f64> {
+    std::env::var("ANGEL_GLM_TEMPERATURE")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && (0.0..=2.0).contains(v))
+}
+
+fn glm_temperature_override() -> Option<f64> {
+    #[cfg(not(test))]
+    {
+        static VAL: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+        *VAL.get_or_init(glm_temperature_from_env)
+    }
+    #[cfg(test)]
+    glm_temperature_from_env()
+}
+
+fn glm_top_p_from_env() -> Option<f64> {
+    std::env::var("ANGEL_GLM_TOP_P")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+}
+
+fn glm_top_p_override() -> Option<f64> {
+    #[cfg(not(test))]
+    {
+        static VAL: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+        *VAL.get_or_init(glm_top_p_from_env)
+    }
+    #[cfg(test)]
+    glm_top_p_from_env()
+}
+
+const GLM_RUNAWAY_REASONING_ERR: &str = "glm runaway reasoning aborted";
+const GLM_RUNAWAY_CUE_MARKER: &str = "[glm-runaway-recovery]";
+
+fn glm_hop1_think_abort_secs_from_env() -> u64 {
+    std::env::var("ANGEL_GLM_HOP1_THINK_ABORT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn glm_hop1_think_abort_secs() -> u64 {
+    #[cfg(not(test))]
+    {
+        static VAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        *VAL.get_or_init(glm_hop1_think_abort_secs_from_env)
+    }
+    #[cfg(test)]
+    glm_hop1_think_abort_secs_from_env()
+}
+
+fn glm_hop_think_abort_secs_from_env() -> u64 {
+    std::env::var("ANGEL_GLM_HOP_THINK_ABORT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn glm_hop_think_abort_secs() -> u64 {
+    #[cfg(not(test))]
+    {
+        static VAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        *VAL.get_or_init(glm_hop_think_abort_secs_from_env)
+    }
+    #[cfg(test)]
+    glm_hop_think_abort_secs_from_env()
+}
+
+fn glm_reasoning_loop_guard_from_env() -> bool {
+    std::env::var("ANGEL_GLM_REASONING_LOOP_GUARD")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "enabled"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn glm_reasoning_loop_guard_enabled() -> bool {
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(glm_reasoning_loop_guard_from_env)
+    }
+    #[cfg(test)]
+    glm_reasoning_loop_guard_from_env()
+}
+
+/// Detect verbatim repetition spirals inside streaming `reasoning_content`.
+/// Only inspects the trailing 8 KiB once reasoning reaches 16 KiB; triggers
+/// only when a non-trivial 80-byte slice repeats >= 6 times in that window so
+/// genuine mathematical derivations never false-positive.
+pub(crate) fn detect_reasoning_repetition_loop(reasoning: &str) -> bool {
+    if reasoning.len() < 16_384 {
+        return false;
+    }
+    let mut start = reasoning.len().saturating_sub(8_192);
+    while start < reasoning.len() && !reasoning.is_char_boundary(start) {
+        start += 1;
+    }
+    let tail = &reasoning[start..];
+    if tail.len() < 1_024 {
+        return false;
+    }
+    let mut probe_start = tail.len().saturating_sub(1_536);
+    while probe_start < tail.len() && !tail.is_char_boundary(probe_start) {
+        probe_start += 1;
+    }
+    let mut offset = probe_start;
+    while offset + 96 <= tail.len() {
+        let mut end = offset + 80;
+        while end < tail.len() && !tail.is_char_boundary(end) {
+            end += 1;
+        }
+        let needle = &tail[offset..end];
+        let non_ws = needle.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+        if non_ws >= 48 && tail.matches(needle).count() >= 6 {
+            return true;
+        }
+        offset += 96;
+        while offset < tail.len() && !tail.is_char_boundary(offset) {
+            offset += 1;
+        }
+    }
+    false
+}
+
+fn glm_runaway_retry_count(body: &serde_json::Value) -> usize {
+    body.get("messages")
+        .and_then(|m| m.as_array())
+        .map(|ms| {
+            ms.iter()
+                .filter(|m| {
+                    m.get("content")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| s.contains(GLM_RUNAWAY_CUE_MARKER))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn append_glm_runaway_cue(body: &mut serde_json::Value, attempt: usize, require_tool: bool) {
+    if require_tool {
+        body["tool_choice"] = serde_json::json!("required");
+    }
+    let cue = if attempt >= 2 {
+        format!(
+            "{GLM_RUNAWAY_CUE_MARKER} STOP planning in internal reasoning immediately. Issue one concrete tool call right now (read a file, run a short command, or write code) with minimal reasoning."
+        )
+    } else {
+        format!(
+            "{GLM_RUNAWAY_CUE_MARKER} Your previous attempt spent too long in internal reasoning without issuing a tool call or response. Do not plan further in your head—immediately issue your next concrete tool call (inspect workspace files, run a quick check, or write/patch code), or provide your concise final response if all work and verification are complete."
+        )
+    };
+    if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": cue
+        }));
+    }
+}
+
+/// An exact GLM family id (`glm-5.4`) or one of its variants (`glm-5.4-*`).
+fn is_glm_family(model: &[u8], family: &[u8]) -> bool {
+    model.eq_ignore_ascii_case(family)
+        || (model.len() > family.len()
+            && model[..family.len()].eq_ignore_ascii_case(family)
+            && model[family.len()] == b'-')
+}
+
 /// GLM-5.3 and GLM-5.3-Flash reject `thinking.type: "disabled"`. Depth is
 /// `reasoning_effort` (`low` / `high` / `max`) with thinking left enabled.
+/// GLM-5.4 takes `disabled` but does not honor it as off: z.ai converts it to
+/// lightweight thinking, and a request that asked for none still came back
+/// with reasoning tokens (coding endpoint, 2026-11-23). It is locked the same
+/// way for that reason. Its effort field rejected nothing we sent, and z.ai
+/// says a value it does not know falls back to the default `max`, so only the
+/// ladder's rungs go out. Locked is not "always thinks": at any rung 5.4
+/// decides per request whether to reason at all. A one-call probe at `high`
+/// drew no reasoning in 2 of 3 tries (2026-11-23); glm-5.3 reasoned each time.
 fn glm_thinking_locked_on(model: &str) -> bool {
     let m = model.trim().as_bytes();
-    m.eq_ignore_ascii_case(b"glm-5.3") || (m.len() >= 8 && m[..8].eq_ignore_ascii_case(b"glm-5.3-"))
+    is_glm_family(m, b"glm-5.3") || is_glm_family(m, b"glm-5.4")
 }
 
 /// Public policy hook: true when the seat's provider bills reasoning tokens on
 /// every request regardless of the operator's wishes (GLM-5.3 / GLM-5.3-Flash
-/// reject `thinking.type: "disabled"`). The turn loop uses this to default
-/// adaptive reasoning ON for those seats — flat full effort is a thinking tax.
+/// reject `thinking.type: "disabled"`; GLM-5.4 accepts it and thinks anyway).
+/// The turn loop uses this to default adaptive reasoning ON for those seats —
+/// flat full effort is a thinking tax.
 pub fn glm_thinking_locked_for_club(model: &str) -> bool {
     glm_thinking_locked_on(model)
 }
@@ -1501,7 +1828,9 @@ fn glm_thinking_is_flash(model: &str) -> bool {
 }
 
 /// Idle `reasoning_effort` for models that cannot disable thinking. GLM-5.3
-/// idles on the closest-to-off rung (`low`). GLM-5.3-Flash idles on `auto`:
+/// and GLM-5.4 idle on the closest-to-off rung (`low`; on 5.4 it measured
+/// zero reasoning tokens on both probe prompts, where `medium` and an unset
+/// field both thought). GLM-5.3-Flash idles on `auto`:
 /// the field is omitted and z.ai's own adaptive default applies — exactly what
 /// opencode sends, and the reason it solved the 2026-09-05 arena tasks 2×
 /// faster with the same model (angelX's former Flash idle of `high` made every
@@ -1860,6 +2189,7 @@ impl HttpClub {
             reasoning_rejected: Mutex::new(None),
             images_rejected: Mutex::new(None),
             learned_output_budget: AtomicU64::new(0),
+            reservation_output_cap: AtomicU64::new(0),
             route_state_revision: AtomicU64::new(0),
             effort_gate: Mutex::new(EffortGateUsage::default()),
             keep_truncated: false,
@@ -2129,6 +2459,91 @@ impl HttpClub {
             && learned > current
         {
             body["max_tokens"] = serde_json::json!(learned);
+        }
+    }
+
+    /// Record a gateway reservation refusal against the output limit just
+    /// sent. With the gateway's amounts in hand the next ask is scaled so
+    /// the request's hold fits the credit left; without them it is halved.
+    /// Never below the floor: the output limit is the small term of a
+    /// reservation, and a limit that cuts replies mid tool call costs more
+    /// than it frees. The conversation is the turn's to shrink, not the
+    /// seat's. Keeps the minimum: credit only falls. Returns the new limit
+    /// when this refusal lowered it, so the caller can tell a request that
+    /// will go out changed from one that would go out the same.
+    fn note_reservation_refusal(
+        &self,
+        sent_max_tokens: Option<u64>,
+        refusal: Option<&ReservationRefusal>,
+    ) -> Option<u64> {
+        let floor = reservation_output_floor();
+        let sent = sent_max_tokens.filter(|sent| *sent > floor)?;
+        let stepped = match refusal {
+            Some(refusal) => refusal.output_limit(sent, floor),
+            None => (sent / 2).max(floor),
+        };
+        if stepped >= sent {
+            return None;
+        }
+        let mut current = self.reservation_output_cap.load(Ordering::Relaxed);
+        loop {
+            let next = if current == 0 {
+                stepped
+            } else {
+                current.min(stepped)
+            };
+            if next == current {
+                // Already at or under this: the request just refused went
+                // out with a limit above the ceiling only if it never took
+                // it, and then the next one does.
+                return (sent > next).then_some(next);
+            }
+            match self.reservation_output_cap.compare_exchange(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    let amounts = refusal.map_or_else(String::new, |refusal| {
+                        format!(
+                            " (the request needed {:.4} held, {:.4} available)",
+                            refusal.required, refusal.available
+                        )
+                    });
+                    eprintln!(
+                        "[club:{}] gateway reservation refused a {sent}-token output limit{amounts}; \
+                         lowering the limit to {next} for the resend",
+                        self.name
+                    );
+                    return Some(next);
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// Clamp the body's output limit to the reservation ceiling. A limit the
+    /// request states is lowered under the name it was stated with (a second
+    /// limit field is a rejected body). A request that states none gets
+    /// `max_tokens`: the ceiling was learned from a limit that went out on
+    /// the wire, so the wire's own default is what has to come down.
+    fn apply_reservation_cap(&self, body: &mut serde_json::Value) {
+        let cap = self.reservation_output_cap.load(Ordering::Relaxed);
+        if cap == 0 {
+            return;
+        }
+        let mut stated = false;
+        for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+            if let Some(current) = body.get(key).and_then(|v| v.as_u64()) {
+                stated = true;
+                if current > cap {
+                    body[key] = serde_json::json!(cap);
+                }
+            }
+        }
+        if !stated {
+            body["max_tokens"] = serde_json::json!(cap);
         }
     }
 
@@ -2444,12 +2859,46 @@ impl HttpClub {
                 || self.official_deepseek_host())
     }
 
+    fn is_glm_provider_route(&self, model_l: &str) -> bool {
+        matches!(model_l, "glm-5.3-flash" | "glm-5.3" | "glm-5.4" | "glm-5.2")
+            && (self.provider_contract == Some(ProviderContract::Glm) || self.official_glm_host())
+    }
+
+    fn is_kimi_provider_route(&self, model_l: &str) -> bool {
+        (model_l == "k3" || model_l.contains("kimi-k3"))
+            && (self.official_kimi_host()
+                || self.env_prefix() == "KIMI"
+                || self.base_url_lc.contains("openrouter.ai")
+                || self.base_url_lc.contains("fireworks.ai")
+                || self.base_url_lc.contains("baseten.co"))
+    }
+
+    fn is_meta_provider_route(&self, model_l: &str) -> bool {
+        is_muse_spark_model(model_l)
+            && (self.official_meta_host()
+                || self.env_prefix() == "META"
+                || self.base_url_lc.contains("openrouter.ai")
+                || self.base_url_lc.contains("fireworks.ai")
+                || self.base_url_lc.contains("baseten.co"))
+    }
+
+    fn glm_preserved_thinking(&self, model_l: &str) -> bool {
+        self.is_glm_provider_route(model_l) && glm_preserved_thinking_enabled()
+    }
+
     /// Whether a tool-call turn carries the model's own reasoning back: the
-    /// DeepSeek V4 provider requires it, and a self-hosted serve keeps its
-    /// live KV prefix only when history re-renders the tokens it generated
-    /// (without it every hop re-prefills the whole context).
-    fn replays_private_reasoning(&self, model_l: &str) -> bool {
-        self.is_deepseek_v4_provider_route(model_l)
+    /// DeepSeek V4 and Kimi K3 providers require it, Muse Spark Open preserves
+    /// KV prefix cache and multi-hop continuity when reasoning is replayed,
+    /// GLM-5.x Preserved Thinking (`ANGEL_GLM_PRESERVED_THINKING=1`) pairs
+    /// `clear_thinking: false` with verbatim `reasoning_content` replay, and a
+    /// self-hosted serve keeps its live KV prefix only when history re-renders
+    /// the tokens it generated.
+    fn replays_private_reasoning(&self, model: &str) -> bool {
+        let model_l = model.to_ascii_lowercase();
+        self.is_deepseek_v4_provider_route(&model_l)
+            || self.is_kimi_provider_route(&model_l)
+            || self.is_meta_provider_route(&model_l)
+            || self.glm_preserved_thinking(&model_l)
             || self.provider_contract == Some(ProviderContract::Anthropic)
             || is_private_host(&self.base_url)
     }
@@ -2470,6 +2919,23 @@ impl HttpClub {
                 host.eq_ignore_ascii_case("api.z.ai")
                     || host.eq_ignore_ascii_case("open.bigmodel.cn")
             })
+        })
+    }
+
+    fn official_kimi_host(&self) -> bool {
+        url::Url::parse(&self.base_url).ok().is_some_and(|url| {
+            url.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("api.moonshot.ai")
+                    || host.eq_ignore_ascii_case("api.moonshot.cn")
+                    || host.eq_ignore_ascii_case("api.kimi.com")
+            })
+        })
+    }
+
+    fn official_meta_host(&self) -> bool {
+        url::Url::parse(&self.base_url).ok().is_some_and(|url| {
+            url.host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("api.meta.ai"))
         })
     }
 
@@ -2537,8 +3003,11 @@ impl HttpClub {
         // or the API may answer 400. A turn whose reasoning this process never
         // held (a resumed session, a foreign seat's history) goes back empty,
         // which the provider renders as no reasoning; nothing is invented.
-        let pass_back_every_turn =
-            !tools.is_empty() && self.is_deepseek_v4_provider_route(&model.to_ascii_lowercase());
+        let model_l_early = model.to_ascii_lowercase();
+        let pass_back_every_turn = !tools.is_empty()
+            && (self.is_deepseek_v4_provider_route(&model_l_early)
+                || self.is_kimi_provider_route(&model_l_early)
+                || self.glm_preserved_thinking(&model_l_early));
         let squeeze_harness_ws = self.caveman_candidate && econ_enabled();
         if replay_private_reasoning || squeeze_harness_ws {
             for (message, wire) in messages.iter().zip(outbound.iter_mut()) {
@@ -2558,13 +3027,19 @@ impl HttpClub {
                 }
             }
         }
-        // The Claude seat profile (`book::claude_seat`): the first-party
-        // Anthropic seat is never sent its left-out pages, in a ledger read
-        // here or in an introduction below.
+        // The Claude / clean GLM seat profiles (`book::claude_seat`): left-out
+        // pages never appear in ledger reads here or in introductions below.
         let claude_seat = self.provider_contract == Some(ProviderContract::Anthropic)
             && crate::agent::harness::book::claude_seat::enabled();
+        let glm_clean_seat = self.is_glm_provider_route(&model_l_early)
+            && crate::agent::harness::book::claude_seat::glm_clean_enabled();
         if claude_seat {
             crate::agent::harness::book::claude_seat::strip_ledger_reads(messages, &mut outbound);
+        } else if glm_clean_seat {
+            crate::agent::harness::book::claude_seat::strip_ledger_reads_glm(
+                messages,
+                &mut outbound,
+            );
         }
         // Brevity instruction for token-metered SOTA links and self-hosted
         // serves: spliced into the outbound JSON, so the history is never
@@ -2590,6 +3065,8 @@ impl HttpClub {
                 || crate::agent::harness::book::introduction::introductions(messages, standing);
             let introductions = if claude_seat {
                 crate::agent::harness::book::claude_seat::omitting(introductions)
+            } else if glm_clean_seat {
+                crate::agent::harness::book::claude_seat::omitting_glm(introductions)
             } else {
                 introductions()
             };
@@ -2812,14 +3289,25 @@ impl HttpClub {
                         body["reasoning_effort"] = json!(effort);
                     }
                     ReasoningDialect::GlmThinking => {
-                        let locked = glm_thinking_locked_on(&self.model_id().unwrap_or_default());
+                        let model_id = self.model_id().unwrap_or_default();
+                        let locked = glm_thinking_locked_on(&model_id);
                         let mode = if off && !locked {
                             "disabled"
                         } else {
                             "enabled"
                         };
-                        body["thinking"] = json!({ "type": mode });
-                        body["clear_thinking"] = json!(true);
+                        let preserved = mode == "enabled"
+                            && self.glm_preserved_thinking(&model_id.to_ascii_lowercase());
+                        if preserved {
+                            body["thinking"] = json!({ "type": mode, "clear_thinking": false });
+                            body["clear_thinking"] = json!(false);
+                        } else {
+                            body["thinking"] = json!({ "type": mode });
+                            // Spelled out on every request: z.ai's default flips to
+                            // `false` (kept thinking) with GLM-5.4, and kept thinking
+                            // only pays when the client resends prior `reasoning_content`.
+                            body["clear_thinking"] = json!(true);
+                        }
                         if locked {
                             body["reasoning_effort"] =
                                 json!(if off { "low" } else { effort.as_str() });
@@ -2835,15 +3323,21 @@ impl HttpClub {
             // has burned multi-hour hops with zero tools / zero submissions.
             // Operators who want deep think set ANGEL_GLM_REASONING_EFFORT=high
             // or the THINK chip. Escape: ANGEL_GLM_THINKING_DEFAULT=enabled.
-            // GLM-5.3 / GLM-5.3-Flash reject `thinking.type: "disabled"`; keep
-            // thinking on. glm-5.3 idles at `low`; Flash idles at `auto` (field
-            // omitted) unless ANGEL_GLM_FLASH_IDLE_EFFORT pins a rung.
+            // GLM-5.3 / GLM-5.3-Flash reject `thinking.type: "disabled"`, and
+            // GLM-5.4 takes it and thinks anyway; keep thinking on. glm-5.3 and
+            // glm-5.4 idle at `low`; Flash idles at `auto` (field omitted)
+            // unless ANGEL_GLM_FLASH_IDLE_EFFORT pins a rung.
             let model = self.model_id().unwrap_or_default();
             let locked = glm_thinking_locked_on(&model);
             let default_on = glm_thinking_default_on();
             if locked {
-                body["thinking"] = json!({ "type": "enabled" });
-                body["clear_thinking"] = json!(true);
+                if self.glm_preserved_thinking(&model.to_ascii_lowercase()) {
+                    body["thinking"] = json!({ "type": "enabled", "clear_thinking": false });
+                    body["clear_thinking"] = json!(false);
+                } else {
+                    body["thinking"] = json!({ "type": "enabled" });
+                    body["clear_thinking"] = json!(true);
+                }
                 // `None` (Flash `auto`) omits the field: the provider's adaptive
                 // default decides depth per hop instead of a flat pin.
                 if let Some(idle) = glm_locked_idle_effort(&model) {
@@ -2864,6 +3358,14 @@ impl HttpClub {
                 self.record_effort_withheld("none", &reason);
             } else {
                 body["chat_template_kwargs"]["enable_thinking"] = json!(false);
+            }
+        }
+        if self.is_glm_provider_route(&model_l) {
+            if let Some(temp) = glm_temperature_override() {
+                body["temperature"] = json!(temp);
+            }
+            if let Some(top_p) = glm_top_p_override() {
+                body["top_p"] = json!(top_p);
             }
         }
         // `prompt_cache_key` — an explicit key always wins; otherwise a stable
@@ -2944,6 +3446,10 @@ impl HttpClub {
             body["stop"] = json!(prov.stop);
         }
         self.apply_learned_output_budget(&mut body, budget);
+        self.apply_reservation_cap(&mut body);
+        if let Some(provider) = openrouter_provider_routing(&self.base_url) {
+            body["provider"] = provider;
+        }
         Ok((body, budget))
     }
 
@@ -3241,6 +3747,7 @@ impl HttpClub {
         self.await_rate_limit(cancel);
         let mut ordinary_attempt: u32 = 0;
         let mut rate_limit_attempt: u32 = 0;
+        let mut queue_attempt: u32 = 0;
         loop {
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return Err("cancelled".to_string());
@@ -3256,12 +3763,33 @@ impl HttpClub {
                         .set("anthropic-version", anthropic_messages::API_VERSION),
                     Some(deepseek_messages::Flavor::Anthropic) => {
                         let workspace = self.anthropic_workspace.as_deref();
-                        anthropic_messages::request_headers(&key, workspace)
+                        // Bearer route tokens belong to remote relays and
+                        // metering gateways. First-party and loopback seats
+                        // keep `x-api-key` alone. `ANGEL_ANTHROPIC_BEARER`
+                        // overrides either way (a local gateway stand-in
+                        // still demands its token).
+                        let bearer = match std::env::var("ANGEL_ANTHROPIC_BEARER")
+                            .map(|v| v.trim().to_ascii_lowercase())
+                            .as_deref()
+                        {
+                            Ok("1" | "true" | "yes" | "on") => true,
+                            Ok("0" | "false" | "no" | "off") => false,
+                            _ => {
+                                !self.base_url.contains("api.anthropic.com")
+                                    && !self.base_url.contains("127.0.0.1")
+                                    && !self.base_url.contains("localhost")
+                                    && !self.base_url.contains("[::1]")
+                            }
+                        };
+                        anthropic_messages::request_headers(&key, workspace, bearer)
                             .into_iter()
                             .fold(req, |req, (name, value)| req.set(name, &value))
                     }
                     None => req.set("Authorization", &format!("Bearer {key}")),
                 };
+            }
+            if let Some(session) = opencode_session(&self.base_url_lc) {
+                req = req.set("x-opencode-session", session);
             }
             if let Some(abort) = abort {
                 req = req.with_abort_handle(abort.clone());
@@ -3416,7 +3944,48 @@ impl HttpClub {
                             detail.trim()
                         )));
                     }
-                    let (attempt, retries, backoff_base, backoff_cap) = if code == 429 {
+                    // A metering gateway's recovery contract outranks the
+                    // status table: `run_action=stop` ends the run's model
+                    // calls, and a reservation refusal the gateway says
+                    // waiting will not fix is never answered by resending
+                    // the same bytes. The seat lowers its own output limit
+                    // here; the turn that owns the conversation makes the
+                    // rest of the request smaller before it asks again.
+                    if error_indicates_gateway_stop(&detail) {
+                        return Err(crate::platform::secrets::redact_error(&format!(
+                            "HTTP {code}: {}",
+                            detail.trim()
+                        )));
+                    }
+                    if error_indicates_reservation_exceeds(&detail) {
+                        let sent = serde_json::from_slice::<serde_json::Value>(bytes)
+                            .ok()
+                            .and_then(|body| {
+                                ["max_tokens", "max_completion_tokens", "max_output_tokens"]
+                                    .iter()
+                                    .find_map(|key| body.get(*key).and_then(|v| v.as_u64()))
+                            });
+                        let lowered = self
+                            .note_reservation_refusal(sent, reservation_refusal(&detail).as_ref())
+                            .map_or_else(String::new, |limit| {
+                                format!(" {RESERVATION_LIMIT_LOWERED}{limit}]")
+                            });
+                        return Err(crate::platform::secrets::redact_error(&format!(
+                            "HTTP {code}: {}{lowered}",
+                            detail.trim()
+                        )));
+                    }
+                    let gateway_retryable = error_indicates_gateway_retryable(&detail);
+                    let queue_full = is_provider_queue_full(code, &detail);
+                    let vetoed = vetoed && !queue_full;
+                    let (attempt, retries, backoff_base, backoff_cap) = if queue_full {
+                        (
+                            queue_attempt,
+                            p.queue_retries,
+                            p.rate_limit_backoff_base,
+                            p.rate_limit_backoff_cap,
+                        )
+                    } else if code == 429 {
                         (
                             rate_limit_attempt,
                             p.rate_limit_retries,
@@ -3426,7 +3995,10 @@ impl HttpClub {
                     } else {
                         (ordinary_attempt, p.retries, p.backoff_base, p.backoff_cap)
                     };
-                    if is_retryable_status(code) && attempt < retries && !vetoed {
+                    if (is_retryable_status(code) || gateway_retryable)
+                        && attempt < retries
+                        && !vetoed
+                    {
                         let wait =
                             retry_after(retry_hdr.as_deref(), backoff_cap).unwrap_or_else(|| {
                                 jittered(
@@ -3434,7 +4006,9 @@ impl HttpClub {
                                     p.jitter,
                                 )
                             });
-                        if code == 429 {
+                        if queue_full {
+                            queue_attempt += 1;
+                        } else if code == 429 {
                             rate_limit_attempt += 1;
                         } else {
                             ordinary_attempt += 1;
@@ -3717,9 +4291,10 @@ impl Club for HttpClub {
     fn reasoning_levels(&self) -> &[String] {
         static OPENAI_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         static GROK_46_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        static KIMI_K3_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         static DEEPSEEK_V4_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         static GLM_BINARY_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-        static GLM_53_LOCKED_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        static GLM_LOCKED_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         static QWEN_THINKING_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         static LOCAL_DEEPSEEK_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
@@ -3739,8 +4314,21 @@ impl Club for HttpClub {
         }
         let model_l = self.model_id_cached().unwrap_or_default().to_ascii_lowercase();
         match dialect {
-            ReasoningDialect::OpenAiEffort if is_grok_xhigh_model(&model_l) => GROK_46_LEVELS
-                .get_or_init(|| vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
+            ReasoningDialect::OpenAiEffort
+                if is_kimi_k3_model(&model_l) || is_muse_spark_model(&model_l) =>
+            {
+                KIMI_K3_LEVELS.get_or_init(|| {
+                    KIMI_K3_HTTP_EFFORT_LEVELS
+                        .iter()
+                        .map(|level| (*level).to_string())
+                        .collect()
+                })
+            }
+            ReasoningDialect::OpenAiEffort if is_grok_xhigh_model(&model_l) => {
+                GROK_46_LEVELS.get_or_init(|| {
+                    vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]
+                })
+            }
             ReasoningDialect::OpenAiEffort if is_deepseek_v4_model(&model_l) => DEEPSEEK_V4_LEVELS
                 .get_or_init(|| {
                     DEEPSEEK_V4_HTTP_EFFORT_LEVELS
@@ -3750,14 +4338,13 @@ impl Club for HttpClub {
                 }),
             ReasoningDialect::OpenAiEffort => OPENAI_LEVELS
                 .get_or_init(|| vec!["none".into(), "low".into(), "medium".into(), "high".into()]),
-            ReasoningDialect::GlmThinking if glm_thinking_locked_on(&model_l) => {
-                GLM_53_LOCKED_LEVELS.get_or_init(|| {
-                    GLM_53_LOCKED_HTTP_EFFORT_LEVELS
+            ReasoningDialect::GlmThinking if glm_thinking_locked_on(&model_l) => GLM_LOCKED_LEVELS
+                .get_or_init(|| {
+                    GLM_LOCKED_HTTP_EFFORT_LEVELS
                         .iter()
                         .map(|s| s.to_string())
                         .collect()
-                })
-            }
+                }),
             ReasoningDialect::GlmThinking => {
                 GLM_BINARY_LEVELS.get_or_init(|| vec!["none".into(), "high".into()])
             }
@@ -3814,7 +4401,11 @@ impl Club for HttpClub {
             .ok()
             .and_then(|model| model.as_ref().map(|id| id.to_ascii_lowercase()))
             .unwrap_or_default();
-        let input_modalities = if self.is_deepseek_v4_provider_route(&model_l) {
+        let input_modalities = if self.is_deepseek_v4_provider_route(&model_l)
+            || self.is_glm_provider_route(&model_l)
+            || self.is_kimi_provider_route(&model_l)
+            || self.is_meta_provider_route(&model_l)
+        {
             static_model_input_modalities(&model_l)
                 .map(|modalities| modalities.iter().map(|m| (*m).to_string()).collect())
                 .unwrap_or_default()
@@ -4076,6 +4667,41 @@ impl Club for HttpClub {
                 );
                 let mut retry_wrapped = |delta: StreamDelta| on_delta(delta);
                 return self.stream_body_origin(retry, tools, cancel, &mut retry_wrapped, origin);
+            }
+            Err(e) if !emitted && e.as_str() == GLM_RUNAWAY_REASONING_ERR => {
+                let mut last_err = first;
+                let require_tool = !tools.is_empty() && messages.len() <= 10;
+                for attempt in 1..=2usize {
+                    let Ok(mut retry) =
+                        self.build_body_with_effort(messages, tools, true, effort)
+                    else {
+                        return last_err;
+                    };
+                    for a in 1..=attempt {
+                        append_glm_runaway_cue(&mut retry, a, require_tool);
+                    }
+                    eprintln!(
+                        "[club:{}] GLM runaway/looping reasoning aborted — retry {}/2 (require_tool={})",
+                        self.name, attempt, require_tool
+                    );
+                    let mut retry_emitted = false;
+                    let mut retry_wrapped = |delta: StreamDelta| {
+                        if matches!(delta, StreamDelta::Content(_)) {
+                            retry_emitted = true;
+                        }
+                        on_delta(delta);
+                    };
+                    let res =
+                        self.stream_body_origin(retry, tools, cancel, &mut retry_wrapped, origin);
+                    match &res {
+                        Err(re) if !retry_emitted && re.as_str() == GLM_RUNAWAY_REASONING_ERR && attempt < 2 => {
+                            last_err = res;
+                            continue;
+                        }
+                        _ => return res,
+                    }
+                }
+                return last_err;
             }
             // A rejection arrives before any SSE byte, so `!emitted` holds and
             // a re-entry duplicates nothing. Learn once; the rebuilt body drops
@@ -4439,10 +5065,36 @@ impl HttpClub {
         std::thread::scope(|scope| {
             use std::io::Read as _;
             let sent = body.get("max_tokens").and_then(|value| value.as_u64());
-            let replay_private_reasoning = body
+            let model_l_obs = body
                 .get("model")
                 .and_then(|model| model.as_str())
-                .is_some_and(|model| self.replays_private_reasoning(model));
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let replay_private_reasoning = !model_l_obs.is_empty()
+                && self.replays_private_reasoning(&model_l_obs);
+            let is_glm_obs = self.is_glm_provider_route(&model_l_obs);
+            let runaway_retries = glm_runaway_retry_count(&body);
+            let is_hop1_obs = !tools.is_empty()
+                && !body.get("messages").and_then(|m| m.as_array()).is_some_and(|ms| {
+                    ms.iter()
+                        .any(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
+                });
+            let glm_think_abort_secs = if is_glm_obs && runaway_retries < 2 {
+                let base = if is_hop1_obs {
+                    let h1 = glm_hop1_think_abort_secs();
+                    if h1 > 0 { h1 } else { glm_hop_think_abort_secs() }
+                } else {
+                    glm_hop_think_abort_secs()
+                };
+                if runaway_retries == 1 && base > 0 {
+                    base.min(90)
+                } else {
+                    base
+                }
+            } else {
+                0
+            };
+            let glm_loop_guard = is_glm_obs && runaway_retries < 2 && glm_reasoning_loop_guard_enabled();
             // No clock on a live stream: a model thinking behind keep-alives or a
             // quiet socket is never cut. The stream ends when the server ends it,
             // or when the operator cancels (which aborts the socket at once).
@@ -4476,6 +5128,8 @@ impl HttpClub {
                 let (resp, mut accounting) =
                     self.send_with_retry_origin(&bytes, Some(cancel), Some(&abort), origin)?;
                 wire.phase("streaming");
+                let stream_started = Instant::now();
+                let mut next_loop_check_bytes: usize = 16_384;
                 let mut last_heartbeat = None;
                 let poolable = stream_body_poolable(&resp);
                 let mut reader = BufReader::new(accounting.response_reader(resp.into_reader()));
@@ -4605,6 +5259,11 @@ impl HttpClub {
                         SseEvent::Chunk(chunk) => {
                             // Error frames can carry the attempt's final usage too.
                             usage_commit.observe(&chunk);
+                            if chunk.get("usage").is_some_and(serde_json::Value::is_object)
+                                && let Some(usage) = usage_commit.raw_usage()
+                            {
+                                wire.set_usage(usage);
+                            }
                             // Some servers stream an {"error":…} frame instead of a status.
                             if let Some(msg) = extract_api_error(&chunk) {
                                 return Err(format!("api error: {msg}"));
@@ -4648,6 +5307,33 @@ impl HttpClub {
                                 } else {
                                     on_delta(StreamDelta::Reasoning(&r));
                                 }
+                                if acc.content.is_empty() && acc.tool_calls.is_empty() {
+                                    let r_len = acc.reasoning_text().len();
+                                    if glm_think_abort_secs > 0
+                                        && stream_started.elapsed().as_secs() >= glm_think_abort_secs
+                                    {
+                                        eprintln!(
+                                            "[club:{}] GLM {} thinking exceeded {}s ({} reasoning bytes, 0 tool frames) — aborting to act now",
+                                            self.name,
+                                            if is_hop1_obs { "Hop-1" } else { "single-hop" },
+                                            glm_think_abort_secs,
+                                            r_len
+                                        );
+                                        abort.abort();
+                                        return Err(GLM_RUNAWAY_REASONING_ERR.to_string());
+                                    }
+                                    if glm_loop_guard && r_len >= next_loop_check_bytes {
+                                        next_loop_check_bytes = r_len + 2_048;
+                                        if detect_reasoning_repetition_loop(acc.reasoning_text()) {
+                                            eprintln!(
+                                                "[club:{}] GLM streaming reasoning repetition loop detected at {} bytes — aborting",
+                                                self.name, r_len
+                                            );
+                                            abort.abort();
+                                            return Err(GLM_RUNAWAY_REASONING_ERR.to_string());
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -4690,6 +5376,7 @@ impl HttpClub {
                 if let Some(usage) = messages_stream
                     .as_ref()
                     .and_then(deepseek_messages::StreamTranslator::native_usage)
+                    .or_else(|| usage_commit.raw_usage())
                 {
                     wire.set_usage(usage);
                 }
@@ -4805,9 +5492,33 @@ fn inject_stream_reminder(body: &mut serde_json::Value, reminder: &str) {
     );
 }
 
+pub(crate) fn opencode_session(base_url_lc: &str) -> Option<&'static str> {
+    if !base_url_lc.contains("opencode.ai/zen") {
+        return None;
+    }
+    static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    Some(SESSION.get_or_init(|| {
+        std::env::var("ANGEL_OPENCODE_SESSION")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                format!("angel-{}-{nanos:x}", std::process::id())
+            })
+    }))
+}
+
 #[cfg(test)]
 #[path = "../../../../tests/cockpit/club/http_launch__tests.rs"]
 mod launch_tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/cockpit/club/http__opencode_session_tests.rs"]
+mod opencode_session_tests;
 
 #[cfg(test)]
 #[path = "../../../../tests/cockpit/club/http__tests.rs"]
@@ -4844,3 +5555,7 @@ mod glm_image_recovery_tests;
 #[cfg(test)]
 #[path = "../../../../tests/cockpit/club/http__dead_peer_tests.rs"]
 mod dead_peer_tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/cockpit/club/http__reservation_tests.rs"]
+mod reservation_tests;

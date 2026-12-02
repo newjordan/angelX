@@ -82,7 +82,7 @@
       "half_cell_coverage": 43,
       "opaque_pixels": 563,
       "piece": 6,
-      "sha256": "f7d2af6ef17b5fdd37070b7586722116f57b0a72a3d5ccdec1033933ab68a0d2",
+      "sha256": "7169e0f22d1e673bc1eeb7c18f7d891ef40d02ba408efd4f69cf8d4a7fb08f91",
       "source_scale": 0.14516129032258066,
       "state": "hud"
     },
@@ -101,7 +101,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 288,
       "piece": 1,
-      "sha256": "9a7e844976f38fdc44e6d9822bd4aa1df427fea1928aa04bfc01ec8e1304bf61",
+      "sha256": "39aac19471ea54536aabc16bb08b4e616c9eed440afeb95b63601a32f5609069",
       "source_scale": 0.08372093023255814,
       "state": "hud"
     },
@@ -120,7 +120,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 288,
       "piece": 2,
-      "sha256": "27fdb8eefe686e4f81f5a0f2aaa7716ec48779f5c368866e492e4590a48f83cb",
+      "sha256": "1d13bacbc79322f1c25b80f2256b15056a008f3666a5a7e13390784dea8d271f",
       "source_scale": 0.08411214953271028,
       "state": "hud"
     },
@@ -139,7 +139,7 @@
       "half_cell_coverage": 15,
       "opaque_pixels": 273,
       "piece": 8,
-      "sha256": "f620f6a2bc0c8c0d7f0299d6df6c9609cf9dae93e4f5aae460a993dca66ee424",
+      "sha256": "aa37a3de583bd3daa6f909215cae98e62c676e5a461dbba64d88f6507851a2f5",
       "source_scale": 0.12643678160919541,
       "state": "hud"
     },
@@ -177,7 +177,7 @@
       "half_cell_coverage": 56,
       "opaque_pixels": 759,
       "piece": 9,
-      "sha256": "52c77443ce885d734d16f8161252e4e3c82eb82c1eabba1f58713ee397805437",
+      "sha256": "459538266067a837d63306add91347a0d2577c044587002ea1d6c42e90ed1989",
       "source_scale": 0.1735159817351598,
       "state": "hud"
     },
@@ -196,7 +196,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 288,
       "piece": 3,
-      "sha256": "76a57f2d0f10ee612d9ce04d0ee2d82809b141ff2b5ae08fa291230a3d65b80a",
+      "sha256": "79881e9d71871a999c36be8b234262ef4b93d0dc9e931e58538dd6fb2e80c805",
       "source_scale": 0.08372093023255814,
       "state": "hud"
     },
@@ -272,7 +272,7 @@
       "half_cell_coverage": 5,
       "opaque_pixels": 82,
       "piece": 10,
-      "sha256": "6ae0057e2c3c24788b447c25aed6c3169a1f6213e1fe5b2039431a4b68098655",
+      "sha256": "3d42ffd412bbfc1b23958ec92ed191aada3b4475a9a2e0fad108896440ece156",
       "source_scale": 0.06557377049180328,
       "state": "hud"
     },

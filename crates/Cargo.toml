@@ -33,7 +33,7 @@ strip = "debuginfo"
 
 [profile.web]
 inherits = "release"
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 panic = "abort"
 strip = "symbols"

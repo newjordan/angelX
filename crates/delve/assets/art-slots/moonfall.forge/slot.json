@@ -38,7 +38,7 @@
       "opaque_pixels": 2616,
       "piece": 0,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "5dbe430fea760c7defc02b2ee4dcf1907feb71020bf322bbae762db6487fcc7d",
+      "sha256": "5393f32461e3e3c19937b334e686e160d20962c4bce6c86748ef105992fc0c67",
       "source_scale": 0.09189842805320435,
       "state": "day"
     },
@@ -58,7 +58,7 @@
       "opaque_pixels": 2611,
       "piece": 2,
       "reviewed_processing_sha256": "e2f7d461d905c243004dcf6656bc8a43c5ddc4a42763bbb7d864024b2ce42ea0",
-      "sha256": "7c6f72db9849b0e0efbfd3d24224abcfb1b69285bf29c22365fba9ea8ef606e2",
+      "sha256": "c3dacd537013ee28281e0669865180abd975d4ec338ea9cbc59ea60fbc10aef1",
       "source_scale": 0.09189842805320435,
       "state": "lit"
     },
@@ -78,7 +78,7 @@
       "opaque_pixels": 2607,
       "piece": 1,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "dbfe5f998d2c2994c216376fe8875d5a25d7d1c05aa079925e00eb78fcb23ff5",
+      "sha256": "faf8cff3582df356e1e26ba5bdd8c2b40eab733597d06ac1ac887a6c3b4d80b3",
       "source_scale": 0.09189842805320435,
       "state": "night"
     },
@@ -98,7 +98,7 @@
       "opaque_pixels": 2616,
       "piece": 0,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "5dbe430fea760c7defc02b2ee4dcf1907feb71020bf322bbae762db6487fcc7d",
+      "sha256": "5393f32461e3e3c19937b334e686e160d20962c4bce6c86748ef105992fc0c67",
       "source_scale": 0.09189842805320435,
       "state": "day"
     },
@@ -118,7 +118,7 @@
       "opaque_pixels": 2611,
       "piece": 2,
       "reviewed_processing_sha256": "e2f7d461d905c243004dcf6656bc8a43c5ddc4a42763bbb7d864024b2ce42ea0",
-      "sha256": "7c6f72db9849b0e0efbfd3d24224abcfb1b69285bf29c22365fba9ea8ef606e2",
+      "sha256": "c3dacd537013ee28281e0669865180abd975d4ec338ea9cbc59ea60fbc10aef1",
       "source_scale": 0.09189842805320435,
       "state": "lit"
     },
@@ -138,7 +138,7 @@
       "opaque_pixels": 2607,
       "piece": 1,
       "reviewed_processing_sha256": "2bb9bd634b0a82d6f8c3afc834bb9c39bf48214d6c6937b5b3411da421dd21d4",
-      "sha256": "dbfe5f998d2c2994c216376fe8875d5a25d7d1c05aa079925e00eb78fcb23ff5",
+      "sha256": "faf8cff3582df356e1e26ba5bdd8c2b40eab733597d06ac1ac887a6c3b4d80b3",
       "source_scale": 0.09189842805320435,
       "state": "night"
     }

@@ -43,6 +43,7 @@ pub struct Keys {
     pub sword: &'static str,
     pub quaff: &'static str,
     pub cycle: &'static str,
+    pub flask: &'static str,
     pub spells: [&'static str; cards::SPELL_SLOTS],
     pub ult: &'static str,
     pub take: &'static str,
@@ -59,6 +60,7 @@ impl Keys {
         sword: "Q",
         quaff: "Z",
         cycle: "P",
+        flask: "B",
         spells: ["1", "2", "3", "4"],
         ult: "R",
         take: "E",
@@ -73,6 +75,7 @@ impl Keys {
         sword: "[",
         quaff: "]",
         cycle: "End",
+        flask: "Ins",
         spells: ["5", "6", "7", "\\"],
         ult: "Y",
         take: "H",
@@ -107,11 +110,12 @@ impl Keys {
 
     pub fn kit_line(&self) -> String {
         format!(
-            "{} sword  {} bomb  {} take  {} spells  {} quaff  {} next card  {} ultimate",
+            "{} sword  {} bomb  {} take  {} spells  {} flask  {} quaff  {} next card  {} ultimate",
             self.sword,
             self.bomb,
             self.take,
             self.spell_keys(),
+            self.flask,
             self.quaff,
             self.cycle,
             self.ult
@@ -170,10 +174,10 @@ impl WishHud {
 
     pub fn state(self) -> &'static str {
         match self {
-            Self::Ready { great, .. } if great > 0 => "T super wish",
+            Self::Ready { wishes: 0, great } if great > 0 => "T super wish",
             Self::Ready { .. } => "T wish",
             Self::Spent => "spent",
-            Self::Closed => "next floor",
+            Self::Closed => "none left",
             Self::Fallen => "fallen",
         }
     }
@@ -185,6 +189,28 @@ impl WishHud {
             Self::Ready { wishes: hero.wishes, great: hero.great_wishes }
         } else {
             Self::Closed
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpellPip {
+    Coming,
+    Held,
+    Spent,
+}
+
+impl SpellPip {
+    pub fn of(run: &Run, hero: &Hero) -> Option<SpellPip> {
+        let depth = run.dungeon.depth;
+        if hero.spell_wish {
+            Some(Self::Held)
+        } else if depth == 0 || run.deep.is_some() || depth > super::spell_wish::SPELL_FLOOR {
+            None
+        } else if depth < super::spell_wish::SPELL_FLOOR {
+            Some(Self::Coming)
+        } else {
+            Some(Self::Spent)
         }
     }
 }
@@ -204,6 +230,8 @@ pub struct Hud {
     pub bombs: u32,
     pub max_bombs: u32,
     pub ult: Slot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flask: Option<Slot>,
     pub rune: Option<(String, u32)>,
     pub carrying: String,
     pub take: Option<(String, String)>,
@@ -226,6 +254,8 @@ pub struct Hud {
     pub corpses: Option<Slot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skeleton_wall: Option<Slot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub golem: Option<Slot>,
 }
 
 impl Run {
@@ -412,6 +442,7 @@ impl Run {
                     format!("{}%", hero.ult_charge * 100 / ults::ULT_FULL)
                 },
             ),
+            flask: Some(flask_slot(hero, keys)),
             rune: hero
                 .rune
                 .map(|held| (held.kind.name().to_string(), held.left.div_ceil(HZ))),
@@ -439,8 +470,26 @@ impl Run {
                     else if left > 0 { format!("{}s", left.div_ceil(HZ)) } else { "ready".into() };
                 Slot::new(keys.guard, "Skeleton Wall", 1.0 - left as f32 / minions::WALL_REARM as f32, state)
             }),
+            golem: minions::summoner(hero)
+                .then(|| self.minions.raised.iter().find(|m| m.summoner == Some(id) && m.kind.golem()))
+                .flatten()
+                .map(|g| {
+                    let state = if g.down() { "down".to_string() } else { format!("{}/{}", g.hp, g.max_hp) };
+                    Slot::new("G", g.kind.name(), g.hp as f32 / g.max_hp.max(1) as f32, state)
+                }),
         })
     }
+}
+
+pub fn flask_slot(hero: &Hero, keys: &Keys) -> Slot {
+    let state = if hero.flask_full() {
+        "ready".to_string()
+    } else if hero.flask_ready() {
+        format!("{}%", hero.flask * 100 / flask::FULL)
+    } else {
+        "dry".to_string()
+    };
+    Slot::new(keys.flask, "Flask", hero.flask_share(), state)
 }
 
 pub fn hand_key(keys: &Keys, slot: usize) -> &'static str {

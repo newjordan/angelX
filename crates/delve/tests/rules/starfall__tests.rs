@@ -180,7 +180,7 @@ fn the_fallen_star_is_the_first_toucher_s_wish_and_otherwise_fades() {
     let mut run = quiet(7, 2, 0);
     run.star_falls_for_test();
     let land = run.starfall.star.as_ref().unwrap().land;
-    let grid = Grid { room: run.room(), barred: false };
+    let grid = Grid { surface: run.room(), barred: false, bog: true };
     assert_eq!(grid.tile_at(land.0, land.1), Tile::Floor);
     for h in run.players.values() {
         assert!((h.x - land.0).hypot(h.y - land.1) >= CLEAR_OF_KNIGHTS, "someone walks to it");
@@ -255,7 +255,7 @@ fn a_star_crosses_an_open_floors_map_once_its_chambers_have_been_cleared() {
     assert!(run.quiet_moments() >= at[0]);
     assert!(until_star(&mut run, QUIET + 5), "the open map has its sky too");
     let land = run.starfall.star.as_ref().unwrap().land;
-    let grid = Grid { room: run.room(), barred: false };
+    let grid = Grid { surface: run.room(), barred: false, bog: true };
     assert_eq!(grid.tile_at(land.0, land.1), Tile::Floor);
 }
 

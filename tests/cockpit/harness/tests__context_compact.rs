@@ -2955,3 +2955,80 @@ fn context_compact_constraint_ledger_reports_excerpt_and_drop() {
     .unwrap();
     assert_eq!(ledger["boundary"], 2);
 }
+
+#[test]
+fn turn_boundary_compaction_resists_single_hop_thrash_under_provider_bpe_overage_and_heals_bloated_notes() {
+    let _guard = crate::tests::env_lock();
+    let _sync = EnvGuard::set("ANGEL_COMPACT_SYNC_LLM", "0");
+    let reg = registry_with_store(Arc::new(crate::knowledge::memory::store::NullStore));
+    let (tx, _rx) = mpsc::channel();
+    let budget = 10_000usize;
+
+    let mut history = vec![
+        ChatMsg::system("system"),
+        ChatMsg::harness(format!(
+            "{}⠁\n\n## Task\n- win the benchmark\n\n## Facts\n- baseline measured",
+            crate::agent::compaction::COMPACTION_NOTE_HEADER
+        )),
+        ChatMsg::user("win the benchmark without breaking the contract"),
+    ];
+    for hop in 0..3 {
+        let id = format!("hop-{hop}");
+        history.push(ChatMsg::assistant_calls(vec![ToolCall {
+            id: id.clone(),
+            name: "shell".into(),
+            args: serde_json::json!({"command": "echo ok"}),
+        }]));
+        history.push(ChatMsg::tool(id, "ok"));
+    }
+    history.push(ChatMsg::assistant("next check"));
+
+    for keep_recent_tokens in [200usize, 0] {
+        assert!(
+            !maybe_compact_for_turn_with_used(
+                &PanickingSummarizerClub,
+                &mut history,
+                budget,
+                2,
+                keep_recent_tokens,
+                &[],
+                &reg,
+                &tx,
+                Some(budget + 500),
+            ),
+            "must not bust the prompt cache when reclaimable window tokens are tiny (keep_recent_tokens={keep_recent_tokens})"
+        );
+    }
+
+    let mut bloated_note = format!(
+        "{}⠁\n\n## Task\n- win the benchmark",
+        crate::agent::compaction::COMPACTION_NOTE_HEADER
+    );
+    for i in 0..40 {
+        let digest = crate::knowledge::cut::sha256_hex(format!("legacy-{i}").as_bytes());
+        bloated_note.push_str(&format!("\n[trajectory-sha256:{digest}]"));
+    }
+    history[1] = ChatMsg::harness(bloated_note);
+    assert!(
+        maybe_compact_for_turn_with_used(
+            &PanickingSummarizerClub,
+            &mut history,
+            budget,
+            2,
+            200,
+            &[],
+            &reg,
+            &tx,
+            Some(budget + 500),
+        ),
+        "legacy bloated compaction note must immediately heal itself"
+    );
+    let healed = history
+        .iter()
+        .find(|m| crate::agent::compaction::is_compaction_note(m))
+        .unwrap();
+    assert!(
+        healed.content.matches("trajectory-sha256:").count()
+            <= crate::agent::harness::trajectory::MAX_INLINE_PARKED_DIGESTS
+    );
+}

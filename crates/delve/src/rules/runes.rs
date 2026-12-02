@@ -48,6 +48,19 @@ impl RuneKind {
         }
     }
 
+    pub fn does(self) -> &'static str {
+        match self {
+            RuneKind::Haste => "You run faster for 12 seconds.",
+            RuneKind::DoubleDamage => "Your hits do double damage for 15 seconds.",
+            RuneKind::Regeneration => "Health comes back fast for 15 seconds, until you are hit.",
+            RuneKind::Arcane => "Spells, roll and ultimate recharge faster for 15 seconds.",
+            RuneKind::Invisibility => "Monsters cannot see you for 10 seconds.",
+            RuneKind::Illusion => "Two copies of you appear and draw the monsters' fire.",
+            RuneKind::Bounty => "Gold for every knight still standing, right now.",
+            RuneKind::Wisdom => "Experience for the whole party, right now.",
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             RuneKind::Haste => "haste",
@@ -267,6 +280,7 @@ impl Run {
         }
         self.cues.push(format!("rune:{}", kind.word()));
         self.found = Some((self.tick, id, format!("{}!", kind.name())));
+        self.took.insert(id, (self.tick, format!("{}!", kind.name()), kind.does().to_string()));
         self.sounds.push("card_pickup");
         self.runes_taken += 1;
         if self.runes_taken >= RUNNER {

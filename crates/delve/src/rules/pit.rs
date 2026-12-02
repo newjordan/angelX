@@ -135,7 +135,7 @@ impl Run {
         self.slams.retain(|s| s.left > 0);
         for (x, y) in landed {
             let room = &self.dungeon.rooms[self.at];
-            let grid = Grid { room, barred: true };
+            let grid = Grid { surface: room, barred: true, bog: true };
             for hero in self.players.values_mut().filter(|h| h.hp > 0 && !h.stone) {
                 let d = (hero.x - x).hypot(hero.y - y);
                 if d < SLAM_REACH && hero.invulnerable == 0 {

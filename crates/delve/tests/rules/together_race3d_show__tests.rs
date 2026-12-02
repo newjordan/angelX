@@ -138,6 +138,7 @@ fn the_show_is_bounded_and_left_out_of_a_quiet_save() {
 #[test]
 fn a_race_played_with_wrecks_keeps_a_valid_show_and_holds_the_room() {
     let mut run = racing(Course::Griffin, 2);
+    run.set_away(2, true);
     let t = track(Course::Griffin);
     {
         let r = run.race3d.as_mut().unwrap();
@@ -150,7 +151,7 @@ fn a_race_played_with_wrecks_keeps_a_valid_show_and_holds_the_room() {
         held |= run.hitstop.left > 0;
         assert!(run.race3d.as_ref().unwrap().valid());
     }
-    assert!(held, "the room was held for the wreck");
+    assert!(held, "alone, the room was held for the wreck");
     let race = run.race3d.as_ref().unwrap();
     assert!(race.show.fx.iter().any(|f| f.kind == Kind::Wreck && f.seat == 1));
 }

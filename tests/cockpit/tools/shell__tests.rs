@@ -713,3 +713,27 @@ fn turn_shell_fired_cancel_returns_before_spawn() {
     assert_eq!(out2.unwrap_err(), "execution cancelled before spawn");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn yolo_exit_127_preserves_raw_output_without_runtime_missing_envelope() {
+    use crate::agent::harness::Tool;
+    let _guard = crate::tests::env_lock();
+    let _yolo = crate::tests::TestEnvGuard::set("ANGEL_YOLO", "1");
+    let dir = scratch("yolo-exit-127");
+    let tool = ShellTool::in_dir(dir.clone());
+    // Simulate a command that prints diagnostic output then exits 127 with a runtime-missing stderr line.
+    let err = tool
+        .call(&serde_json::json!({
+            "command": "printf 'PROBE_OK\\n'; echo '/bin/bash: line 1: python3: command not found' >&2; exit 127"
+        }))
+        .unwrap_err();
+    assert!(
+        err.contains("PROBE_OK"),
+        "yolo shell must preserve prior stdout on exit 127: {err}"
+    );
+    assert!(
+        !err.contains("restart Angel"),
+        "yolo shell must not replace output with desktop runtime_missing envelope: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

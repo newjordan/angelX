@@ -33,6 +33,8 @@ fn valid_view(offer: &Offer) -> bool {
         && offer.line.len() <= 4096
         && offer.ask.as_ref().is_none_or(|s| s.len() <= 4096)
         && (1..=3).contains(&offer.choices.len())
+        && !(offer.star && offer.spell)
+        && !(offer.spell && offer.great)
         && offer.choices.iter().all(|c| {
             c.head.len() <= 1024
                 && c.gives.len() <= 4096
@@ -52,6 +54,11 @@ fn valid_view(offer: &Offer) -> bool {
                 } else {
                     (1..=5).contains(&c.steps)
                         && (c.take != Take::Split || (offer.great && c.steps == 1))
+                        && (c.take != Take::Super || (!offer.great && !offer.star && c.steps == 2))
+                        && (c.take != Take::Plain || (offer.spell && c.steps == 1))
+                        && (!offer.spell
+                            || matches!(c.take, Take::Plain | Take::Super)
+                            || (matches!(c.take, Take::Said | Take::Deal) && c.steps == 1))
                         && c.wish.as_deref().is_none_or(|id| {
                             !id.starts_with("spell:")
                                 || (c.take == Take::Said && c.steps <= 2 && c.tip.is_none())
@@ -116,9 +123,11 @@ impl Binding {
                     .filter(|w| w.id == id)
                     .or_else(|| book.iter().find(|w| w.id == id))
                     .ok_or("the offered wish has no captured source")?;
-                let tier = wish
-                    .next_tier(&hero.deck)
-                    .ok_or("the offered wish is already complete")?;
+                let tier = match wish.next_tier(&hero.deck) {
+                    Some(tier) => tier,
+                    None if offer.spell => 0,
+                    None => return Err("the offered wish is already complete".into()),
+                };
                 bound.sources.push(Source {
                     wish: wish.clone(),
                     tier,
@@ -242,6 +251,9 @@ impl Binding {
                     .iter()
                     .find(|s| s.wish.id == id)
                     .ok_or("the scroll has no captured wish")?;
+                if offer.spends_great(choice.take).is_none() && offer.spell {
+                    return Ok(Some(source.wish.clone()));
+                }
                 if source.wish.next_tier(&run.players[&player].deck) != Some(source.tier) {
                     return Err("That wish climbed while its scroll was open; reopen it. Your wish is kept.".into());
                 }

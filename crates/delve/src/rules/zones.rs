@@ -645,7 +645,7 @@ impl Run {
         };
         if let Some(by) = to {
             let mover = if flies { Mover::Flier } else { Mover::Walker };
-            let grid = Grid { room: &self.dungeon.rooms[self.at], barred: self.barred() };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
             let enemy = &mut self.enemies[i];
             (enemy.x, enemy.y) = grid.slide((enemy.x, enemy.y), by, radius, mover);
         }

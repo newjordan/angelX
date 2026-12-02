@@ -129,7 +129,7 @@ impl Run {
         count: usize,
         keep: impl Fn(f32, f32) -> bool,
     ) -> Vec<(f32, f32)> {
-        let grid = Grid { room: &self.dungeon.rooms[index], barred: self.barred() };
+        let grid = Grid { surface: &self.dungeon.rooms[index], barred: self.barred(), bog: true };
         let mut out: Vec<(f32, f32)> = Vec::with_capacity(count);
         let rings = [0.0f32, 2.4, 4.8, 7.2];
         'next: for slot in 0..count {
@@ -446,7 +446,7 @@ impl Run {
         let mut wake = [0usize; layout::open::MAX_CHAMBERS];
         let mut nw = 0;
         {
-            let grid = Grid { room: &self.dungeon.rooms[view.map], barred };
+            let grid = Grid { surface: &self.dungeon.rooms[view.map], barred: self.barred(), bog: true };
             for (i, ch) in chambers.iter().enumerate() {
                 if ch.cleared || (i == g && ch.guarded()) {
                     continue;

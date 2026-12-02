@@ -722,7 +722,7 @@ impl Run {
     pub(super) fn apply_critters(&mut self, doings: Doings) {
         for (x, y) in doings.erupts {
             let room = &self.dungeon.rooms[self.at];
-            let grid = Grid { room, barred: true };
+            let grid = Grid { surface: room, barred: true, bog: true };
             for hero in self.players.values_mut().filter(|h| h.targetable()) {
                 if (hero.x - x).hypot(hero.y - y) < MOLE_REACH {
                     hero.hurt(22);
@@ -742,7 +742,7 @@ impl Run {
         }
         for ((x, y), (dx, dy)) in doings.bashes {
             let room = &self.dungeon.rooms[self.at];
-            let grid = Grid { room, barred: true };
+            let grid = Grid { surface: room, barred: true, bog: true };
             let mut held = Vec::new();
             let mut broke = false;
             for (&id, hero) in self.players.iter_mut().filter(|(_, h)| h.targetable()) {
@@ -800,7 +800,7 @@ impl Run {
         }
         for (x, y, reach, (dx, dy)) in doings.rams {
             let room = &self.dungeon.rooms[self.at];
-            let grid = Grid { room, barred: true };
+            let grid = Grid { surface: room, barred: true, bog: true };
             for hero in self.players.values_mut().filter(|h| h.targetable()) {
                 if hero.invulnerable == 0 && (hero.x - x).hypot(hero.y - y) < reach {
                     hero.hurt(18);
@@ -875,10 +875,7 @@ impl Run {
             .map(|(&id, h)| (id, h.x, h.y))
             .collect();
         let barred = self.barred();
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         for enemy in self.enemies.iter_mut().filter(|e| e.hp > 0 && e.latched() && !e.asleep(self.tick)) {
             let Some(&(id, ..)) = standing.iter().min_by(|a, b| {
                 (a.1 - enemy.x)

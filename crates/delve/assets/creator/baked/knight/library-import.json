@@ -49,7 +49,7 @@
       "edge_agreement": 1.0,
       "key_colour_agreement": 1.0,
       "opaque_pixels": 1874,
-      "sha256": "cd259ad2a85e14117977b46ade70ddbacec58a744e7ca53a62442414c673c291",
+      "sha256": "d76c50980e202e4368807133cdbfeb4830171db7e571ccc983aaab5925b47a10",
       "silhouette_iou": 1.0,
       "size": [
         64,
@@ -61,7 +61,7 @@
       "edge_agreement": 1.0,
       "key_colour_agreement": 1.0,
       "opaque_pixels": 1405,
-      "sha256": "78a4773aed35a90e21b5775e4b4b279105ac9bbdafa12496a228a4427aee308e",
+      "sha256": "7d6af18dc9728ed7d1f5bec529ebc18521a07815d2d3414cfd2e9bb90a4e05cf",
       "silhouette_iou": 1.0,
       "size": [
         64,
@@ -73,7 +73,7 @@
       "edge_agreement": 1.0,
       "key_colour_agreement": 1.0,
       "opaque_pixels": 1715,
-      "sha256": "d9af94ae68f5260bc0c7ec76861bdb14d7f8721f7be217c73489256310c399d8",
+      "sha256": "9fcdd95e6dd89bc154350e769abd833ed187557baf5b2fe1f0166a7a48d7f3a3",
       "silhouette_iou": 1.0,
       "size": [
         64,

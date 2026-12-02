@@ -55,24 +55,6 @@ impl Key {
     }
 }
 
-fn settle(room: &Room, x: f32, y: f32) -> (f32, f32) {
-    for ring in 0..16 {
-        let r = ring as f32 * 0.5;
-        for step in 0..16 {
-            let a = step as f32 / 16.0 * std::f32::consts::TAU;
-            let (px, py) = (x + a.cos() * r, y + a.sin() * r);
-            let (col, row) = (
-                (px / TILE_UNITS).floor() as i32,
-                (py / TILE_UNITS).floor() as i32,
-            );
-            if room.tile(col, row) == Tile::Floor {
-                return (px, py);
-            }
-        }
-    }
-    (room.width() / 2.0, room.height() / 2.0)
-}
-
 pub fn bearer_name(kind: EnemyKind) -> String {
     let name = bestiary::ENTRIES
         .iter()
@@ -241,7 +223,7 @@ impl Run {
         {
             return;
         }
-        let (x, y) = settle(self.room(), x, y);
+        let (x, y) = self.lay_spot(x, y);
         self.works.key.hold = Hold::Lying {
             room: self.at,
             x,
@@ -296,7 +278,7 @@ impl Run {
                     };
                 }
                 Some(hero) => {
-                    let (x, y) = settle(self.room(), hero.x, hero.y);
+                    let (x, y) = self.lay_spot(hero.x, hero.y);
                     self.works.key.hold = Hold::Lying {
                         room: self.at,
                         x,
@@ -309,7 +291,7 @@ impl Run {
                     let Hold::Carried { x, y, .. } = self.works.key.hold else {
                         return;
                     };
-                    let (x, y) = settle(self.room(), x, y);
+                    let (x, y) = self.lay_spot(x, y);
                     self.works.key.hold = Hold::Lying {
                         room: self.at,
                         x,
@@ -355,7 +337,7 @@ impl Run {
                 || hero.x > room.width() - 1.0
                 || hero.y > room.height() - 1.0
             {
-                let grid = Grid { room, barred };
+                let grid = Grid { surface: room, barred, bog: true };
                 let was = (hero.x, hero.y);
                 (hero.x, hero.y) = grid.halted(was, (ux * 1.2, uy * 1.2));
             }

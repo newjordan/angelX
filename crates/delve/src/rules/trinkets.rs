@@ -149,6 +149,9 @@ impl Run {
             return false;
         };
         let (hx, hy) = (hero.x, hero.y);
+        if self.take_gift(id) {
+            return true;
+        }
         if self.use_wayfarer(id) {
             return true;
         }
@@ -326,11 +329,13 @@ impl Run {
 impl Run {
     pub fn standing_finds(&self) -> Vec<(usize, crate::world::finds::Find)> {
         let lots = crate::world::wishes::lots(&self.kingdom.wishes);
+        let surface = super::world::room_of(&self.dungeon, RoomKind::Kingdom).map(|i| &self.dungeon.rooms[i]);
         crate::world::finds::finds(self.seed)
             .iter()
             .copied()
             .enumerate()
             .filter(|(_, f)| !lots.iter().flatten().any(|l| l.contains(f.at.0, f.at.1)))
+            .filter(|(_, f)| surface.is_none_or(|r| r.tile(f.at.0, f.at.1) == Tile::Floor))
             .collect()
     }
 
@@ -372,6 +377,7 @@ impl Run {
                 self.sounds.push(super::chatter::clip(id, "ooh", (tick % 2) as usize));
                 let found = self.kingdom.found;
                 match all.iter().find(|(k, f)| found & (1 << k) == 0 && f.kind != Kind::Campfire) {
+                    Some((_, f)) if crate::world::plan::tabula() => format!("WANDERER: {} {}", f.kind.told().replace(" IN", "").replace(" TO", ""), crate::world::finds::told_where(f.at)),
                     Some((_, f)) => format!("A WANDERER: {} {}", f.kind.told(), f.biome.name().to_uppercase()),
                     None => "A WANDERER: YOU HAVE SEEN ALL I KNOW".to_string(),
                 }
@@ -387,9 +393,9 @@ impl Run {
                     return false;
                 };
                 let gift = match which {
-                    0 if hero.hand.len() < cards::HAND => {
-                        hero.hand.push("potion".into());
-                        "A POTION"
+                    0 if !hero.flask_full() => {
+                        hero.pour_potion();
+                        "A POTION, POURED INTO YOUR FLASK"
                     }
                     1 if hero.hand.len() < cards::HAND => {
                         hero.hand.push("thunder-scroll".into());
@@ -412,14 +418,21 @@ impl Run {
                 let Some(hero) = self.players.get_mut(&id) else {
                     return false;
                 };
-                if let Some(at) = hero.hand.iter().position(|c| c == "potion") {
+                let old = hero.hand.iter().position(|c| c == super::flask::POTION);
+                if let Some(at) = old {
                     hero.hand[at] = "thunder-scroll".into();
-                    self.sounds.push("gold");
-                    self.sounds.push(super::chatter::clip(id, "ooh", (tick % 2) as usize));
-                    "THE HERMIT TRADES A THUNDER SCROLL FOR YOUR POTION".to_string()
+                } else if hero.flask >= super::flask::FULL / 2 && hero.hand.len() < cards::HAND {
+                    hero.flask -= super::flask::FULL / 2;
+                    hero.hand.push("thunder-scroll".into());
                 } else {
                     made = false;
-                    "THE HERMIT WANTS A POTION FOR HIS THUNDER SCROLL".to_string()
+                }
+                if made {
+                    self.sounds.push("gold");
+                    self.sounds.push(super::chatter::clip(id, "ooh", (tick % 2) as usize));
+                    "THE HERMIT TRADES A THUNDER SCROLL FOR A SWIG OF YOUR FLASK".to_string()
+                } else {
+                    "THE HERMIT WANTS HALF YOUR FLASK FOR HIS THUNDER SCROLL".to_string()
                 }
             }
             Kind::Hermit => "THE HERMIT HAS NOTHING MORE TO TRADE".to_string(),
@@ -431,7 +444,7 @@ impl Run {
                 for k in 0..3 {
                     boon = match (i + k) % 3 {
                         0 if hero.hp < hero.max_hp => Some("YOU ARE MENDED"),
-                        1 if hero.hand.len() < cards::HAND => Some("A POTION"),
+                        1 if !hero.flask_full() => Some("A POTION"),
                         2 if hero.bombs < hero.bomb_limit() => Some("A BOMB"),
                         _ => None,
                     };
@@ -446,7 +459,9 @@ impl Run {
                     self.score -= COIN;
                     match boon {
                         "YOU ARE MENDED" => hero.hp = hero.max_hp,
-                        "A POTION" => hero.hand.push("potion".into()),
+                        "A POTION" => {
+                            hero.pour_potion();
+                        }
                         _ => hero.give_bombs(1),
                     }
                     self.sounds.push("wish_grant");

@@ -24,7 +24,7 @@ pub struct RecruitUlt {
 pub type RecruitUlts = BTreeMap<String, RecruitUlt>;
 
 pub fn recruit(kit: &str) -> bool {
-    knights::knight(kit).is_some() && knights::plain_seat(kit).is_none() && ults::Ult::own(kit).is_none()
+    knights::knight(kit).is_some() && knights::plain_seat(kit).is_none() && !knights::is_suit(kit) && ults::Ult::own(kit).is_none()
 }
 
 pub fn question(kit: &str) -> String {

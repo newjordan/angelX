@@ -345,10 +345,7 @@ impl Run {
     }
 
     pub(super) fn lane_squires_follow(&mut self) {
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         for squire in &mut self.lane_squires {
             let Some(hero) = self.players.get(&squire.owner) else {
                 continue;
@@ -386,10 +383,7 @@ impl Run {
                 continue;
             }
             let hero = &self.players[&owner];
-            let grid = Grid {
-                room: &self.dungeon.rooms[self.at],
-                barred: true,
-            };
+            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
             let (x, y) = hireling::beside(&grid, (hero.x, hero.y));
             self.lane_squires.push(Squire {
                 owner,
@@ -513,10 +507,7 @@ impl Run {
                 }
             }
         }
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         if (goal.0 - s.x).hypot(goal.1 - s.y) > 0.8 {
             let (ux, uy) = unit(goal.0 - s.x, goal.1 - s.y);
             let pace = HERO_SPEED * DT * if kind == Kind::Ninja { 1.25 } else { 0.9 };

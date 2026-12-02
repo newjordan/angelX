@@ -360,7 +360,7 @@ impl Run {
         }
     }
 
-    fn guardian_icon_room(&self) -> Option<usize> {
+    pub(super) fn guardian_icon_room(&self) -> Option<usize> {
         match &self.boss_gates {
             Some(g) => {
                 let kind = self.dungeon.rooms.get(g.guardian)?.kind;

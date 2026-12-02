@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 #[path = "together_tune__pin_fixture.rs"]
 mod pin_fixture;
 
-const TODAY: [u64; 2] = [3226237403750841178, 14999891280965652695];
-const BEFORE_SHOT_SIZE: [u64; 2] = [1325769177011145675, 1924171319231336929];
+const TODAY: [u64; 2] = [4441286225058107489, 12686255557232517595];
+const BEFORE_SHOT_SIZE: [u64; 2] = [16570667210067147888, 2824317944638814981];
 
 fn played(tune: Tune) -> [u64; 2] {
     played_with(tune, false)
@@ -109,6 +109,13 @@ fn played_with(tune: Tune, without_beats: bool) -> [u64; 2] {
         run.ledger = Default::default();
         run.home.sky = Default::default();
         run.dungeon.altar_at.clear();
+        for hero in run.players.values_mut() {
+            assert!(hero.great_wishes <= crate::rules::overclass::START_SUPER_WISHES && !hero.spell_wish);
+            hero.great_wishes = 0;
+        }
+        if let Some(window) = run.window.as_mut() {
+            window.great = false;
+        }
         let tally = format!("\"floor_tally\":{},", serde_json::to_string(&run.floor_tally).unwrap());
         let snapshot = pin_fixture::snapshot(&run);
         let json = serde_json::to_string(&snapshot).unwrap();

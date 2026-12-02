@@ -181,6 +181,7 @@ impl App {
         self.atlas = self.tools.atlas();
         self.atlas_view = crate::knowledge::atlas::AtlasViewState::default();
         self.session = new_session;
+        self.agy_acp.reset();
         self.history = new_history;
         self.undone_exchange = None;
         self.goal = crate::drive::goal::load_for(&target);

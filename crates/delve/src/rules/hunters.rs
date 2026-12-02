@@ -195,7 +195,7 @@ impl Run {
                 let home = (bx - next.0).hypot(by - next.1) < br + 1.0;
                 if let Some(id) = hook.caught {
                     let room = &self.dungeon.rooms[self.at];
-                    let grid = Grid { room, barred: self.barred() };
+                    let grid = Grid { surface: room, barred: self.barred(), bog: true };
                     if let Some(hero) = self.players.get_mut(&id) {
                         let was = (hero.x, hero.y);
                         let stopped = grid.halted(was, (next.0 - was.0, next.1 - was.1));

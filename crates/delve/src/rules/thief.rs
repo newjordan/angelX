@@ -202,10 +202,7 @@ impl Run {
                 SCAVENGE_SPEED,
             )
         };
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let radius = self.enemies[at].radius();
         let mut to = grid.slide(
             (gx, gy),

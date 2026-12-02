@@ -44,15 +44,27 @@ pub fn plain_seat(id: &str) -> Option<u32> {
     }
 }
 
+/// The suits of armour worn over a calling: the four code-drawn knights'
+/// harnesses and the realm's own knight. Picked at the pub, each changes
+/// only how the knight looks; the weapon, the spells and the health are
+/// the calling's.
+pub const SUITS: [&str; 5] = ["great-helm", "sugarloaf-crusader", "plumed-bucket", "kettle-hat", REALM_SUIT];
+/// The realm's own knight, as a suit.
+pub const REALM_SUIT: &str = "realm-knight";
+
+pub fn is_suit(kit: &str) -> bool {
+    SUITS.contains(&kit)
+}
+
 pub const COMPANY: &[Knight] = &[
     Knight {
         id: "percival",
         name: "Sir Percival",
         title: "the Seeker",
-        about: "Asks every question. A good bow, a quick roll, and a potion for the road.",
+        about: "Asks every question. A good bow, a quick roll, and a flask for the road.",
         arm: "bow",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 2,
         max_hp: 100,
@@ -121,7 +133,7 @@ pub const COMPANY: &[Knight] = &[
         about: "Every tool on the belt and a capsule for each. Crossbow, quick roll, extra bombs.",
         arm: "crossbow",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 3,
         max_hp: 100,
@@ -179,10 +191,10 @@ pub const COMPANY: &[Knight] = &[
         id: "scryglass",
         name: "the Scryglass Knight",
         title: "Pictures in the Shell",
-        about: "Casts the pictures into your terminal. A staff that sparks, a kite shield, a potion for the road; as the Mage, weaves its spells: 1 Ember, 2 Frost, 3 Storm, 4 casts the mix.",
+        about: "Casts the pictures into your terminal. A staff that sparks, a kite shield, a flask for the road; as the Mage, weaves its spells: 1 Ember, 2 Frost, 3 Storm, 4 casts the mix.",
         arm: "spark-staff",
         guard: "kite-shield",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 2,
         max_hp: 100,
@@ -200,7 +212,7 @@ pub const COMPANY: &[Knight] = &[
         about: "A dwarf of the deep halls, her beard braided for war. Two axes, and a spin that cuts all round her.",
         arm: "twin-axes",
         guard: "axe-spin",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 3,
         max_hp: 130,
@@ -213,7 +225,7 @@ pub const COMPANY: &[Knight] = &[
         about: "Hold F for a cone of notes. R sings for two seconds: nearby foes sleep, even under fire.",
         arm: "note-stream",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 2,
         max_hp: 100,
@@ -242,7 +254,7 @@ pub const COMPANY: &[Knight] = &[
         about: "A smith's son grown to a giant. A great maul, a thrown hammer, a slam that shakes the floor.",
         arm: "great-maul",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 1,
         max_hp: 170,
@@ -268,7 +280,7 @@ pub const COMPANY: &[Knight] = &[
         about: "Twenty flasks on a belt and a still on his back. Fire, foul air and the one elixir.",
         arm: "flask-bandolier",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 3,
         max_hp: 120,
@@ -281,7 +293,7 @@ pub const COMPANY: &[Knight] = &[
         about: "A raider out of the north with an axe in each fist. He throws one, bounds after it, and the blood keeps him going.",
         arm: "reaver-axes",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 1,
         max_hp: 160,
@@ -294,7 +306,7 @@ pub const COMPANY: &[Knight] = &[
         about: "A tourney champion who kept the lance when she lost the horse. Long reach, a thrown javelin, and a charge nothing stands in front of.",
         arm: "war-lance",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 1,
         max_hp: 140,
@@ -307,10 +319,10 @@ pub const COMPANY: &[Knight] = &[
         id: "gravecaller",
         name: "the Gravecaller",
         title: "Lord of the Barrow",
-        about: "1-3 raise dead; 4 tears souls. His aura pulses. Space dodges and raises a dancing Skeleton Wall. Tap G for heel/vigil; hold G to spend corpses on a golem. R plants a Tombstone.",
+        about: "1-3 raise dead; 4 tears souls. His aura pulses. Space dodges and raises a dancing Skeleton Wall. Tap G for heel/vigil; hold G to spend corpses on a golem that slams and takes his blows. R plants a Tombstone.",
         arm: "grave-staff",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &["raise-ghoul", "barrow-warden", "bone-totem", "soul-rip"],
         bombs: 1,
         max_hp: 150,
@@ -319,21 +331,21 @@ pub const COMPANY: &[Knight] = &[
     Knight {
         id: "farwatch", name: "Iona Farwatch", title: "the Copper Horizon",
         about: "A fragile rifle scout. Every fourth shot cracks twice as hard. 1 sightline, 2 brass rain, 3 steady sights. R Last Light marks one distant foe.",
-        arm: "horizon-rifle", guard: "dodge-roll", hand: &["potion"],
+        arm: "horizon-rifle", guard: "dodge-roll", hand: &[],
         spells: &["far-sightline", "far-brass-rain", "far-steady"], bombs: 1, max_hp: 75,
         colours: &[('7', 'O'), ('8', 'I'), ('5', 't')],
     },
     Knight {
         id: "galeweaver", name: "Tavi Reedwake", title: "the Galeweaver",
         about: "Hold 1 to charge, release to pierce. 2 binds two foes at their feet, not their hands. 3 runs on wind and evades blows. R Needle Squall focuses one foe.",
-        arm: "reedwake-bow", guard: "dodge-roll", hand: &["potion"],
+        arm: "reedwake-bow", guard: "dodge-roll", hand: &[],
         spells: &["gale-power", "gale-shackle", "gale-windrun"], bombs: 1, max_hp: 100,
         colours: &[('7', 'l'), ('8', 'Q'), ('5', 'V')],
     },
     Knight {
         id: "cinderheart", name: "Sera Kilnheart", title: "the Emberwright",
         about: "1 sends a fire wave; 2 marks a delayed stunning pillar; 3 kindles a patch of flame. Each cast stacks attack speed, up to five. R Furnace Verdict burns one foe.",
-        arm: "kilnheart-staff", guard: "dodge-roll", hand: &["potion"],
+        arm: "kilnheart-staff", guard: "dodge-roll", hand: &[],
         spells: &["ember-wave", "ember-pillar", "ember-kindle"], bombs: 1, max_hp: 95,
         colours: &[('7', 'R'), ('8', 'O'), ('5', 'B')],
     },
@@ -347,7 +359,7 @@ pub const COMPANY: &[Knight] = &[
         about: "A spear fighter whose doubles thrust when she does. A thrown lance, a blink and a stance make more of them, and the ultimate rings her with four.",
         arm: "phantom-lance",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 1,
         max_hp: 120,
@@ -362,7 +374,7 @@ pub const COMPANY: &[Knight] = &[
         about: "A masked fencer in midnight blue. A dash that bounces off the walls, a swap with her own image, a thrust that strikes twice, and a hall of mirrors.",
         arm: "mirage-foil",
         guard: "dodge-roll",
-        hand: &["potion"],
+        hand: &[],
         spells: &[],
         bombs: 1,
         max_hp: 110,
@@ -466,7 +478,25 @@ pub const COMPANY: &[Knight] = &[
     },
 ];
 
+/// The realm's own knight, for the pub's portrait of the suit.
+pub static REALM_KNIGHT: Knight = Knight {
+    id: REALM_SUIT,
+    name: "The Realm Knight",
+    title: "of the Company",
+    about: "The realm's own harness: a plain helm and the house's colours.",
+    arm: "bow",
+    guard: "dodge-roll",
+    hand: &[],
+    spells: &[],
+    bombs: 2,
+    max_hp: 100,
+    colours: &[],
+};
+
 pub fn knight(id: &str) -> Option<&'static Knight> {
+    if id == REALM_SUIT {
+        return Some(&REALM_KNIGHT);
+    }
     COMPANY.iter().find(|k| k.id == id)
 }
 
@@ -579,6 +609,19 @@ impl Run {
         if self.naked_start || self.identity || self.home.wardrobe.knights.contains_key(&hero.name) {
             self.restore_gear(id);
         }
+    }
+
+    /// Knight `id` puts on suit `kit`: harness and helm, in that suit's
+    /// look, the calling and its kit untouched.
+    pub fn wear_suit(&mut self, id: u32, kit: &str) -> bool {
+        if !is_suit(kit) {
+            return false;
+        }
+        let Some(hero) = self.players.get_mut(&id) else { return false };
+        hero.suit = Some(kit.to_string());
+        hero.owned.body = true;
+        hero.owned.helmet = true;
+        true
     }
 
     /// Begin the delve in `pack` instead of the one the dice chose.
@@ -743,6 +786,10 @@ impl Hero {
 
     /// The colours this knight wears over the realm's red.
     pub fn colours(&self) -> &'static [(char, char)] {
+        // A suit worn is painted in its own colours, over the calling's.
+        if let Some(suit) = self.suit.as_deref().filter(|s| plain_seat(s).is_some()).and_then(knight) {
+            return suit.colours;
+        }
         self.knight
             .as_deref()
             .and_then(knight)

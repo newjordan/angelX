@@ -10,6 +10,7 @@ pub(crate) fn is_parallel_safe(name: &str) -> bool {
             | "find_files"
             | "file_search"
             | "semantic_read"
+            | "vision_look"
             | "web_search"
             | "outline"
             | "defs"

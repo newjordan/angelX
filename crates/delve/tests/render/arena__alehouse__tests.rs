@@ -66,12 +66,15 @@ fn the_code_drawn_knights_are_at_the_pub_and_draw_as_their_seats_plain_knight() 
         run.walk_alehouse();
         run.pick_patron(6, i);
         let hero = &run.players[&6];
-        assert_eq!(hero.knight.as_deref(), Some(PATRONS[i].kit));
-        assert_eq!(hero.ult(), plain.players[&seat].ult(), "{} keeps a plain knight's ultimate", PATRONS[i].kit);
+        assert_eq!(hero.suit.as_deref(), Some(PATRONS[i].kit));
         let mut drawn = hero.clone();
         (drawn.x, drawn.y, drawn.aim_x, drawn.aim_y) = {
             let p = &plain.players[&seat];
             (p.x, p.y, p.aim_x, p.aim_y)
+        };
+        (drawn.arm, drawn.weapon, drawn.knight) = {
+            let p = &plain.players[&seat];
+            (p.arm.clone(), p.weapon, p.knight.clone())
         };
         let got = knights::figure_at(&drawn, 6, false, Default::default(), false, 0);
         assert_eq!((got.w, got.h), (wanted.w, wanted.h), "{}", PATRONS[i].kit);
@@ -115,13 +118,17 @@ fn picking_a_code_drawn_knight_sets_a_whole_wish_look_aside_so_the_design_shows(
     assert_eq!(run.players[&6].worn(&run.book).len(), 2, "both looks worn before the pick");
     run.pick_patron(6, i);
     let hero = &run.players[&6];
-    assert_eq!(hero.knight.as_deref(), Some("great-helm"));
+    assert_eq!(hero.suit.as_deref(), Some("great-helm"));
     assert!(hero.worn(&run.book).is_empty(), "the whole looks are set aside");
     assert!(hero.deck.iter().any(|c| c == "a-dragon-of-a-knight"), "the wish itself is kept");
     let mut drawn = hero.clone();
     (drawn.x, drawn.y, drawn.aim_x, drawn.aim_y) = {
         let p = &plain.players[&1];
         (p.x, p.y, p.aim_x, p.aim_y)
+    };
+    (drawn.arm, drawn.weapon, drawn.knight) = {
+        let p = &plain.players[&1];
+        (p.arm.clone(), p.weapon, p.knight.clone())
     };
     let got = knights::figure_at(&drawn, 6, false, Default::default(), false, 0);
     assert_eq!((got.w, got.h), (wanted.w, wanted.h));
@@ -133,4 +140,22 @@ fn picking_a_code_drawn_knight_sets_a_whole_wish_look_aside_so_the_design_shows(
     let other = PATRONS.iter().position(|p| p.kit == "galahad").unwrap();
     run.pick_patron(6, other);
     assert_eq!(run.players[&6].worn(&run.book).len(), 2);
+}
+
+#[test]
+fn a_suit_knocked_about_stays_a_knight_not_the_callings_figure() {
+    use crate::rules::alehouse::PATRONS;
+    let mut run = Run::at_home(41, 1, Some("Friend"), Default::default(), Default::default());
+    run.walk_alehouse();
+    let class = PATRONS.iter().position(|p| crate::rules::classes::CLASSES.iter().any(|c| c.kit == p.kit)).expect("a class at the pub");
+    run.pick_patron(1, class);
+    let plume = PATRONS.iter().position(|p| p.kit == "plumed-bucket").unwrap();
+    run.pick_patron(1, plume);
+    let mut hero = run.players[&1].clone();
+    hero.gear = 1;
+    let suited = knights::figure_at(&hero, 1, false, Default::default(), false, 0);
+    hero.suit = None;
+    let calling = knights::figure_at(&hero, 1, false, Default::default(), false, 0);
+    let differs = (0..suited.h.max(calling.h)).any(|y| (0..suited.w.max(calling.w)).any(|x| suited.get(x, y) != calling.get(x, y)));
+    assert!(differs, "a damaged suit is not drawn as the calling's figure");
 }

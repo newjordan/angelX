@@ -420,7 +420,7 @@ fn a_held_song_keeps_its_beat_whatever_the_weapon_rate_a_dash_or_a_shield() {
 }
 
 #[test]
-fn four_bards_hear_four_songs_each_their_own_and_the_party_none() {
+fn four_bards_play_four_songs_heard_by_the_whole_party() {
     let mut r = playing();
     for id in 2..=4 {
         r.join_seat(id, &format!("Bard {id}"));
@@ -430,7 +430,7 @@ fn four_bards_hear_four_songs_each_their_own_and_the_party_none() {
         h.invulnerable = 1000;
     }
     let inputs: BTreeMap<u32, Input> = (1..=4).map(|id| (id, Input { fire: true, ..Default::default() })).collect();
-    let mut heard: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+    let mut heard: BTreeMap<char, Vec<String>> = BTreeMap::new();
     let mut events = Vec::new();
     for _ in 0..70 {
         r.step(&inputs);
@@ -441,13 +441,14 @@ fn four_bards_hear_four_songs_each_their_own_and_the_party_none() {
         if !name.starts_with("bard_") {
             continue;
         }
-        let crate::wire::Hear::Knight(k) = hear else { panic!("{name} reached the wire for {hear:?}: the party hears the Bard") };
-        heard.entry(*k).or_default().push(name);
+        assert_eq!(*hear, crate::wire::Hear::Party, "{name} should be heard by the whole party");
+        let letter = name.chars().nth(5).unwrap();
+        heard.entry(letter).or_default().push(name.clone());
     }
     assert_eq!(heard.len(), 4);
-    for (k, names) in &heard {
-        let letter = ['a', 'b', 'c', 'd'][*k as usize - 1];
-        assert!(names.iter().all(|n| n.starts_with(&format!("bard_{letter}_"))), "knight {k} heard {names:?}");
+    for letter in ['a', 'b', 'c', 'd'] {
+        let names = &heard[&letter];
+        assert!(names.iter().all(|n| n.starts_with(&format!("bard_{letter}_"))), "song {letter}: {names:?}");
         assert_eq!(names[0], format!("bard_{letter}_000"));
         assert_eq!(names.len(), 6, "a slice a beat for 70 ticks");
     }

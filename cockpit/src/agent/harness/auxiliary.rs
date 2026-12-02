@@ -232,6 +232,7 @@ impl AuxiliaryTracker {
                 | "vision_look"
                 | "video_look"
                 | "grok_research"
+                | "agy_delegate"
         );
         let model = model
             || (name == "knowledge_graph"

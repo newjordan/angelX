@@ -111,6 +111,8 @@ pub struct Facts {
     pub fairy_wishes: u8,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub star_wish: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spell_wish: bool,
     pub deck: Vec<String>,
     #[serde(default)]
     pub depth: u32,
@@ -138,6 +140,7 @@ impl Facts {
             great_wishes: hero.great_wishes,
             fairy_wishes: hero.fairy_wishes,
             star_wish: hero.star_wish,
+            spell_wish: hero.spell_wish,
             deck: hero.deck.clone(),
             depth: run.dungeon.depth,
             making: hero.making(&run.book).filter(|m| !m.made()),
@@ -346,8 +349,13 @@ impl Request {
             || decision.blood_price == 0
             || decision.blood_price > self.facts.max_hp.max(1)
             || (offer.great && self.facts.great_wishes == 0)
-            || (!offer.great && self.facts.wishes == 0 && self.facts.fairy_wishes == 0 && !self.facts.star_wish)
-            || (offer.star && (offer.great || !self.facts.star_wish))
+            || (offer.star && (offer.great || offer.spell || !self.facts.star_wish))
+            || (offer.spell && (offer.great || !self.facts.spell_wish))
+            || choices.iter().any(|c| match offer.spends_great(c.take) {
+                Some(true) => self.facts.great_wishes == 0,
+                Some(false) => self.facts.wishes == 0 && self.facts.fairy_wishes == 0,
+                None => false,
+            })
             || self.facts.hp == 0
             || choices.iter().any(|c| match c.wish.as_deref() {
                 None => false,
@@ -378,9 +386,10 @@ impl Request {
     fn decide(&self) -> Result<Decision, String> {
         if self.facts.hp == 0
             || (self.facts.wishes.saturating_add(self.facts.great_wishes).saturating_add(self.facts.fairy_wishes) == 0
-                && !self.facts.star_wish)
+                && !self.facts.star_wish
+                && !self.facts.spell_wish)
         {
-            return Err("No wishes held: each floor brings two, and its boss a super wish.".into());
+            return Err(genie::NONE_LEFT.into());
         }
         let star = self.facts.star_wish;
         let said = self.said.as_str();
@@ -399,14 +408,16 @@ impl Request {
             if spell.tier == 2 {
                 return Err(format!("{} is already granted in full", spell.name));
             }
+            let plain = self.facts.wishes > 0 || self.facts.fairy_wishes > 0;
+            if !star && !plain && self.facts.great_wishes == 0 {
+                return Err(format!("Your spell wish makes a new great spell, not {}: say what it is.", spell.name));
+            }
             return Ok(Decision {
                 blood_price: (self.facts.max_hp / genie::BLOOD_PRICE).max(1),
                 offer: Offer {
                     said: said.trim().into(),
                     binding: None,
-                    great: !star
-                        && self.facts.great_wishes > 0
-                        && (self.facts.making.is_none() || self.facts.wishes == 0),
+                    great: !star && !plain && self.facts.great_wishes > 0,
                     choices: vec![Choice {
                         take: Take::Said,
                         wish: Some(format!("spell:{}", spell.id)),
@@ -421,12 +432,15 @@ impl Request {
                     ask: None,
                     target: None,
                     star,
+                    spell: false,
                 },
             });
         }
         let hero = &self.facts;
         let making = self.facts.making.clone();
-        let great = !star && hero.great_wishes > 0 && making.is_none();
+        let plain = hero.wishes > 0 || hero.fairy_wishes > 0;
+        let great = !star && hero.great_wishes > 0 && making.is_none() && !plain;
+        let super_choice = !star && hero.great_wishes > 0 && making.is_none() && plain;
         if let Some(m) = &making {
             let ask = m.asks().first().map_or("What are you?", |a| a.question());
             if hero.wishes == 0 && !star {
@@ -464,6 +478,9 @@ impl Request {
                 ^ u64::from(self.facts.genie.sealed).wrapping_mul(0x9e37_79b9),
         );
         let top = overclass::top_tier(hero.depth);
+        if !star && hero.spell_wish && making.is_none() {
+            return Ok(self.spell_offer(roll, top));
+        }
         let (name, ladder) = match wish {
             Some(w) => {
                 let Some(tier) = w.next_tier(&deck) else {
@@ -534,7 +551,17 @@ impl Request {
         } else {
             whim
         };
-        let middle = if bolder && (whim.as_ref().is_none_or(|w| w.steps <= steps) || roll % 3 != 0)
+        let middle = if super_choice {
+            Some(Choice {
+                take: Take::Super,
+                wish: id_of.clone(),
+                steps: 2,
+                head: "Super wish".into(),
+                gives: gives(2),
+                cost: "spends your super wish".into(),
+                tip: None,
+            })
+        } else if bolder && (whim.as_ref().is_none_or(|w| w.steps <= steps) || roll % 3 != 0)
         {
             Some(Choice {
                 take: Take::Bolder,
@@ -577,6 +604,7 @@ impl Request {
                     ask: making.as_ref().and_then(identity::Making::heading),
                     target,
                     star: true,
+                    spell: false,
                 },
             });
         }
@@ -626,9 +654,86 @@ impl Request {
                 ask,
                 target,
                 star: false,
+                spell: false,
             },
         })
     }
+    fn spell_offer(&self, roll: u64, top: usize) -> Decision {
+        let hero = &self.facts;
+        let wish = self.known.as_ref();
+        let name = wish.map_or_else(|| self.said.trim().to_string(), |w| w.name.clone());
+        let id_of = wish.map(|w| w.id.clone());
+        let great = if name.to_lowercase().starts_with("great ") { name.clone() } else { format!("Great {name}") };
+        let spell = match wish {
+            Some(_) => format!("{great}, a great spell"),
+            None => format!("'{name}' as a great spell, once learned"),
+        };
+        let mut choices = vec![Choice {
+            take: Take::Said,
+            wish: id_of.clone(),
+            steps: 1,
+            head: "Spell wish".into(),
+            gives: spell,
+            cost: "your floor 2 spell wish".into(),
+            tip: None,
+        }];
+        let tip = if roll / 3 % 2 == 0 { Tip::Purse(30 + 10 * (roll / 7 % 3) as u32) } else { Tip::Mend(20) };
+        choices.push(Choice {
+            take: Take::Deal,
+            wish: id_of.clone(),
+            steps: 1,
+            head: "The genie's deal".into(),
+            gives: match tip {
+                Tip::Purse(gold) => format!("{great} + {gold} gold"),
+                Tip::Mend(gold) => format!("{great}, mended, {gold} gold"),
+            },
+            cost: "fills no freedom".into(),
+            tip: Some(tip),
+        });
+        let plain = hero.wishes > 0 || hero.fairy_wishes > 0;
+        let instead = if plain {
+            Some((Take::Plain, 1u8, "Plain wish instead"))
+        } else if hero.great_wishes > 0 {
+            Some((Take::Super, 2u8, "Super wish instead"))
+        } else {
+            None
+        };
+        let ladder = wish.map(|w| (w, w.next_tier(&hero.deck)));
+        let climbs = match ladder {
+            Some((_, Some(tier))) => overclass::tier_waits(tier, hero.depth).is_none(),
+            Some((_, None)) => false,
+            None => true,
+        };
+        if let Some((take, steps, head)) = instead.filter(|_| climbs) {
+            let gives = match ladder {
+                Some((w, Some(tier))) => format!("{} {}", w.name, numeral((tier + usize::from(steps)).min(w.room(top)) - 1)),
+                _ if steps > 1 => format!("'{name}', {steps} steps when learned"),
+                _ => format!("'{name}', once learned"),
+            };
+            choices.push(Choice { take, wish: id_of, steps, head: head.into(), gives, cost: "spell wish kept".into(), tip: None });
+        }
+        let lines = [
+            "A spell wish! Name it, I'll make it HUGE.",
+            "Floor two's gift: one great spell.",
+            "Magic! Big magic. How do you want it?",
+        ];
+        Decision {
+            blood_price: (hero.max_hp / genie::BLOOD_PRICE).max(1),
+            offer: Offer {
+                said: name,
+                binding: None,
+                great: false,
+                choices,
+                line: lines[(roll >> 11) as usize % lines.len()].to_string(),
+                opened: hero.tick,
+                ask: None,
+                target: None,
+                star: false,
+                spell: true,
+            },
+        }
+    }
+
     fn whim(
         &self,
         deck: &[String],
@@ -661,7 +766,7 @@ impl Request {
             ));
         }
         if !great {
-            return Err("Only a super wish breaks the shackle: a floor's boss gives one.".into());
+            return Err("Only a super wish breaks the shackle: each delve gives one at its start.".into());
         }
         Ok(Decision {
             blood_price: (self.facts.max_hp / genie::BLOOD_PRICE).max(1),
@@ -683,6 +788,7 @@ impl Request {
                 ask: None,
                 target: None,
                 star: false,
+                spell: false,
             },
         })
     }

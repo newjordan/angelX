@@ -9,6 +9,8 @@ pub mod creation;
 pub mod braille;
 pub mod overworld;
 pub mod racers;
+pub mod stack;
+pub mod stack_art;
 pub mod world3d;
 
 #[cfg(any(test, feature = "testing"))]

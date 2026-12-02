@@ -546,10 +546,7 @@ impl Run {
             let Some(seat) = seat else { continue };
             let h = self.players.get_mut(&seat).unwrap();
             let mut s = existing.map(|(_, s)| s).unwrap_or_else(|| {
-                let grid = Grid {
-                    room: &self.dungeon.rooms[self.at],
-                    barred,
-                };
+                let grid = Grid { surface: &self.dungeon.rooms[self.at], barred, bog: true };
                 let at = hireling::beside(&grid, (h.x, h.y));
                 Companion::new(key, member.clone(), self.dungeon.depth, at, seat)
             });
@@ -563,10 +560,7 @@ impl Run {
 
     pub(super) fn lodge_squires_follow(&mut self) {
         self.sync_squires();
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: true,
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: true, bog: true };
         for hero in self.players.values_mut() {
             if let Some(s) = &mut hero.squire {
                 (s.body.x, s.body.y) = hireling::beside(&grid, (hero.x, hero.y));
@@ -792,10 +786,7 @@ impl Run {
                             self.enemies[i].frozen = self.enemies[i].frozen.max(HZ / 2);
                             s.special = 3 * HZ;
                             self.cues.push("squire:bash".into());
-                            let grid = Grid {
-                                room: &self.dungeon.rooms[self.at],
-                                barred: self.barred(),
-                            };
+                            let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
                             let e = &mut self.enemies[i];
                             let radius = e.radius();
                             (e.x, e.y) = grid.slide(
@@ -854,10 +845,7 @@ impl Run {
         {
             way = unit(at.0 - destination.0, at.1 - destination.1);
         }
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let pace = HERO_SPEED
             * DT
             * if kind == Kind::Ninja {
@@ -957,10 +945,7 @@ impl Run {
         }
     }
     fn squire_line(&self, from: (f32, f32), to: (f32, f32)) -> bool {
-        let grid = Grid {
-            room: &self.dungeon.rooms[self.at],
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: &self.dungeon.rooms[self.at], barred: self.barred(), bog: true };
         let steps = ((to.0 - from.0).hypot(to.1 - from.1) * 3.0).ceil().max(1.0) as usize;
         (1..=steps).all(|i| {
             let t = i as f32 / steps as f32;

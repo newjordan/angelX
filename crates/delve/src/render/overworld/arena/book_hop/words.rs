@@ -158,7 +158,7 @@ pub(crate) fn banner_rect(y: i32, title: &str, sub: &str, age: u32, life: u32, c
     let top = y - lift - (scale - rest) * 3;
     let half = text_w / 2 + 8;
     let (mut x0, mut x1) = (NATIVE_W / 2 - half, NATIVE_W / 2 + half);
-    let y0 = top.min(y - 5 - lift);
+    let y0 = top.min(y - 5 - lift).max(0);
     let mut y1 = (top + 7 * scale + 4).max(y + 7 * rest + 10 - lift);
     if !sub.is_empty() && age >= 4 {
         let sw = text_width(sub) + 4;

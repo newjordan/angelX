@@ -2990,13 +2990,15 @@ fn a_purchase_at_the_peddler_shows_on_the_buyers_screen_alone() {
     let buyer = run.players.get_mut(&1).unwrap();
     (buyer.x, buyer.y) = ((c as f32 + 0.5) * TILE_UNITS, (r as f32 + 0.5) * TILE_UNITS);
     buyer.hand.clear();
+    buyer.flask = 0;
     buyer.carried.add(crate::realm::Spoil::Gold, 200);
     let friend = run.players.get_mut(&2).unwrap();
     (friend.x, friend.y) = (8.0, 16.0);
     for _ in 0..STAND_TICKS {
         run.step(&BTreeMap::new());
     }
-    assert_eq!(run.players[&1].hand, ["potion"]);
+    assert!(run.players[&1].flask >= crate::rules::flask::POUR);
+    assert!(run.players[&1].hand.is_empty());
     let says = |run: &Run, seat| {
         merchant::board_lines(run, seat)
             .map(|lines| lines.into_iter().map(|(text, _)| text).collect::<Vec<_>>())

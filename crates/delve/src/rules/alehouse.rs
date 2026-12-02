@@ -109,11 +109,11 @@ pub struct Patron {
     pub at: (f32, f32),
 }
 
-pub const PATRONS: [Patron; 70] = [
-    Patron { kit: "great-helm", label: "Greathelm", pitch: "A flat steel helm and a cross on the surcoat. Any arm off the rack.", at: (22.6, 16.8) },
-    Patron { kit: "sugarloaf-crusader", label: "Crusader", pitch: "A pointed helm and a white surcoat. Any arm off the rack.", at: (24.0, 16.8) },
-    Patron { kit: "plumed-bucket", label: "Plumeknight", pitch: "A bucket helm with a swept plume. Any arm off the rack.", at: (25.4, 16.8) },
-    Patron { kit: "kettle-hat", label: "Kettlehat", pitch: "A broad-brimmed hat over mail. Any arm off the rack.", at: (26.8, 16.8) },
+pub const PATRONS: [Patron; 71] = [
+    Patron { kit: "great-helm", label: "Greathelm", pitch: "A flat steel helm and a cross on the surcoat. Armour, worn over any calling.", at: (22.6, 16.8) },
+    Patron { kit: "sugarloaf-crusader", label: "Crusader", pitch: "A pointed helm and a white surcoat. Armour, worn over any calling.", at: (24.0, 16.8) },
+    Patron { kit: "plumed-bucket", label: "Plumeknight", pitch: "A bucket helm with a swept plume. Armour, worn over any calling.", at: (25.4, 16.8) },
+    Patron { kit: "kettle-hat", label: "Kettlehat", pitch: "A broad-brimmed hat over mail. Armour, worn over any calling.", at: (26.8, 16.8) },
     Patron { kit: "waxwarden", label: "Exorcist", pitch: "Handgonne and kite shield. A gallows sun to shelter in, a rook's step out.", at: (2.75, 6.25) },
     Patron { kit: "orren", label: "Sexton", pitch: "Handgonne and kite shield. A siege bell rings; a procession takes the fire.", at: (4.25, 6.25) },
     Patron { kit: "morrow", label: "Thornkeeper", pitch: "Venom crossbow, a room of thorns, and mercy under glass.", at: (5.75, 6.25) },
@@ -180,6 +180,7 @@ pub const PATRONS: [Patron; 70] = [
     Patron { kit: "osric", label: "Stoker", pitch: "One unburnt match buys a crossing: the ferry jumps two steps.", at: (23.75, 15.25) },
     Patron { kit: "soundglass", label: "Diver", pitch: "Two seconds under the bell, then the tide returns. It wards, not heals.", at: (25.25, 15.25) },
     Patron { kit: "vesperhost", label: "Steward", pitch: "A kettle covers the aisle; the saucers catch three shots. Table for one?", at: (26.75, 15.25) },
+    Patron { kit: "realm-knight", label: "Realmknight", pitch: "The realm's own harness. Armour, worn over any calling.", at: (28.2, 16.8) },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -696,6 +697,23 @@ impl Run {
             self.say(id, "A SHAPE WISHES ITSELF INTO BEING. THE TABLE CAN WAIT.", false);
             return;
         }
+        if knights::is_suit(p.kit) {
+            let label = p.label.to_uppercase();
+            if self.players.get(&id).is_some_and(|h| h.suit.as_deref() == Some(p.kit)) {
+                self.say(id, format!("YOU WEAR THE {label}'S ARMOUR ALREADY."), false);
+                return;
+            }
+            let aside = self.players.get(&id).map(|h| h.whole_looks(&self.book)).unwrap_or_default();
+            if self.wear_suit(id, p.kit) {
+                if let Some(h) = self.players.get_mut(&id) {
+                    h.set_aside = aside;
+                }
+                self.say(id, format!("YOU DON THE {label}'S ARMOUR. YOUR CALLING IS YOUR OWN."), true);
+                self.sounds.push("play_card");
+                *self.marks.entry("alehouse_suit".into()).or_default() += 1;
+            }
+            return;
+        }
         if self.players.get(&id).and_then(patron_of) == Some(i) {
             let arm = knights::knight(p.kit).map(|k| k.arm);
             if arm.is_some_and(|arm| self.players.get(&id).is_some_and(|h| h.arm.as_deref() != Some(arm)))
@@ -712,6 +730,7 @@ impl Run {
             return;
         }
         if self.take_up(id, p.kit) {
+            self.dress_picked(id);
             let aside = match self.players.get(&id) {
                 Some(h) if knights::plain_seat(p.kit).is_some() => h.whole_looks(&self.book),
                 _ => Vec::new(),
@@ -727,6 +746,13 @@ impl Run {
             *self.marks.entry("alehouse_pick".into()).or_default() += 1;
             self.toast_pick(id, i);
             self.first_recruit(id, p.kit, p.label);
+        }
+    }
+
+    pub fn dress_picked(&mut self, id: u32) {
+        if let Some(hero) = self.players.get_mut(&id) {
+            hero.owned.body = true;
+            hero.owned.helmet = true;
         }
     }
 
@@ -797,7 +823,9 @@ impl Run {
         }
         hero.spend_gold(pour.price);
         match i {
-            0 => hero.hand.push("potion".into()),
+            0 => {
+                hero.pour_potion();
+            }
             1 => hero.give_bombs(1),
             _ => hero.winds += 1,
         }

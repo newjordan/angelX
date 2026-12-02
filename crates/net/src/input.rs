@@ -73,6 +73,7 @@ pub mod button {
 
     pub fn named(name: &str) -> Option<u32> {
         if name == "TEAM" { return Some(OK | SHIFT); }
+        if name == "FLASK" { return Some(X10 | X12); }
         NAMES.iter().find(|(n, _)| *n == name).map(|&(_, bit)| bit)
     }
 }

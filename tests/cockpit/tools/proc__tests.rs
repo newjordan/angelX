@@ -1741,3 +1741,53 @@ fn job_exit_renders_the_labels_and_receipt_fields_the_wire_depends_on() {
         }
     }
 }
+
+#[test]
+fn yolo_proc_status_honors_wait_ms_and_proc_wait_exempts_same_batch_while_live() {
+    use crate::agent::club::ToolCall;
+    use crate::agent::harness::book::l_loops::{Loops, SAME_BATCH};
+
+    let store = TestProcStore::new();
+    let _yolo = crate::tests::TestEnvGuard::set("ANGEL_YOLO", "1");
+    let run = store.runner();
+    let workspace = run.workspace.clone();
+
+    // 1. Under --yolo, proc_status with wait_ms waits for a short job to exit instead of ignoring wait_ms.
+    let out = run
+        .call(&serde_json::json!({
+            "command": "sleep 0.35; echo yolo-wait-done",
+            "name": "yolo-wait-status"
+        }))
+        .expect("spawn");
+    let (id, _) = parse_handle(&out);
+    let status = ProcStatusTool::new(workspace.clone())
+        .call(&serde_json::json!({ "id": id, "wait_ms": 5_000 }))
+        .expect("status after wait");
+    assert!(status.contains("exited 0"), "{status}");
+    assert!(status.contains("yolo-wait-done"), "{status}");
+    assert!(!status.contains("wait_ms was ignored"), "{status}");
+
+    // 2. Repeated proc_wait calls while a background job is live must not raise loops.same-batch.
+    let out2 = run
+        .call(&serde_json::json!({
+            "command": "sleep 30",
+            "name": "live-loop-exempt"
+        }))
+        .expect("spawn live");
+    let (id2, _) = parse_handle(&out2);
+    let mut loops = Loops::from_env();
+    let call = vec![ToolCall {
+        id: "c1".into(),
+        name: "proc_wait".into(),
+        args: serde_json::json!({ "id": id2, "tail_lines": 40 }),
+    }];
+    let mut raises = Vec::new();
+    loops.before_dispatch(&call, true, &mut raises);
+    loops.before_dispatch(&call, true, &mut raises);
+    loops.before_dispatch(&call, true, &mut raises);
+    let _ = ProcStopTool::new(workspace).call(&serde_json::json!({ "id": id2 }));
+    assert!(
+        !raises.iter().any(|r| r.route == SAME_BATCH),
+        "live background job proc_wait must not trigger SAME_BATCH: {raises:?}"
+    );
+}

@@ -326,7 +326,7 @@ fn a_lost_pack_a_hermit_and_a_well_give_once_and_only_what_can_be_used() {
     let said = r.found.as_ref().unwrap().2.clone();
     assert!(said.starts_with("A LOST PACK: "), "{said}");
     let h = &r.players[&1];
-    assert!(h.hand.len() == 1 || h.bombs == bombs + 1 || r.score > 0, "{said}");
+    assert!(h.hand.len() == 1 || h.bombs == bombs + 1 || r.score > 0 || said.contains("FLASK"), "{said}");
     assert!(r.kingdom.found & (1 << i) != 0);
     r.step(&BTreeMap::new());
     r.step(&press(1));
@@ -335,13 +335,15 @@ fn a_lost_pack_a_hermit_and_a_well_give_once_and_only_what_can_be_used() {
     let (i, hermit) = spot(Kind::Hermit).expect("a hermit");
     stand_at(&mut r, 1, hermit);
     r.players.get_mut(&1).unwrap().hand.clear();
+    r.players.get_mut(&1).unwrap().flask = 0;
     r.step(&press(1));
-    assert!(r.found.as_ref().unwrap().2.contains("WANTS A POTION"));
+    assert!(r.found.as_ref().unwrap().2.contains("WANTS HALF YOUR FLASK"));
     assert!(r.kingdom.found & (1 << i) == 0, "a trade not made is not a find");
     r.step(&BTreeMap::new());
-    r.players.get_mut(&1).unwrap().hand = vec!["potion".into()];
+    r.players.get_mut(&1).unwrap().flask = crate::rules::flask::FULL;
     r.step(&press(1));
     assert_eq!(r.players[&1].hand, vec!["thunder-scroll".to_string()]);
+    assert!(r.players[&1].flask < crate::rules::flask::FULL / 2 + 100, "half the flask for it");
     assert!(r.kingdom.found & (1 << i) != 0);
     r.step(&BTreeMap::new());
     r.step(&press(1));

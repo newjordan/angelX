@@ -131,6 +131,9 @@ impl Work {
             return Outcome::Stale("the spent wish no longer belongs to this knight".into());
         }
         let player = self.ask.knight;
+        if self.ask.spell {
+            return self.deliver_spell(run, wish, authored, reason);
+        }
         let mut definition_conflict = false;
         let attempt = wish.map(|wish| {
             if self.ask.making.is_some()
@@ -217,6 +220,39 @@ impl Work {
         outcome
     }
 }
+impl Work {
+    fn deliver_spell(&self, run: &mut Run, wish: Option<&Wish>, authored: bool, reason: &str) -> Outcome {
+        let player = self.ask.knight;
+        let attempt = wish.map(|source| {
+            let held = run.players.values().any(|hero| hero.deck.iter().any(|id| super::dead_wishes::wish_of(id) == Some(source.id.as_str())));
+            if authored && !held {
+                run.made(player, &source.id, &self.maker);
+            }
+            let result = run.grant_great(player, source, &self.ask.words, self.ask.fills, false);
+            if result.is_ok() {
+                run.sealed_quietly(player);
+            }
+            result
+        });
+        let outcome = match attempt {
+            Some(Ok(name)) => {
+                run.lamp_landed(player, &self.ask.words, &name);
+                Outcome::Granted(name)
+            }
+            failure => {
+                run.lamp_dropped(player, &self.ask.words);
+                let why = failure.and_then(Result::err).unwrap_or_else(|| reason.to_string());
+                run.refund_spell_wish(player, &why);
+                Outcome::Refunded(why)
+            }
+        };
+        if let Some(hero) = run.players.get_mut(&player) {
+            hero.wish_jobs.retain(|id| id != &self.binding);
+        }
+        outcome
+    }
+}
+
 impl PolicyRequest {
     pub fn validate(&self) -> Result<(), String> {
         if !self.work.valid() || !valid_wish(&self.wish) {

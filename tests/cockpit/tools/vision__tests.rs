@@ -515,10 +515,107 @@ fn rewrite_body_keeps_operator_question() {
 
 #[test]
 fn confined_path_rejects_escape() {
+    let _guard = crate::tests::env_lock();
+    let _yolo = crate::tests::TestEnvGuard::unset("ANGEL_YOLO");
     let ws = PathBuf::from("/tmp/ws");
     assert!(confined_path(&ws, "a/b.png").is_ok());
     assert!(confined_path(&ws, "../evil.png").is_err());
     assert!(confined_path(&ws, "/etc/passwd").is_err());
+}
+
+#[test]
+fn confined_path_allows_external_paths_under_yolo() {
+    let _guard = crate::tests::env_lock();
+    let _yolo = crate::tests::TestEnvGuard::set("ANGEL_YOLO", "1");
+    let ws = PathBuf::from("/app");
+    assert_eq!(
+        confined_path(&ws, "/tmp/frames/f000.png").unwrap(),
+        PathBuf::from("/tmp/frames/f000.png")
+    );
+}
+
+#[test]
+fn glm_53_flash_declares_native_image_input_while_glm_53_stays_text_only() {
+    let flash = HttpClub::new(
+        "glm-5.3-flash",
+        "https://api.z.ai/api/coding/paas/v4",
+        "glm-5.3-flash",
+        None,
+    );
+    assert_eq!(flash.route_metadata().input_modalities, ["text", "image"]);
+    assert!(!club_is_text_only_for_vision(&flash));
+    assert!(
+        VisionBackend::for_driver(None, Some(&(Arc::new(flash) as Arc<dyn Club>))).configured()
+    );
+
+    let full = HttpClub::new(
+        "glm-5.3",
+        "https://api.z.ai/api/coding/paas/v4",
+        "glm-5.3",
+        None,
+    );
+    assert_eq!(full.route_metadata().input_modalities, ["text"]);
+    assert!(club_is_text_only_for_vision(&full));
+}
+
+#[test]
+fn kimi_k3_uses_itself_for_vision_under_yolo_when_image_capable() {
+    use crate::tests::TestEnvGuard;
+    let _guard = crate::tests::env_lock();
+    let _cleared: Vec<_> = ["ANGEL_VISION_URL", "ANGEL_VISION_MODEL"]
+        .into_iter()
+        .map(TestEnvGuard::unset)
+        .collect();
+    let _yolo = TestEnvGuard::set("ANGEL_YOLO", "1");
+    let kimi = Arc::new(HttpClub::new(
+        "kimi-k3",
+        "https://api.moonshot.ai/v1",
+        "kimi-k3",
+        None,
+    )) as Arc<dyn Club>;
+    assert_eq!(kimi.route_metadata().input_modalities, ["text", "image"]);
+    assert!(!club_is_text_only_for_vision(kimi.as_ref()));
+    assert_eq!(
+        VisionBackend::for_driver(None, Some(&kimi))
+            .0
+            .unwrap()
+            .label(),
+        "kimi-k3"
+    );
+}
+
+#[test]
+fn describe_media_calls_vision_club_without_tools() {
+    struct ToolCountClub {
+        saw_tools: std::sync::atomic::AtomicUsize,
+    }
+    impl Club for ToolCountClub {
+        fn respond(&self, _prompt: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn label(&self) -> &str {
+            "tool-free-vision"
+        }
+        fn chat(&self, _messages: &[ChatMsg], tools: &[ToolDef]) -> Result<ClubReply, String> {
+            self.saw_tools
+                .store(tools.len(), std::sync::atomic::Ordering::SeqCst);
+            Ok(ClubReply::Text("clean description".into()))
+        }
+    }
+    let _env = crate::tests::env_lock();
+    let club = Arc::new(ToolCountClub {
+        saw_tools: std::sync::atomic::AtomicUsize::new(99),
+    });
+    let backend = VisionBackend(Ok(Arc::clone(&club) as Arc<dyn Club>), false);
+    let (label, text) =
+        describe_media_in(&backend, vec![png_stub()], "describe this frame").unwrap();
+    assert_eq!(label, "tool-free-vision");
+    assert_eq!(text, "clean description");
+    assert_eq!(
+        club.saw_tools.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "vision description must be a single tool-free chat call"
+    );
 }
 
 struct TestVisionClubGuard;

@@ -367,10 +367,7 @@ impl Run {
             return;
         }
         let (x, y) = secret.at;
-        let grid = Grid {
-            room: self.room(),
-            barred: true,
-        };
+        let grid = Grid { surface: self.room(), barred: true, bog: true };
         let spots: Vec<(f32, f32)> = [(2.2, 0.0), (-2.2, 0.0), (0.0, 2.2), (0.0, -2.2)]
             .into_iter()
             .map(|(dx, dy)| (x + dx, y + dy))
@@ -387,6 +384,7 @@ impl Run {
             .find(clear_of_knights)
             .or(spots.first().copied())
             .unwrap_or((x, y));
+        let (ix, iy) = self.lay_spot(ix, iy);
         let at = self.at;
         self.dungeon.rooms[at].items.push(Item {
             card: secret.card.into(),

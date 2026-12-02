@@ -82,7 +82,7 @@
       "half_cell_coverage": 22,
       "opaque_pixels": 252,
       "piece": 10,
-      "sha256": "fb293c3a393b1e1814ce8b86390ddc4fdbadc6ef4de20e547271afbb9a762978",
+      "sha256": "95059342477711878dc15543c52ac4414af2baee1b8b78c4b67203646f06a728",
       "source_scale": 0.0802675585284281,
       "state": "wall"
     },
@@ -101,7 +101,7 @@
       "half_cell_coverage": 13,
       "opaque_pixels": 160,
       "piece": 11,
-      "sha256": "bfbf92006ec754b84f0f0c9105a588d307ea65ea191c3e31952b2b02b7185957",
+      "sha256": "17ef24345dbb06dc9f05806d1b5d7d38e86776543b6a57f71e3a2a297f6c1e98",
       "source_scale": 0.05387205387205387,
       "state": "wall"
     },
@@ -120,7 +120,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 236,
       "piece": 0,
-      "sha256": "690b5d7ce7fa8c19cfb73d1ee689e6683da992c86e28c2c38ec33369f6576271",
+      "sha256": "e342b837af2a2c791b95bc663a63effcccc48b56fe7ffcb80947ea146085bf3f",
       "source_scale": 0.05693950177935943,
       "state": "wall"
     },
@@ -139,7 +139,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 234,
       "piece": 1,
-      "sha256": "cb767e708b3abf51602e5d86ec6a1b5bc629f1772ab7d8b6995273da2b880783",
+      "sha256": "c20bd0befd1d021757995e17d0a09fe027a6f82afae579279e33a868cf4324c4",
       "source_scale": 0.05673758865248227,
       "state": "wall"
     },
@@ -158,7 +158,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 234,
       "piece": 2,
-      "sha256": "ddb2b95d9194ba950eaf8ad5bdd04482c28ce379685395886edca391b9671d0f",
+      "sha256": "4d2d92753c28efa99d09e58330eec00405974c71b8e036d9e9a671bd9e0e6aa2",
       "source_scale": 0.05714285714285714,
       "state": "wall"
     },
@@ -177,7 +177,7 @@
       "half_cell_coverage": 16,
       "opaque_pixels": 234,
       "piece": 3,
-      "sha256": "6fe545e94f19f9088cfbb1d26759462b7ab61848b93ad19b753885ea806a44a8",
+      "sha256": "23ebc27083e521ed82733caeba0315c71af7f6d3db34de1ce07a13087115f088",
       "source_scale": 0.05673758865248227,
       "state": "wall"
     },

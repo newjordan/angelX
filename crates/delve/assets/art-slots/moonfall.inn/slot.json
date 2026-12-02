@@ -37,7 +37,7 @@
       "half_cell_coverage": 317,
       "opaque_pixels": 4937,
       "piece": 0,
-      "sha256": "715456ef5eca2acb876aeb792ce054543a9c367a76186e069a968b0fde4fc177",
+      "sha256": "ddc1e84819d4729467e6d8ddd33c27ddad7ce5d0773813b115e46643c4736ce4",
       "source_scale": 0.13753581661891118,
       "state": "day"
     },
@@ -56,7 +56,7 @@
       "half_cell_coverage": 318,
       "opaque_pixels": 4943,
       "piece": 2,
-      "sha256": "385b6f33c9b915a048cd960932b0e98ff2cab2ad85405375ede073400f53df01",
+      "sha256": "83efcf8e15a0b9bfd3c2b989c57f6aa2ae087b6949355db0fcd8bb047f7c565b",
       "source_scale": 0.13753581661891118,
       "state": "lit"
     },
@@ -75,7 +75,7 @@
       "half_cell_coverage": 317,
       "opaque_pixels": 4938,
       "piece": 1,
-      "sha256": "91dc9d39f0cee40a6bd9d9e17259cebf7f07c9947c140713d1e11d8c46c5e6e5",
+      "sha256": "7fb64c4549cd3d3526ae780c5a9c649966ce2c72e6a5a9c0fe45fe87f1537ac2",
       "source_scale": 0.13753581661891118,
       "state": "night"
     },
@@ -94,7 +94,7 @@
       "half_cell_coverage": 317,
       "opaque_pixels": 4937,
       "piece": 0,
-      "sha256": "715456ef5eca2acb876aeb792ce054543a9c367a76186e069a968b0fde4fc177",
+      "sha256": "ddc1e84819d4729467e6d8ddd33c27ddad7ce5d0773813b115e46643c4736ce4",
       "source_scale": 0.13753581661891118,
       "state": "day"
     },
@@ -113,7 +113,7 @@
       "half_cell_coverage": 318,
       "opaque_pixels": 4943,
       "piece": 2,
-      "sha256": "385b6f33c9b915a048cd960932b0e98ff2cab2ad85405375ede073400f53df01",
+      "sha256": "83efcf8e15a0b9bfd3c2b989c57f6aa2ae087b6949355db0fcd8bb047f7c565b",
       "source_scale": 0.13753581661891118,
       "state": "lit"
     },
@@ -132,7 +132,7 @@
       "half_cell_coverage": 317,
       "opaque_pixels": 4938,
       "piece": 1,
-      "sha256": "91dc9d39f0cee40a6bd9d9e17259cebf7f07c9947c140713d1e11d8c46c5e6e5",
+      "sha256": "7fb64c4549cd3d3526ae780c5a9c649966ce2c72e6a5a9c0fe45fe87f1537ac2",
       "source_scale": 0.13753581661891118,
       "state": "night"
     }

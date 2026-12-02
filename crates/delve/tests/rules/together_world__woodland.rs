@@ -58,10 +58,7 @@ fn woodland_adventure_regression(mut run: Run) {
                 }
             }
             assert_eq!(run.at, bi, "woodland road {a:?}->{b:?}");
-            let grid = Grid {
-                room: run.room(),
-                barred: false,
-            };
+            let grid = Grid { surface: run.room(), barred: false, bog: true };
             let mut positions = std::collections::BTreeSet::new();
             for h in run.players.values() {
                 assert!(

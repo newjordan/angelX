@@ -582,6 +582,21 @@ pub(crate) fn estimate_tokens(history: &[ChatMsg]) -> usize {
     estimate_history_chars(history) / 4
 }
 
+pub(crate) fn estimate_tokens_without_replay(history: &[ChatMsg]) -> usize {
+    let mut chars = 0usize;
+    for m in history {
+        chars += m.content.len();
+        if m.role == ChatRole::Assistant && !m.tool_calls.is_empty() {
+            chars += m.private_reasoning.as_ref().map_or(0, |text| text.len());
+        }
+        for c in m.tool_calls.iter() {
+            chars += c.name.len() + json_serialized_len(&c.args);
+        }
+        chars += 8;
+    }
+    chars / 4
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HistoryTokenRoll {
     bytes: usize,

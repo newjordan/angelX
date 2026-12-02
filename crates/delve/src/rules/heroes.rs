@@ -290,10 +290,7 @@ pub fn line(kit: &str) -> &'static str {
 
 impl Run {
     pub(super) fn hero_clear(&self, from: (f32, f32), to: (f32, f32)) -> bool {
-        let grid = Grid {
-            room: self.room(),
-            barred: self.barred(),
-        };
+        let grid = Grid { surface: self.room(), barred: self.barred(), bog: true };
         let d = (to.0 - from.0).hypot(to.1 - from.1);
         let n = (d * 4.0).ceil().max(1.0) as u32;
         (1..=n).all(|i| {

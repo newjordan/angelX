@@ -31,6 +31,7 @@ fn queue(app: &mut App, player: u32, words: &str) -> wish_jobs::Claim {
         cosmetic_name: String::new(),
         fairy: false,
         star: false,
+        spell: false,
         knight: player,
         words: words.into(),
         steps: 1,

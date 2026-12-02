@@ -14,7 +14,7 @@ fn walk_pastime_to(run: &mut Run, driver: u32, target: (f32, f32), held: bool) {
             (k / room.cols) as f32 * TILE_UNITS + TILE_UNITS / 2.0,
         )
     };
-    let grid = Grid { room, barred: false };
+    let grid = Grid { surface: room, barred: false, bog: true };
     let mut parents = vec![None; room.cols * room.rows];
     parents[cell(start)] = Some(cell(start));
     let mut queue = VecDeque::from([start]);

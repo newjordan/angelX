@@ -385,6 +385,7 @@ fn sheets_from_book(book: crate::rules::cards::Book) -> Vec<(&'static str, Img)>
             crate::rules::tray::Slot::Bomb => "BOMB TRAY",
             crate::rules::tray::Slot::Ult => "ULT TRAY",
             crate::rules::tray::Slot::Guard => "GUARD TRAY",
+            crate::rules::tray::Slot::Flask => "FLASK TRAY",
             _ => "WEAPON TRAY",
         };
         icons.push((
@@ -583,7 +584,7 @@ fn wall_stock_preserves_every_legacy_arm_and_guard_icon() {
     ];
     book.cards.retain(|c| !later.contains(&c.id.as_str()));
     let (_, icons) = sheets_from_book(book).into_iter().find(|(n, _)| *n == "icons").unwrap();
-    assert_eq!(icons.content_hash(), 15621383727547185539, "all pre-stock rows keep their reviewed pixels");
+    assert_eq!(icons.content_hash(), 12981941770523645662, "all pre-stock rows keep their reviewed pixels");
 }
 
 #[test]

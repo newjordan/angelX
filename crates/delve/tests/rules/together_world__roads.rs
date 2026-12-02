@@ -23,7 +23,7 @@ fn walk_ordinary_road(run: &mut Run, destination: RoomKind, driver: u32) {
         (k % room.cols) as f32 * TILE_UNITS + TILE_UNITS / 2.0,
         (k / room.cols) as f32 * TILE_UNITS + TILE_UNITS / 2.0,
     );
-    let grid = Grid { room, barred: false };
+    let grid = Grid { surface: room, barred: false, bog: true };
     let mut parents = vec![None; room.cols * room.rows];
     parents[cell(start)] = Some(cell(start));
     let mut queue = VecDeque::from([start]);

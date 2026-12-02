@@ -27,6 +27,9 @@ pub fn ground_pace(
     if hero.block.is_some() {
         pace *= stockyard::BLOCK_PACE;
     }
+    if hero.log.is_some() {
+        pace *= timber::LOG_PACE;
+    }
     if hero.immune == 0 && Run::webbed(webs, hero.x, hero.y) {
         pace *= hunters::WEB_PACE;
     }

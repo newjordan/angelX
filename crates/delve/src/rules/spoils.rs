@@ -4,7 +4,102 @@
 
 use super::*;
 
+pub const RECENT_TAKES: usize = 5;
+
+pub const LAY_INSET: f32 = 0.5;
+
+pub fn rest_spot(room: &Room, (x, y): (f32, f32), from: &[(f32, f32)]) -> (f32, f32) {
+    let (cols, rows) = (room.cols as i32, room.rows as i32);
+    if cols <= 0 || rows <= 0 || !x.is_finite() || !y.is_finite() {
+        return (x, y);
+    }
+    let cell = |v: f32| (v / TILE_UNITS).floor() as i32;
+    let inside = |c: i32, r: i32| (0..cols).contains(&c) && (0..rows).contains(&r);
+    let at = |c: i32, r: i32| (r * cols + c) as usize;
+    let lands = |c: i32, r: i32| room.tile(c, r).ground();
+    let (c0, r0) = (cell(x), cell(y));
+    let target = (inside(c0, r0) && lands(c0, r0)).then(|| at(c0, r0));
+    let reach = flood(room, from, target);
+    let (lo, hi) = (LAY_INSET, TILE_UNITS - LAY_INSET);
+    if target.is_some_and(|i| reach[i]) {
+        let (left, top) = (c0 as f32 * TILE_UNITS, r0 as f32 * TILE_UNITS);
+        let x = if !lands(c0 - 1, r0) { x.max(left + lo) } else { x };
+        let x = if !lands(c0 + 1, r0) { x.min(left + hi) } else { x };
+        let y = if !lands(c0, r0 - 1) { y.max(top + lo) } else { y };
+        let y = if !lands(c0, r0 + 1) { y.min(top + hi) } else { y };
+        return (x, y);
+    }
+    let mut best: Option<(f32, (f32, f32))> = None;
+    for r in 0..rows {
+        for c in 0..cols {
+            if !reach[at(c, r)] || !lands(c, r) {
+                continue;
+            }
+            let (left, top) = (c as f32 * TILE_UNITS, r as f32 * TILE_UNITS);
+            let spot = (x.clamp(left + lo, left + hi), y.clamp(top + lo, top + hi));
+            let d = (spot.0 - x).powi(2) + (spot.1 - y).powi(2);
+            if best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, spot));
+            }
+        }
+    }
+    best.map_or((x, y), |(_, spot)| spot)
+}
+
+pub fn walkable_from(room: &Room, from: &[(f32, f32)]) -> Vec<bool> {
+    flood(room, from, None)
+}
+
+fn flood(room: &Room, from: &[(f32, f32)], stop: Option<usize>) -> Vec<bool> {
+    let (cols, rows) = (room.cols as i32, room.rows as i32);
+    let cell = |v: f32| (v / TILE_UNITS).floor() as i32;
+    let inside = |c: i32, r: i32| (0..cols).contains(&c) && (0..rows).contains(&r);
+    let at = |c: i32, r: i32| (r * cols + c) as usize;
+    let feet = |t: Tile| matches!(t, Tile::Floor | Tile::Bog | Tile::Ledge | Tile::Stairs | Tile::Door);
+    let mut reach = vec![false; (cols.max(0) * rows.max(0)) as usize];
+    let mut queue = std::collections::VecDeque::new();
+    for &(kx, ky) in from {
+        let (c, r) = (cell(kx), cell(ky));
+        if kx.is_finite() && ky.is_finite() && inside(c, r) && feet(room.tile(c, r)) && !reach[at(c, r)] {
+            reach[at(c, r)] = true;
+            queue.push_back((c, r));
+        }
+    }
+    if queue.is_empty() {
+        for r in 0..rows {
+            for c in 0..cols {
+                reach[at(c, r)] = feet(room.tile(c, r));
+            }
+        }
+    }
+    while let Some((c, r)) = queue.pop_front() {
+        if stop == Some(at(c, r)) {
+            break;
+        }
+        for (dc, dr) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (nc, nr) = (c + dc, r + dr);
+            if inside(nc, nr) && !reach[at(nc, nr)] && feet(room.tile(nc, nr)) {
+                reach[at(nc, nr)] = true;
+                queue.push_back((nc, nr));
+            }
+        }
+    }
+    reach
+}
+
 impl Run {
+    pub(super) fn feet_in(&self, index: usize) -> Vec<(f32, f32)> {
+        self.players
+            .iter()
+            .filter(|(id, h)| !h.absent && self.exits.outside.get(*id).map_or(self.at, |e| e.at) == index)
+            .map(|(_, h)| (h.x, h.y))
+            .collect()
+    }
+
+    pub(super) fn lay_spot(&self, x: f32, y: f32) -> (f32, f32) {
+        rest_spot(self.room(), (x, y), &self.feet_in(self.at))
+    }
+
     pub(super) fn settle_kills(&mut self) {
         self.pay_outlaw();
         let ore_bodies: std::collections::BTreeSet<_> = self.enemies.iter().filter(|e| self.ore_sentry_kind(e.id).is_some()).map(|e| e.id).collect();
@@ -206,6 +301,7 @@ impl Run {
         }
         self.gather_corpses(&slain);
         self.finish_slain(&slain);
+        self.credit_flasks(&slain);
         if fallen.iter().any(|&(kind, ..)| kind == EnemyKind::Risen) {
             let c = &mut self.home.countryside;
             c.humphrey_felled = c.humphrey_felled.saturating_add(1).min(9);
@@ -372,13 +468,14 @@ impl Run {
 
     pub(super) fn drop_item(&mut self, card: String, x: f32, y: f32, held_off: Option<u32>) {
         let most = if self.open_map() { depths::OPEN_ITEMS } else { MAX_ITEMS };
-        let room = &mut self.dungeon.rooms[self.at];
-        if room.items.len() < most {
-            if self.book.get(&card).is_some_and(Card::scroll) {
-                self.sounds.push("wish_grant");
-            }
-            room.items.push(Item { held_off, ..Item::lying(card, x, y, self.tick) });
+        if self.dungeon.rooms[self.at].items.len() >= most {
+            return;
         }
+        let (x, y) = self.lay_spot(x, y);
+        if self.book.get(&card).is_some_and(Card::scroll) {
+            self.sounds.push("wish_grant");
+        }
+        self.dungeon.rooms[self.at].items.push(Item { held_off, ..Item::lying(card, x, y, self.tick) });
     }
 
     pub(super) fn gather(&mut self) {
@@ -393,6 +490,7 @@ impl Run {
         if touched {
             self.wake_mimic();
         }
+        let feet = if touched { self.feet_in(self.at) } else { Vec::new() };
         let room = &mut self.dungeon.rooms[self.at];
         if let Some(chest) = room.chest.as_mut().filter(|c| !c.open)
             && self
@@ -411,7 +509,8 @@ impl Run {
                 .enumerate()
             {
                 let angle = std::f32::consts::FRAC_PI_2 + (i as f32 - 1.0) * 1.1;
-                room.items.push(Item::lying(card, cx + angle.cos() * 3.0, cy + angle.sin() * 2.6, self.tick));
+                let (x, y) = rest_spot(room, (cx + angle.cos() * 3.0, cy + angle.sin() * 2.6), &feet);
+                room.items.push(Item::lying(card, x, y, self.tick));
             }
             let draw = self.rng.below(relics::CHEST_DRAW as usize) as u32;
             if let Some(relic) = relics::find(pack, draw, relics::CHEST_EVERY)
@@ -568,6 +667,14 @@ impl Run {
                 cards::Kind::Play => format!("{}: in hand", card.name),
                 _ => format!("{took} {}", card.name),
             }));
+            hero.recent.retain(|c| *c != card.id);
+            hero.recent.push(card.id.clone());
+            if hero.recent.len() > RECENT_TAKES {
+                hero.recent.remove(0);
+            }
+            if let Some((_, _, line)) = self.found.clone().filter(|_| !card.text.is_empty()) {
+                self.took.insert(id, (self.tick, line, card.text.clone()));
+            }
             let tier = match (card.kind, card.rarity) {
                 (_, cards::Rarity::Relic) => 2,
                 (cards::Kind::Spell, _) | (_, cards::Rarity::Rare) => 1,
@@ -607,3 +714,7 @@ impl Run {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/rules/spoils_rest__tests.rs"]
+mod rest_tests;

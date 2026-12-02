@@ -9,6 +9,7 @@ use super::stir::{self, CHIPS, FACE_BLOCKS};
 use super::*;
 use crate::kingdom::catalog;
 
+pub const JEWEL: u32 = 15;
 pub const CUT_REACH: f32 = 3.4;
 pub const PASS_REACH: f32 = 3.0;
 pub const YARD_REACH: f32 = 3.2;
@@ -61,6 +62,9 @@ impl Run {
             return Err(format!("{stone} is not rough stone"));
         }
         let hero = self.players.get_mut(&id).ok_or("knight no longer exists")?;
+        if hero.log.is_some() {
+            return Err("their hands are full: a log on their shoulders".into());
+        }
         hero.block.get_or_insert_with(|| stone.to_string());
         Ok(())
     }
@@ -73,7 +77,7 @@ impl Run {
         super::geology::rock_name(stone).to_uppercase()
     }
 
-    pub(super) fn tick_quarry_face(&mut self, d: &industry::Deposit) {
+    pub(super) fn tick_quarry_face(&mut self, d: &industry::Deposit, inputs: &BTreeMap<u32, Input>) {
         if !self.active() || self.dungeon.depth == 0 {
             return;
         }
@@ -107,15 +111,26 @@ impl Run {
                 self.found = Some((tick, id, "WORKED OUT. DIG DEEPER".into()));
                 continue;
             }
-            if self.players[&id].block.is_some() {
+            if !Self::hands_free(&self.players[&id]) {
                 self.found = Some((tick, id, "HANDS FULL. PASS IT ON [E]".into()));
                 continue;
             }
-            let chips = self.kingdom.stir.chips.entry(d.id.clone()).or_default();
-            *chips += 1;
+            let seen = self.seen_tick(inputs, id);
+            let cut = self.judge_swing(id, seen);
+            let streak = self.streak(id, cut);
             self.kingdom.stir.struck = Some((d.id.clone(), tick));
+            self.kingdom.stir.grade = cut as u8;
+            if cut == super::timber::Cut::Miss {
+                self.sounds.push("clang");
+                continue;
+            }
             self.sounds.push("rock_land");
+            if cut == super::timber::Cut::Clean {
+                self.sounds.push("hit_note");
+            }
             self.fx.push(Fx::Shake(1));
+            let chips = self.kingdom.stir.chips.entry(d.id.clone()).or_default();
+            *chips = chips.saturating_add(cut as u8);
             if *chips < CHIPS {
                 continue;
             }
@@ -126,8 +141,38 @@ impl Run {
             }
             self.stir_up(stir::CUT);
             self.sounds.push("door_open");
-            self.found = Some((tick, id, format!("{} {WORD}. CARRY IT UP", Self::stone_name(stone))));
+            let line = format!("{} {WORD}", Self::stone_name(stone));
+            self.found = Some((tick, id, format!("{line}. CARRY IT UP")));
+            let roll = crate::ink::hash(d.x as i32, d.y as i32, (tick as u32) ^ 0x6e3);
+            let sure = self.kingdom.woods.sure_due(id, streak);
+            let lucky = streak < 3 && cut == super::timber::Cut::Clean && roll % 8 == 5;
+            if (streak >= 3 && roll % 3 == 0) || sure || lucky {
+                let jewel = (roll >> 8) % 6 == 0 || (sure && streak >= 3 * super::timber::SURE_FIND);
+                let coin = if jewel { JEWEL + (roll >> 4) % 6 } else { 6 + (roll >> 12) % 4 };
+                self.kingdom.woods.gems.insert(id, coin);
+                self.sounds.push("relic_find");
+                if jewel {
+                    self.sounds.push("wish_land");
+                }
+                let line = match (jewel, lucky && !sure) {
+                    (true, _) => "A BLUE JEWEL IN THE BLOCK! CARRY IT HOME TO THE STOCKYARD",
+                    (false, true) => "LUCKY STRIKE! A GEM IN THE BLOCK: CARRY IT HOME",
+                    (false, false) => "A GEM IN THE BLOCK! CARRY IT HOME TO THE STOCKYARD",
+                };
+                self.found = Some((tick, id, line.into()));
+            }
+            self.took.insert(id, (tick, line, Self::block_words(stone)));
         }
+        self.tell_tap();
+    }
+
+    pub fn block_words(stone: &str) -> String {
+        let rock = super::geology::rock_name(stone).to_lowercase();
+        let masoned = crate::world::materials::Stone::of_rock(stone)
+            .map_or_else(|| "cut stone for the wall".to_string(), |s| format!("{} ashlar for the wall", s.name()));
+        format!(
+            "A rough block of {rock}. Heavy: you walk slower, and E passes it to a friend beside you. Carry it up the stair to the stockyard, or to a mason's banker at the Keep, who cuts it into {masoned}."
+        )
     }
 
     pub(super) fn tick_carry(&mut self, inputs: &BTreeMap<u32, Input>) {
@@ -139,17 +184,27 @@ impl Run {
         let fresh: Vec<u32> = down.difference(&self.kingdom.carry_held).copied().collect();
         self.kingdom.carry_held = down;
         for h in self.players.values_mut() {
-            if h.block.is_some() && (h.hp == 0 || self.phase == Phase::Wiped) {
+            if (h.block.is_some() || h.log.is_some()) && (h.hp == 0 || self.phase == Phase::Wiped) {
                 h.block = None;
+                h.log = None;
             }
         }
-        if self.players.values().all(|h| h.block.is_none()) {
+        let empty: Vec<u32> = self.kingdom.woods.relay.keys().chain(self.kingdom.woods.gems.keys()).copied().filter(|id| self.players.get(id).is_none_or(Self::hands_free)).collect();
+        for id in empty {
+            let strides = self.kingdom.woods.relay.remove(&id).map_or(0, |r| u32::from(r.0.saturating_sub(1)));
+            if let Some(worth) = self.kingdom.woods.gems.remove(&id).map(|g| g * (2 + strides) / 2) {
+                self.sounds.push("mana_empty");
+                self.found = Some((self.tick, id, format!("A GEM WORTH {worth} COIN IS LOST WITH THE BLOCK")));
+            }
+        }
+        if self.players.values().all(Self::hands_free) && self.kingdom.woods.laid.is_empty() {
             return;
         }
+        let mut passed: Vec<u32> = Vec::new();
         let takers: Vec<u32> = self
             .players
             .iter()
-            .filter(|(id, h)| fresh.contains(id) && h.hp > 0 && !h.absent && !h.stone && h.block.is_none())
+            .filter(|(id, h)| fresh.contains(id) && h.hp > 0 && !h.absent && !h.stone && Self::hands_free(h))
             .map(|(&id, _)| id)
             .collect();
         for taker in takers {
@@ -160,20 +215,35 @@ impl Run {
             let from = self
                 .players
                 .iter()
-                .filter(|(id, h)| **id != taker && h.block.is_some() && h.hp > 0 && !h.absent)
+                .filter(|(id, h)| **id != taker && !Self::hands_free(h) && h.hp > 0 && !h.absent)
                 .map(|(&id, h)| (id, (h.x - tx).hypot(h.y - ty)))
                 .filter(|&(_, d)| d < PASS_REACH)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(id, _)| id);
             if let Some(from) = from {
-                let block = self.players.get_mut(&from).and_then(|h| h.block.take());
+                passed.extend([taker, from]);
+                self.relay_pass(from, taker);
+                if let Some(gem) = self.kingdom.woods.gems.remove(&from) {
+                    self.kingdom.woods.gems.insert(taker, gem);
+                }
+                let (block, log) = self.players.get_mut(&from).map_or((None, None), |h| (h.block.take(), h.log.take()));
+                let n = self.kingdom.woods.relay.get(&taker).map_or(1, |r| r.0);
+                let what = match (log.is_some(), n) {
+                    (true, n) if n >= 2 => format!("TAKES THE LOG: RELAY X{n}"),
+                    (false, n) if n >= 2 => format!("TAKES THE BLOCK: RELAY X{n}"),
+                    (true, _) => "TAKES THE LOG".to_string(),
+                    (false, _) => "TAKES THE BLOCK".to_string(),
+                };
                 if let Some(h) = self.players.get_mut(&taker) {
                     h.block = block;
+                    h.log = log;
                 }
                 self.sounds.push("clang");
-                self.found = Some((self.tick, taker, "TAKES THE BLOCK".into()));
+                self.found = Some((self.tick, taker, what));
             }
         }
+        let unmoved: Vec<u32> = fresh.iter().copied().filter(|id| !passed.contains(id)).collect();
+        self.lay_or_lift_logs(&unmoved);
         if self.dungeon.depth == 0 && self.room().kind == RoomKind::Kingdom {
             let (yx, yy) = yard_spot();
             let at: Vec<u32> = self
@@ -186,6 +256,18 @@ impl Run {
                 .collect();
             for id in at {
                 self.stock_block(id);
+            }
+            let (bx, by) = super::timber::block_spot();
+            let at: Vec<u32> = self
+                .players
+                .iter()
+                .filter(|(_, h)| {
+                    h.log.is_some() && h.hp > 0 && !h.absent && (h.x - bx).hypot(h.y - by) < super::timber::BLOCK_REACH
+                })
+                .map(|(&id, _)| id)
+                .collect();
+            for id in at {
+                self.pile_log(id);
             }
         }
     }
@@ -209,6 +291,8 @@ impl Run {
         if let Some(h) = self.players.get_mut(&id) {
             h.block = None;
         }
+        self.gem_ends(id);
+        self.relay_ends(id);
         self.stir_up(stir::LIFT);
         self.sounds.push("rock_land");
         let held = self.yard_view().count(&stone);
@@ -223,13 +307,19 @@ impl Run {
         let ids: Vec<u32> = self
             .players
             .iter()
-            .filter(|(_, h)| h.block.is_some())
+            .filter(|(_, h)| !Self::hands_free(h))
             .map(|(&id, _)| id)
             .collect();
         for id in ids {
+            self.kingdom.woods.relay.remove(&id);
             self.stock_block(id);
+            self.pile_log(id);
+            if self.players.get(&id).is_some_and(|h| h.log.is_some()) {
+                self.found = Some((self.tick, id, "THE LOG PILE IS FULL: THE LOG IS LEFT AT THE STAIR".into()));
+            }
             if let Some(h) = self.players.get_mut(&id) {
                 h.block = None;
+                h.log = None;
             }
         }
     }

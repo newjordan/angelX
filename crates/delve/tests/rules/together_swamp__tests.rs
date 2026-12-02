@@ -260,7 +260,7 @@ fn bog_slows_walkers_not_shots_wings_or_the_swamps_own() {
             room.set_for_test(col, row, if col < 12 { Tile::Floor } else { Tile::Bog });
         }
     }
-    let grid = Grid { room: &room, barred: false };
+    let grid = Grid { surface: &room, barred: false, bog: true };
     let dry = (6.0 * TILE_UNITS, 6.0 * TILE_UNITS);
     let wet = (16.0 * TILE_UNITS, 6.0 * TILE_UNITS);
     let walked = |from: (f32, f32), mover: Mover| grid.slide(from, (0.5, 0.0), 0.4, mover).0 - from.0;
@@ -564,7 +564,7 @@ fn the_pen_stands_on_dry_ground_a_knight_can_reach() {
             }
         }
         assert!(layout::connected(room), "seed {seed}: the hall stays whole");
-        let grid = Grid { room, barred: false };
+        let grid = Grid { surface: room, barred: false, bog: true };
         assert!(grid.clear(pen.x, pen.y + 2.0, HERO_RADIUS, Mover::Hero), "seed {seed}: a knight stands at the pen");
     }
 }

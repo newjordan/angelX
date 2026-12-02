@@ -605,8 +605,9 @@ pub fn settle(
     }
     let seed_before = realm.home.cave_seed;
     let mines_before = realm.home.mines.clone();
-    realm.home.keep_cave(transfer.view.cave_seed, &transfer.view.mines);
-    if realm.home.cave_seed != seed_before || realm.home.mines != mines_before {
+    let strata_before = realm.home.strata.rev;
+    realm.home.keep_cave(transfer.view.cave_seed, &transfer.view.mines, &transfer.view.strata);
+    if realm.home.cave_seed != seed_before || realm.home.mines != mines_before || realm.home.strata.rev != strata_before {
         changed = true;
     }
     if transfer.view.rites.valid() {
@@ -1196,7 +1197,7 @@ impl HomeResult {
             home.rites.merge(&run.home.rites);
         }
         home.countryside.games.merge(&run.home.countryside.games);
-        home.keep_cave(run.home.cave_seed, &run.home.mines);
+        home.keep_cave(run.home.cave_seed, &run.home.mines, &run.home.strata);
         if transfer.company_reserved {
             run.complete_squire_company(Some(home.squire_company.clone()));
             home.squire_company = run.home.squire_company.clone();

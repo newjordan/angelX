@@ -117,7 +117,8 @@ macro_rules! controls {
             r#"{"id":"bomb","label":"X","bit":1048576},"#,
             r#"{"id":"drink","label":"Z","bit":2097152},"#,
             r#"{"id":"ult","label":"R","bit":8388608},"#,
-            r#"{"id":"ride","label":"C","bit":1073741824},{"id":"team","label":"H","bit":40960}],"#,
+            r#"{"id":"ride","label":"C","bit":1073741824},{"id":"team","label":"H","bit":40960},"#,
+            r#"{"id":"flask","label":"B","bit":2684354560}],"#,
             r#""keys":{"KeyH":"TEAM","KeyW":"UP","KeyS":"DOWN","KeyA":"LEFT","KeyD":"RIGHT","#,
             r#""ArrowUp":"AIM_UP","ArrowDown":"AIM_DOWN","ArrowLeft":"AIM_LEFT","ArrowRight":"AIM_RIGHT","#,
             r#""KeyF":"FIRE","KeyE":"USE","Space":"JUMP","Escape":"MENU","KeyQ":"ALT","#,
@@ -127,10 +128,10 @@ macro_rules! controls {
             r#""Numpad1":"SLOT1","Numpad2":"SLOT2","Numpad3":"SLOT3","Numpad4":"SLOT4","#,
             r#""KeyX":"X1","KeyZ":"X2","KeyG":"X3","KeyR":"X4","#,
             r#""KeyM":"X5","Comma":"X6","Period":"X7","Semicolon":"X8","Quote":"X9","#,
-            r#""KeyV":"X10","Digit5":"X11","Numpad5":"X11","Digit0":"X12","Numpad0":"X12","KeyC":"X11","KeyP":"X12"},"#,
+            r#""KeyV":"X10","Digit5":"X11","Numpad5":"X11","Digit0":"X12","Numpad0":"X12","KeyC":"X11","KeyP":"X12","KeyB":"FLASK"},"#,
             r#""pad":{"0":"JUMP","1":"ALT","2":"X1","3":"USE","4":"X4","5":"FIRE","7":"FIRE","#,
             r#""8":"X3","9":"MENU","10":"X10","11":"X2","12":"UP","13":"DOWN","14":"LEFT","15":"RIGHT","#,
-            r#""6+0":"X5","6+1":"X6","6+2":"X7","6+3":"X8","6+5":"X9","6+8":"MAP","6+10":"TEAM","6+4":"X11","6+11":"X12","#,
+            r#""6+0":"X5","6+1":"X6","6+2":"X7","6+3":"X8","6+5":"X9","6+8":"MAP","6+10":"TEAM","6+4":"X11","6+11":"X12","6+7":"FLASK","#,
             r#""6+12":"SLOT1","6+14":"SLOT2","6+15":"SLOT3","6+13":"SLOT4"},"#,
             r#""sticks":{"move":"left","aim":"right","aim_holds":"FIRE"}}"#,
         )
@@ -186,6 +187,7 @@ const NAME_CONTROLS: &str = controls!("Mirror name", "Type a short name, then En
 const CREATOR_CONTROLS: &str = controls!("Wish it", "A flaming bone axe with a skull pommel", "ask the genie");
 mod key {
     pub const TEAM: u32 = OK | SHIFT;
+    pub const FLASK: u32 = X10 | X12;
     use angel_net::input::button::*;
     pub const WALK: [u32; 4] = [UP, DOWN, LEFT, RIGHT];
     pub const BOMB: u32 = X1;
@@ -282,6 +284,7 @@ pub struct DelveClient {
     moss_seen: Option<u64>,
     brass_seen: Option<u64>,
     rafter_seen: Option<u64>,
+    swing_seen: Option<u64>,
     corrections: u32,
     corrected: f64,
     ghosts: Vec<Ghost>,
@@ -356,6 +359,7 @@ impl DelveClient {
             moss_seen: None,
             brass_seen: None,
             rafter_seen: None,
+            swing_seen: None,
             corrections: 0,
             corrected: 0.0,
             ghosts: Vec::new(),
@@ -542,6 +546,41 @@ impl DelveClient {
         hero.x += ox;
         hero.y += oy;
         Some(hero)
+    }
+
+    fn cave_own(&self, view: &View<DelveCmd>) -> Option<(u32, u16, crate::rules::caves::Seat)> {
+        let knight = self.knight?;
+        let newest = &self.kept.back()?.run;
+        let depth = newest.caves.depth_of(knight)?;
+        let field = newest.caves.field_of(knight);
+        if field.rides.contains_key(&knight) {
+            return None;
+        }
+        let mut seat = field.seats.get(&knight).copied()?;
+        seat.ensure_feet();
+        let mut dash_was = field.dash_down.get(&knight).copied().unwrap_or(false);
+        for (_, cmd) in view.pending {
+            let input = cmd.input();
+            let dash_edge = input.dash && !dash_was;
+            dash_was = input.dash;
+            field.step_seat(&mut seat, &input, dash_edge);
+        }
+        let after = (seat.fx, seat.fy);
+        if let Some(walk) = self.walk(&view.hands).filter(|_| view.partial > 0.0) {
+            let mut next = seat;
+            let dash_edge = walk.dash && !dash_was;
+            field.step_seat(&mut next, &walk, dash_edge);
+            let t = view.partial.clamp(0.0, 1.0);
+            seat.fx = after.0 + (next.fx - after.0) * t;
+            seat.fy = after.1 + (next.fy - after.1) * t;
+            seat.sync_cell();
+            seat.face = next.face;
+            seat.cool = seat.cool.max(next.cool);
+            seat.step_dx = next.step_dx;
+            seat.step_dy = next.step_dy;
+            seat.dash = seat.dash.max(next.dash);
+        }
+        Some((knight, depth, seat))
     }
 
     fn deathmatch_own(&self, view: &View<DelveCmd>) -> Option<(u32, crate::rules::deathmatch::Fighter)> {
@@ -805,6 +844,7 @@ fn play(bits: u32, slots: u32, hands: &Hands) -> Input {
     };
     let first = |keys: &[u32]| keys.iter().position(|&k| slots & k != 0).map_or(0, |i| i as u8 + 1);
     let walking = key::WALK.iter().any(|&k| on(k));
+    let flask = bits & key::FLASK == key::FLASK;
     Input {
         move_x: axis(hands.x),
         move_y: axis(hands.y),
@@ -823,7 +863,8 @@ fn play(bits: u32, slots: u32, hands: &Hands) -> Input {
         ult: on(key::ULT),
         skill: first(&key::SKILLS),
         ride: on(key::RIDE),
-        cycle: on(key::CYCLE),
+        cycle: on(key::CYCLE) && !flask,
+        flask,
         ..Input::default()
     }
 }
@@ -847,6 +888,7 @@ pub(crate) fn sound_gap(name: &str) -> u32 {
         n if crate::rules::bard::is_slice(n) => 300,
         n if crate::rules::bard::is_bard_sound(n) => 800,
         "step_stone" | "step_gravel" | "step_ash" | "step_wet" | "step_moss" | "step_wood" => 210,
+        "beat_knock" => 100,
         "knight_hit" | "knight_hit_big" | "gold" | "bomb_toss" | "shield_up" => 120,
         "boss_roar" | "boss_rage" | "boss_death" | "crack_open" | "hand_rise" | "hand_grab" | "hand_drag"
         | "ground_close" | "hell_gate_rise" | "hell_gate_enter" | "circle_toll" | "knight_fall" | "boss_rise"
@@ -913,7 +955,7 @@ impl DelveClient {
             sanctuary: run.room().kind == crate::rules::RoomKind::Sanctuary,
             made: run.home.rites.count_of(&hero.shown_name()) as u8,
             wishes: (hero.wishes + hero.great_wishes + hero.fairy_wishes
-                + u8::from(hero.star_wish))
+                + u8::from(hero.star_wish) + u8::from(hero.spell_wish))
             .min(9),
         };
         self.creation.session.open_hub(run.tick, &hero.shown_name(), gate, prefer);
@@ -1016,7 +1058,11 @@ impl GameClient for DelveClient {
             } else if !same_window && run.can_wish(id) && run.players.get(&id).is_some_and(|h| h.shape.is_some() && h.unmade(&run.book)) {
                 self.wish_notice = Some("You are a shape. Press T: wish yourself into being.");
             } else if !same_window && run.can_wish(id) {
-                self.wish_notice = Some(if window.great {
+                self.wish_notice = Some(if window.spell && window.given == 0 {
+                    "A spell wish! This floor only: T, and name a great spell."
+                } else if window.great && window.given > 0 {
+                    "3 wishes and a super wish. T, or E at the genie's lamp."
+                } else if window.great {
                     "A super wish: two steps at once. E at the genie's lamp."
                 } else {
                     "Wishes given. Rub the genie's lamp (E) and wish."
@@ -1122,6 +1168,9 @@ impl GameClient for DelveClient {
         let pressed = if (hands.held | hands.pressed) & key::TEAM == key::TEAM {
             hands.pressed & !key::TEAM
         } else { hands.pressed };
+        let pressed = if (hands.held | hands.pressed) & key::FLASK == key::FLASK {
+            pressed & !key::FLASK
+        } else { pressed };
         let can_leave = run.can_leave_activity(knight);
         let hold_leave = run.can_hold_leave(knight);
         let plate = run.floor_plate(Some(knight)).is_some();
@@ -1129,6 +1178,13 @@ impl GameClient for DelveClient {
         let over = run.over();
         let side_on = run.side_on();
         let scroll_open = run.players.get(&knight).is_some_and(|h| h.offer.is_some());
+        let scroll_pick = run.players.get(&knight).and_then(|h| {
+            let len = h.offer.as_ref()?.choices.len();
+            (len > 0).then(|| usize::from(h.wish_pick).min(len - 1) as u8 + 1)
+        });
+        let wish_cancel_open = run.players.get(&knight).is_some_and(|h| {
+            h.offer.is_some() || h.wish_open || h.mirror_wish || h.place_wish.is_some()
+        }) || run.city_wishing(knight);
 
         if run.crossroads_voting() {
             let selected = run.playtest.seats.get(&knight).map_or(0, |s| s.selected.min(2));
@@ -1175,18 +1231,40 @@ impl GameClient for DelveClient {
             self.skipping = ASK_TICKS;
         }
         if hold_leave { self.menu = false; }
-        if playable && scroll_open {
+        if scroll_open {
             let mut cmd = DelveCmd::neutral();
-            cmd.held = play(hands.held, hands.held, hands);
-            cmd.pressed = presses(hands.pressed, hands.held);
+            if playable {
+                cmd.held = play(hands.held, hands.held, hands);
+                cmd.held.aim_y = 0;
+                cmd.pressed = presses(hands.pressed, hands.held);
+                cmd.pressed.aim_y =
+                    i8::from(pressed & button::AIM_DOWN != 0) - i8::from(pressed & button::AIM_UP != 0);
+                if pressed & button::OK != 0 && self.picked.is_none() {
+                    if let Some(pick) = scroll_pick {
+                        cmd.pressed.cast = pick;
+                    }
+                }
+            }
             cmd.pressed.activity_menu = pressed & button::MENU != 0;
             match self.picked.take() {
                 Some(0) => cmd.pressed.activity_menu = true,
-                Some(n) => cmd.pressed.cast = n,
-                None => {}
+                Some(n) if playable => cmd.pressed.cast = n,
+                _ => {}
             }
             self.menu = false;
             return cmd;
+        }
+        if wish_cancel_open && (pressed & button::MENU != 0 || self.picked == Some(0)) {
+            if self.picked == Some(0) {
+                self.picked = None;
+            }
+            let mut cmd = DelveCmd::neutral();
+            cmd.pressed.activity_menu = true;
+            self.menu = false;
+            return cmd;
+        }
+        if self.picked == Some(0) {
+            self.picked = None;
         }
         if can_leave && !hold_leave && !plate {
             if pressed & button::MENU != 0 && (self.menu || !self.ballot.open) {
@@ -1255,6 +1333,17 @@ impl GameClient for DelveClient {
                 cmd.pressed.move_y = cmd.held.move_y;
             }
         }
+        if cmd.pressed.swing || cmd.held.swing {
+            if let Some(run) = self.newest().filter(|r| !(r.latch_showing() || r.mossbell_showing() || r.brasswake_showing() || r.rafterwake_showing() || r.pennon_showing())) {
+                let seen = self.swing_seen.unwrap_or(run.tick).min(run.tick);
+                if cmd.pressed.swing && cmd.pressed.latch_tick.is_none() {
+                    cmd.pressed.latch_tick = Some(seen);
+                }
+                if cmd.held.swing && cmd.held.latch_tick.is_none() {
+                    cmd.held.latch_tick = Some(seen);
+                }
+            }
+        }
         if cmd.pressed.fire || cmd.pressed.interact {
             if let Some(run) = self.newest().filter(|r| r.brasswake_showing()) {
                 cmd.pressed.latch_tick = Some(self.brass_seen.unwrap_or(run.tick));
@@ -1287,6 +1376,7 @@ impl GameClient for DelveClient {
             return;
         }
         let own = self.own(view);
+        let cave_own = self.cave_own(view);
         let deathmatch_own = self.deathmatch_own(view);
         self.drawn = own.as_ref().map(|h| (h.x, h.y));
         let map_held = view.hands.held & key::MAP_KEY != 0 && view.hands.held & button::SHIFT == 0;
@@ -1336,6 +1426,7 @@ impl GameClient for DelveClient {
         let mut moss_seen = None;
         let mut brass_seen = None;
         let mut rafter_seen = None;
+        let mut swing_seen = None;
         let mut shots_px = std::mem::take(&mut self.drawn_shots_px);
         shots_px.clear();
         let mut shot_gap = None;
@@ -1348,7 +1439,7 @@ impl GameClient for DelveClient {
         let primer = &mut self.primer;
         let creation = &self.creation.session;
         let floor = self.creation.floor.as_ref();
-        let img = arena::with_deathmatch_prediction(deathmatch_own, || arena::with_watch(watching, || arena::in_seat(|| self.kept[after].run.drawn_with_shots(&pose, alpha, knight.zip(own.as_ref()), ahead, |run| arena::stand_back::with(run, knight, full, || {
+        let img = arena::with_deathmatch_prediction(deathmatch_own, || arena::with_watch(watching, || arena::in_seat(|| self.kept[after].run.drawn_with_cave(&pose, alpha, knight.zip(own.as_ref()), cave_own, ahead, |run| arena::stand_back::with(run, knight, full, || {
             let seat_view = watching.or(knight).and_then(|k| run.view_for_seat(k));
             let party = seat_view.as_ref().filter(|v| v.players.len() != run.players.len()).map(|_| run.players.clone());
             let map = arena::MapView { full, model: full.then(|| run.floor_map(knight)), party };
@@ -1356,6 +1447,7 @@ impl GameClient for DelveClient {
             brass_seen = run.brasswake_showing().then_some(run.tick);
             rafter_seen = (run.rafterwake_showing() || run.pennon_showing()).then_some(run.tick);
             moss_seen = run.mossbell_showing().then_some(run.tick);
+            swing_seen = Some(run.tick);
             latch_seen = knight.and_then(|id| run.latch.as_ref()?.duels.get(&id))
                 .map(|d| (run.tick, d.guard));
             music = run.music();
@@ -1447,6 +1539,7 @@ impl GameClient for DelveClient {
         self.moss_seen = moss_seen;
         self.brass_seen = brass_seen;
         self.rafter_seen = rafter_seen;
+        self.swing_seen = swing_seen;
         self.drawn_shots_px = shots_px;
         self.drawn_shot_gap = shot_gap;
         if let Some(mut img) = img
@@ -1896,38 +1989,20 @@ pub fn sheet(run: &Run, knight: u32) -> String {
             c.effects.iter().map(|e| e.label()).collect::<Vec<_>>().join(", ")
         })
     };
+    let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
     let _ = writeln!(out, "{}   health {}/{}", hero.name, hero.hp, hero.max_hp);
-    let arm = hero.arm.as_deref().map_or_else(|| format!("{:?}", hero.weapon), name);
-    let _ = writeln!(out, "Weapon  {arm}");
     if run.room().kind == crate::rules::RoomKind::Alehouse {
         let _ = writeln!(out, "FREE WEAPONS WALL: six basic arms. Hold E at a peg to equip / swap.");
     }
-    let _ = writeln!(out, "\nHELD CARDS");
-    if hero.deck.is_empty() {
-        out.push_str("  none yet: walk over a card to take it\n");
+    let _ = writeln!(out, "\nCARRYING  what each thing does for you");
+    for thing in run.carried_by(knight) {
+        let row: Vec<String> = [thing.name, thing.how, thing.numbers].iter().map(|c| flat(c)).filter(|c| !c.is_empty()).collect();
+        let _ = writeln!(out, "  {}", row.join("  "));
+        let _ = writeln!(out, "  ↳ {}", flat(&thing.does));
     }
-    let mut held: BTreeMap<&str, usize> = BTreeMap::new();
-    for id in &hero.deck {
-        *held.entry(id.as_str()).or_default() += 1;
-    }
-    for (id, n) in held {
-        let copies = if n > 1 { format!(" x{n}") } else { String::new() };
-        let _ = writeln!(out, "  {}{copies}  {}", name(id), rules(id));
-    }
-    if !hero.hand.is_empty() {
-        let _ = writeln!(out, "\nHAND  (Z plays the first, P brings the next up, or drag a card onto another)");
-        for id in &hero.hand {
-            let _ = writeln!(out, "  {}  {}", name(id), rules(id));
-        }
-    }
-    if hero.spells.iter().any(Option::is_some) {
-        let _ = writeln!(out, "\nSPELLS");
-        for (slot, spell) in hero.spells.iter().enumerate() {
-            if let Some(id) = spell {
-                let _ = writeln!(out, "  {}  {}  {}", slot + 1, run.book.get(id).map_or_else(|| name(id), |c| hero.spell_name(c)), rules(id));
-            }
-        }
+    if hero.deck.is_empty() && hero.hand.is_empty() {
+        out.push_str("  no cards yet: walk over one to take it, and it is read here\n");
     }
     let b = &hero.bonus;
     let totals: Vec<String> = [
@@ -1962,6 +2037,26 @@ pub fn sheet(run: &Run, knight: u32) -> String {
     if !totals.is_empty() {
         let _ = writeln!(out, "\nALL TOGETHER  {}", totals.join(" · "));
     }
+    let gone: Vec<&String> = hero
+        .recent
+        .iter()
+        .rev()
+        .filter(|id| {
+            !(hero.deck.iter().chain(hero.hand.iter()).any(|c| c == *id)
+                || hero.arm.as_deref() == Some(id.as_str())
+                || hero.guard_card.as_deref() == Some(id.as_str())
+                || hero.spells.iter().flatten().any(|c| c == *id))
+        })
+        .collect();
+    if !gone.is_empty() {
+        let _ = writeln!(out, "\nLAST TAKEN  used or gone, newest first");
+        for id in gone {
+            let _ = writeln!(out, "  {}  {}", name(id), rules(id));
+            if let Some(card) = run.book.get(id) {
+                let _ = writeln!(out, "  ↳ {}", flat(&crate::rules::carrying::effects_do(card)));
+            }
+        }
+    }
     if hero.mirror.open {
         let _ = writeln!(out, "\nMIRROR  arrows/WASD move · E/Enter choose · Esc close");
         if knight == 2 {
@@ -1972,7 +2067,17 @@ pub fn sheet(run: &Run, knight: u32) -> String {
         }
     }
     if let Some(wish) = run.wish_hud(knight) {
-        let _ = writeln!(out, "\nWISHES  {} held: {} (three at the start, two each floor, a super wish each boss)", wish.remaining(), wish.state());
+        let spell = match crate::rules::hud::SpellPip::of(run, hero) {
+            Some(crate::rules::hud::SpellPip::Held) => ", spell wish held (floor 2 only)",
+            Some(crate::rules::hud::SpellPip::Coming) => ", spell wish on floor 2",
+            Some(crate::rules::hud::SpellPip::Spent) => ", spell wish said",
+            None => "",
+        };
+        let _ = writeln!(
+            out,
+            "\nWISHES  {} plain, {} super{spell}: {} (a delve gives 3 and a super; floor 2 a spell wish, a great spell on its own key)",
+            hero.wishes, hero.great_wishes, wish.state()
+        );
     }
     if let Some(m) = hero.making(&run.book) {
         let shape = m.shape.map_or("shape", crate::rules::identity::Shape::name);
@@ -1996,7 +2101,7 @@ pub fn sheet(run: &Run, knight: u32) -> String {
     } else if run.can_wish(knight) {
         "A WISH IS HELD: rub the genie's lamp (E) at home or the altar, or press T, and say it your way"
     } else {
-        "No wishes held: each floor brings two, and its boss a super wish"
+        crate::rules::genie::NONE_LEFT
     };
     let mine: Vec<&str> = run
         .makers

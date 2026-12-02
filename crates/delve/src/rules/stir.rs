@@ -35,9 +35,15 @@ pub struct Stir {
     pub cut: BTreeMap<String, u8>,
     pub chips: BTreeMap<String, u8>,
     pub struck: Option<(String, u64)>,
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub grade: u8,
     pub watched: BTreeMap<String, u64>,
     pub raids: BTreeMap<String, Raid>,
     pub watch: super::deep_raid::Watch,
+}
+
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
 }
 
 impl Stir {
@@ -52,6 +58,7 @@ impl Stir {
             m.all(|k| !k.is_empty() && k.len() <= 96)
         }
         self.level <= MAX
+            && self.grade <= 2
             && self.cut.len() <= MOST
             && self.chips.len() <= MOST
             && self.watched.len() <= MOST
@@ -69,6 +76,7 @@ impl Stir {
         self.cut.clear();
         self.chips.clear();
         self.struck = None;
+        self.grade = 0;
         self.watched.clear();
         self.raids.clear();
     }

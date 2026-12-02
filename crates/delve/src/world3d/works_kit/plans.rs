@@ -45,6 +45,7 @@ pub(super) fn draw(id: &str, b: &mut W) -> Option<()> {
         "lodge" => lodge(b),
         "ditch-gang" => ditch_gang(b),
         "depot" => depot(b),
+        "store-shed" => store_shed(b),
         "carters-yard" => super::yards::carters_yard(b),
         "castle-yard" => super::yards::castle_yard(b),
         "camp" => super::yards::camp(b),
@@ -810,6 +811,20 @@ fn depot(b: &mut W) {
     b.bx(Kind::Floor, [4.0, 14.0], [2.0, 4.0], [d - 9.0, d - 4.0]);
     let x = if b.work { 18.0 + ((b.turn().sin() + 1.0) * 8.0).round() } else { 20.0 };
     b.bx(Kind::Floor, [x, x + 4.0], [4.0, 8.0], [d - 7.0, d - 4.0]);
+}
+
+fn store_shed(b: &mut W) {
+    let (w, d) = (b.w, b.d);
+    b.bx(Kind::Floor, [1.0, w - 1.0], [0.0, 12.0], [2.0, 3.6]);
+    for x in [1.0, w / 2.0 - 0.8, w - 2.6] {
+        b.bx(Kind::Floor, [x, x + 1.6], [0.0, 11.0], [d - 4.0, d - 2.4]);
+    }
+    b.gable(Kind::Thatch, [0.0, w], [1.0, d - 1.0], 12.0, 4.0, false);
+    b.heap(Load::Timber, w * 0.27, d * 0.5, 9.0, 0.0, 6.0);
+    b.heap(Load::Flour, w * 0.73, d * 0.5, 8.0, 0.0, 6.0);
+    b.cyl(Kind::Floor, w * 0.5, d * 0.55, 2.0, 0.0, 4.0);
+    let x = if b.work { 4.0 + ((b.turn().sin() + 1.0) * 8.0).round() } else { 10.0 };
+    b.bx(Kind::Floor, [x, x + 3.0], [3.0, 7.0], [d - 3.4, d - 1.0]);
 }
 
 fn quay(b: &mut W) {

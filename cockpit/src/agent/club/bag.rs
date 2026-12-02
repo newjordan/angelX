@@ -320,6 +320,10 @@ fn driver_target(agents: &[Agent], pref: &str) -> Option<(usize, usize)> {
         // The wire id stays `claude-opus-5-5`; these are selection names.
         "opus" | "opus-5.5" | "opus-5-5" | "claude-opus" | "claude-opus-5.5"
         | "claude-opus-5-5" => "claude-opus-5-5",
+        "carbon" => CARBON_SEAT,
+        "gemini-carbon" | "gemini-4-carbon" => "gemini-4-carbon",
+        "hydrogen" | "gemini-hydrogen" | "gemini-4-hydrogen" => "gemini-4-hydrogen",
+        "neon" | "gemini-neon" | "gemini-4-neon" => "gemini-4-neon",
         _ => raw_pref,
     };
     // Both the explicit OAuth route and the implicit interactive default must
@@ -1024,21 +1028,21 @@ impl Bag {
         // by name (`ANGEL_DRIVER=anthropic` or `claude-opus-5-5`), never
         // preferred for a role. Opus 5.5 shares the Anthropic key.
         sota_links.extend(optional_anthropic_http_clubs());
-        // Gemini 4 Carbon: metered, seated by name, kept out of the MoA below.
-        sota_links.extend(optional_carbon_http_club());
+        // Gemini 4 Carbon, Hydrogen and Neon: metered, seated by name, kept out of the MoA below.
+        sota_links.extend(optional_carbon_http_clubs());
         // OpenRouter requires credentials and a model pin and follows the
         // operator's optional provider allowlist.
         if openrouter_configured() {
             sota_links.extend(optional_openrouter_http_clubs());
         }
 
-        // Muse Wonder and Carbon are seated by name only (operator: never spend
+        // Muse Wonder and Gemini 4 seats are seated by name only (operator: never spend
         // their tokens implicitly): they join no MoA role, extra proposer or
         // quota fallback.
         let moa_links: Vec<_> = sota_links
             .iter()
             .filter(|(alias, _, _)| {
-                !META_API_MODEL_OPTIONS.contains(&alias.as_str()) && alias != CARBON_SEAT
+                !META_API_MODEL_OPTIONS.contains(&alias.as_str()) && !is_gemini_seat_alias(alias)
             })
             .cloned()
             .collect();
@@ -1107,6 +1111,27 @@ impl Bag {
                 Arc::clone(inner),
                 resolve,
             ));
+        }
+
+        // Unmodified Antigravity CLI (`agy acp`) seats: listed in `/model` so
+        // the operator can seamlessly switch the cockpit into thin ACP client
+        // mode, while staying completely outside `sota_links`, `slot_meta`,
+        // `roster()`, `moa_model_choices()`, and failover chains.
+        let agy_seats = crate::agent::agy_acp::agy_acp_seats();
+        if !agy_seats.is_empty() {
+            let slots: Vec<Slot> = agy_seats
+                .into_iter()
+                .map(|(label, club, available)| Slot {
+                    label,
+                    club,
+                    available,
+                })
+                .collect();
+            agents.push(Agent {
+                name: "agy".to_string(),
+                slots,
+                active: 0,
+            });
         }
 
         // The practice swing: the always-available local floor, its own box.
@@ -1448,6 +1473,9 @@ impl Bag {
     /// model than the label shows. Off by default so selection stays exact.
     pub fn in_hand_with_fallback(&self) -> Arc<dyn Club> {
         let active = self.in_hand();
+        if crate::agent::agy_acp::is_agy_acp_driver(&active.route_identity().driver) {
+            return active;
+        }
         if !fallback_armed() {
             return active;
         }
@@ -1460,6 +1488,9 @@ impl Bag {
         let mut chain: Vec<Arc<dyn Club>> = vec![Arc::clone(&active)];
         let mut gates: Vec<Option<Arc<AtomicBool>>> = vec![None];
         for a in &self.agents {
+            if a.name.eq_ignore_ascii_case("agy") {
+                continue;
+            }
             for s in &a.slots {
                 if !Arc::ptr_eq(&s.club, &active) {
                     // Access-program seats require an explicit route choice,
@@ -1486,6 +1517,7 @@ impl Bag {
             .filter(|(_, agent)| {
                 !crate::agent::club::is_logical_wrapper_label(&agent.name)
                     && agent.name != "practice"
+                    && !agent.name.eq_ignore_ascii_case("agy")
             })
             .flat_map(|(agent_index, agent)| {
                 agent
@@ -1829,6 +1861,7 @@ impl Bag {
         self.agents
             .iter()
             .filter(|agent| !banned.iter().any(|b| agent.name.eq_ignore_ascii_case(b)))
+            .filter(|agent| !agent.name.eq_ignore_ascii_case("agy"))
             .flat_map(|a| a.slots.iter().map(|s| Arc::clone(&s.club)))
             .collect()
     }

@@ -371,10 +371,7 @@ impl Run {
 
     fn safe_activity_return(&mut self, id: u32, at: usize) {
         let room = &self.dungeon.rooms[at];
-        let grid = Grid {
-            room,
-            barred: false,
-        };
+        let grid = Grid { surface: room, barred: false, bog: true };
         let Some(h) = self.players.get_mut(&id) else {
             return;
         };
@@ -432,17 +429,14 @@ impl Run {
                 self.rejoin(id);
                 continue;
             }
-            let grid = Grid {
-                room: &self.dungeon.rooms[back.at],
-                barred: false,
-            };
+            let grid = Grid { surface: &self.dungeon.rooms[back.at], barred: false, bog: true };
             let (dx, dy) = unit(f32::from(input.move_x), f32::from(input.move_y));
             let (ax, ay) = unit(f32::from(input.aim_x), f32::from(input.aim_y));
             if ax != 0.0 || ay != 0.0 {
                 (h.aim_x, h.aim_y) = (ax, ay);
             }
             h.pit.tick();
-            let roads = (grid.room.kind == RoomKind::Kingdom)
+            let roads = (grid.room().kind == RoomKind::Kingdom)
                 .then(|| map::geography(&self.kingdom.wishes));
             let pace = fx::ground_pace(h, &[], None, roads.as_deref(), &self.tune);
             (h.x, h.y) = grid.slide(
@@ -451,7 +445,7 @@ impl Run {
                 HERO_RADIUS,
                 Mover::Hero,
             );
-            h.camera = (grid.room.kind == RoomKind::Kingdom).then_some((h.x, h.y - 1.0));
+            h.camera = (grid.room().kind == RoomKind::Kingdom).then_some((h.x, h.y - 1.0));
         }
         self.sync_squires();
         let ids: Vec<_> = self

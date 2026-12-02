@@ -117,6 +117,18 @@ impl<'a> Pen<'a> {
         }
     }
 
+    /// `light` without the char round-trip: the caller has already
+    /// resolved the ramp's inks, so a glow never re-matches 80 arms a
+    /// pixel. Same overwrite rule (brighter wins, or any when keeping).
+    pub fn light_rgb(&mut self, x: i32, y: i32, c: Rgb) {
+        if self.cv.get(x, y).is_some_and(|was| self.keep || lum(was) >= lum(c)) {
+            return;
+        }
+        if self.take() {
+            self.cv.set(x, y, c);
+        }
+    }
+
     pub fn under(&mut self, x: i32, y: i32, ch: char) {
         if self.cv.get(x, y).is_none() && self.take() {
             self.cv.put(x, y, ch);
@@ -128,6 +140,7 @@ impl<'a> Pen<'a> {
         if power <= 0.02 || r < 0.5 {
             return;
         }
+        let inks: [Option<Rgb>; 6] = std::array::from_fn(|i| ink(ramp.0[i]));
         let ry = (r * squash).max(0.5);
         for y in (cy - ry).floor() as i32..=(cy + ry).ceil() as i32 {
             for x in (cx - r).floor() as i32..=(cx + r).ceil() as i32 {
@@ -144,7 +157,12 @@ impl<'a> Pen<'a> {
                 if i < 0.8 && self.cv.get(x, y).is_some() {
                     continue;
                 }
-                self.light(x, y, ramp.dithered(1.0 - i.min(1.0), x, y));
+                let f = (1.0 - i.min(1.0)).clamp(0.0, 1.0) * 5.0;
+                let fl = f.floor();
+                let step = fl as usize + usize::from(bayer(x, y) < f - fl);
+                if let Some(c) = inks[step.min(5)] {
+                    self.light_rgb(x, y, c);
+                }
             }
         }
     }

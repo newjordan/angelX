@@ -22,10 +22,20 @@ impl Tool for LabyrinthTool {
             name: self.name().into(),
             description: legend::MAP.cells(),
             params: json!({"type":"object","properties":{
-                "action":{"type":"string","enum":["status","check","frontier","plan","route"]},
+                "action":{"type":"string","enum":["status","check","frontier","plan","hunt","route"]},
                 "task":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":24},
                 "from":{"type":"string"},"to":{"type":"string"},
-                "policy":{"type":"string","enum":["explore","established"]}
+                "policy":{"type":"string","enum":["explore","established"]},
+                "direction":{"type":"string","enum":["lower","higher"]},
+                "lane":{"type":"integer","minimum":1,"maximum":16},
+                "elapsed_secs":{"type":"number","minimum":0},
+                "rem_secs":{"type":"number","minimum":0},
+                "budget_left_pct":{"type":"number","minimum":0,"maximum":1},
+                "req_left_pct":{"type":"number","minimum":0,"maximum":1},
+                "req_left":{"type":"integer","minimum":0},
+                "start_stance":{"type":"integer","minimum":1,"maximum":3},
+                "recovery_stage":{"type":"integer","minimum":1,"maximum":4},
+                "clean_slate":{"type":"boolean"}
             },"required":["action"],"additionalProperties":false}),
         }
     }
@@ -43,6 +53,30 @@ impl Tool for LabyrinthTool {
                 args["task"].as_str(),
                 args["limit"].as_u64().unwrap_or(6).min(24) as usize,
             ),
+            "hunt" => {
+                let direction = match args["direction"].as_str() {
+                    Some(raw) => Some(
+                        labyrinth::search_wheel::Direction::parse(raw)
+                            .ok_or("direction must be lower or higher")?,
+                    ),
+                    None => None,
+                };
+                let query = labyrinth::search_wheel::WheelQuery {
+                    direction,
+                    lane: args["lane"].as_u64().map(|n| n.max(1) as usize),
+                    elapsed_secs: args["elapsed_secs"].as_f64(),
+                    rem_secs: args["rem_secs"].as_f64(),
+                    budget_left_pct: args["budget_left_pct"].as_f64(),
+                    req_left_pct: args["req_left_pct"].as_f64(),
+                    req_left: args["req_left"]
+                        .as_u64()
+                        .map(|n| n.min(u64::from(u32::MAX)) as u32),
+                    start_stance: args["start_stance"].as_u64().map(|n| n.clamp(1, 3) as u8),
+                    recovery_stage: args["recovery_stage"].as_u64().map(|n| n.clamp(1, 4) as u8),
+                    clean_slate: args["clean_slate"].as_bool().unwrap_or(false),
+                };
+                map.hunt(args["task"].as_str(), &query)
+            }
             "route" => {
                 let explore = match args["policy"].as_str().unwrap_or("explore") {
                     "explore" => true,

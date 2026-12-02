@@ -64,7 +64,7 @@ pub fn room() -> &'static Room {
     })
 }
 pub fn grid() -> Grid<'static> {
-    Grid { room: room(), barred: false }
+    Grid { surface: room(), barred: false, bog: true }
 }
 pub fn open(x: f32, y: f32) -> bool {
     grid().clear(x, y, HERO_RADIUS, Mover::Hero)

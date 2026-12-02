@@ -24,7 +24,14 @@ impl Sim {
         let shared = Arc::clone(live.shared());
         let mut core = lock(&shared.core);
         let mut admission_error = None;
-        while let Some(ask) = core.run.asked.first().cloned() {
+        let queued: Vec<_> = core
+            .run
+            .asked
+            .iter()
+            .filter(|ask| !ask.cosmetic)
+            .cloned()
+            .collect();
+        for ask in queued {
             let maker = if ask.knight == 1 {
                 maker.to_string()
             } else {
@@ -40,8 +47,10 @@ impl Sim {
                 ..
             } = &mut *core;
             if let Err(error) = commands.claim_wish(run, ask, maker) {
-                admission_error = Some(error);
-                break;
+                if admission_error.is_none() {
+                    admission_error = Some(error);
+                }
+                continue;
             }
             *edited = true;
             live.view.take();

@@ -513,6 +513,8 @@ fn the_kingdom_points_a_newcomer_to_the_delve_then_somewhere_new() {
     assert_eq!(r.kingdom_goal(1).unwrap().name, "The Delve", "first, the Delve");
     r.home.deepest = 2;
     r.home.countryside.race_won = true;
+    assert_eq!(r.kingdom_goal(1).unwrap().name, "THE CAVES");
+    r.home.strata.deepest = 1;
     let first = r.kingdom_goal(1).unwrap();
     assert_ne!(first.name, "The Delve");
     let geo = geography::geography(&r.kingdom.wishes);
