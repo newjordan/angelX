@@ -269,10 +269,11 @@ impl App {
         if self.session.is_disabled() {
             return;
         }
-        crate::agent::harness::fire_session_start(
+        crate::agent::harness::fire_session_start_with_socket(
             &self.session.id,
             self.tools.current_workspace(),
             source,
+            self.control_socket.as_ref().map(|s| s.path()),
         );
     }
 

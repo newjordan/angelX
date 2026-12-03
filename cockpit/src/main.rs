@@ -354,6 +354,7 @@ where
     // first frame so a restarted self continues the same conversation. One
     // SessionStart follows — `resume` when that load landed, otherwise
     // `startup` for the fresh session.
+    app.start_control_socket();
     app.announce_startup_session(launch.resume);
     eprintln!("RUN: entering event loop");
     let mut applied_title: Option<String> = None;

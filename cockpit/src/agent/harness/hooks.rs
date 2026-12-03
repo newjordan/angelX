@@ -154,20 +154,45 @@ impl Hooks {
         workspace: &Path,
         source: SessionStartSource,
     ) {
+        self.session_start_with_socket(session_id, workspace, source, None);
+    }
+
+    pub(crate) fn session_start_with_socket(
+        &self,
+        session_id: &str,
+        workspace: &Path,
+        source: SessionStartSource,
+        control_socket: Option<&Path>,
+    ) {
         if session_id.is_empty() || self.session_start.is_empty() {
             return;
         }
         let cwd = canonical_workspace(workspace);
-        let payload = session_start_payload(session_id, &cwd, source);
+        let payload = session_start_payload(session_id, &cwd, source, control_socket);
         for rule in &self.session_start {
             if hook_matches(&rule.matcher, source.as_str()) {
-                let _ = run_session_start_hook(&rule.command, &payload, &cwd, session_id);
+                let _ = run_session_start_hook_with_socket(
+                    &rule.command,
+                    &payload,
+                    &cwd,
+                    session_id,
+                    control_socket,
+                );
             }
         }
     }
 }
 
 pub(crate) fn fire_session_start(session_id: &str, workspace: &Path, source: SessionStartSource) {
+    fire_session_start_with_socket(session_id, workspace, source, None);
+}
+
+pub(crate) fn fire_session_start_with_socket(
+    session_id: &str,
+    workspace: &Path,
+    source: SessionStartSource,
+    control_socket: Option<&Path>,
+) {
     #[cfg(test)]
     if std::env::var_os("ANGEL_HOOKS_CONFIG").is_none() {
         return;
@@ -179,7 +204,7 @@ pub(crate) fn fire_session_start(session_id: &str, workspace: &Path, source: Ses
     if hooks.session_start.is_empty() {
         return;
     }
-    hooks.session_start(session_id, workspace, source);
+    hooks.session_start_with_socket(session_id, workspace, source, control_socket);
 }
 
 fn canonical_workspace(workspace: &Path) -> PathBuf {
@@ -194,14 +219,27 @@ fn canonical_workspace(workspace: &Path) -> PathBuf {
     })
 }
 
-fn session_start_payload(session_id: &str, cwd: &Path, source: SessionStartSource) -> Vec<u8> {
-    let mut body = serde_json::to_vec(&serde_json::json!({
+fn session_start_payload(
+    session_id: &str,
+    cwd: &Path,
+    source: SessionStartSource,
+    control_socket: Option<&Path>,
+) -> Vec<u8> {
+    let mut obj = serde_json::json!({
         "hook_event_name": "SessionStart",
         "session_id": session_id,
         "cwd": cwd.to_string_lossy(),
         "source": source.as_str(),
-    }))
-    .unwrap_or_default();
+    });
+    if let Some(sock) = control_socket
+        && let Some(map) = obj.as_object_mut()
+    {
+        map.insert(
+            "control_socket".to_string(),
+            Value::String(sock.to_string_lossy().into_owned()),
+        );
+    }
+    let mut body = serde_json::to_vec(&obj).unwrap_or_default();
     body.push(b'\n');
     body
 }
@@ -288,6 +326,16 @@ pub(crate) fn run_session_start_hook(
     cwd: &Path,
     session_id: &str,
 ) -> HookRun {
+    run_session_start_hook_with_socket(command, payload, cwd, session_id, None)
+}
+
+pub(crate) fn run_session_start_hook_with_socket(
+    command: &str,
+    payload: &[u8],
+    cwd: &Path,
+    session_id: &str,
+    control_socket: Option<&Path>,
+) -> HookRun {
     use crate::agent::sandbox::process_owner::OwnedCommandExt;
     use std::io::Write;
     use std::os::unix::process::CommandExt;
@@ -309,6 +357,9 @@ pub(crate) fn run_session_start_hook(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
+    if let Some(sock) = control_socket {
+        cmd.env("ANGEL_CONTROL_SOCKET", sock);
+    }
     if cwd.is_dir() {
         cmd.current_dir(cwd);
     }

@@ -730,6 +730,7 @@ impl App {
     }
 
     pub(crate) fn advance(&mut self) {
+        self.advance_control_socket();
         self.tick_approval();
         self.advance_live_modules();
         if let Some(payload) = crate::ui::showcase::poll() {
