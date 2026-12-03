@@ -5,6 +5,7 @@ const MAX_AGENT_MENU_QUERY_CHARS: usize = 64;
 
 impl App {
     pub(crate) fn remember_brain_route(&self) {
+        self.tools.sync_vision_for_driver(&self.bag.in_hand());
         crate::platform::route_preferences::remember(&self.bag);
     }
 

@@ -1131,6 +1131,44 @@ fn build_request_advertises_tools_and_preserves_tool_history() {
 }
 
 #[test]
+fn build_request_attaches_tool_images_in_function_call_output() {
+    let mut tool_msg = ChatMsg::tool(
+        "call_vis",
+        "[vision_look · 1 image(s) attached natively]\nQuestion: read label",
+    );
+    tool_msg.attachments = vec![Media::Image {
+        mime: "image/jpeg".into(),
+        b64: "BBBB".into(),
+    }]
+    .into();
+    let msgs = vec![
+        ChatMsg::user("check frame"),
+        ChatMsg::assistant_calls(vec![ToolCall {
+            id: "call_vis".into(),
+            name: "vision_look".into(),
+            args: serde_json::json!({ "path": "frame.jpg", "question": "read label" }),
+        }]),
+        tool_msg,
+    ];
+    let body = club().build_request(&msgs, &[]);
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[2]["type"], "function_call_output");
+    assert_eq!(input[2]["call_id"], "call_vis");
+    let output = input[2]["output"]
+        .as_array()
+        .expect("tool attachments must serialize as Responses content parts");
+    assert_eq!(output[0]["type"], "input_text");
+    assert!(
+        output[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("read label")
+    );
+    assert_eq!(output[1]["type"], "input_image");
+    assert_eq!(output[1]["image_url"], "data:image/jpeg;base64,BBBB");
+}
+
+#[test]
 fn sse_events_decode_text_reasoning_done_and_error() {
     let text =
         parse_responses_event(r#"data: {"type":"response.output_text.delta","delta":"Hel"}"#);

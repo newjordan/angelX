@@ -205,3 +205,36 @@ fn code_review_down_local_falls_back_to_self() {
     assert!(text.contains("Verdict: Clean."), "{text}");
     assert!(text.contains("turbo is not reachable"), "{text}");
 }
+
+#[test]
+fn consult_smart_does_not_silently_fallback_to_kimi_when_alt_unset() {
+    let _g = crate::tests::env_lock();
+    crate::agent::tools::solo::set_solo_mode(false);
+    let _club = crate::tests::TestEnvGuard::unset("ANGEL_SOTA_SMART_CLUB");
+    let _alt = crate::tests::TestEnvGuard::unset("ANGEL_SOTA_SMART_ALT");
+    let _policy = crate::tests::TestEnvGuard::set("ANGEL_ALLOW_SOTA_CONSULT", "1");
+
+    let kimi: Arc<dyn Club> = Arc::new(MockClub::new("kimi", "should never be billed"));
+    let self_c: Arc<dyn Club> = Arc::new(MockClub::new("deepseek", "self"));
+    let tool = ConsultModelTool::new(vec![kimi], Some(self_c));
+    let err = tool
+        .call(&serde_json::json!({
+            "club": "smart",
+            "prompt": "hard question"
+        }))
+        .unwrap_err();
+    assert!(err.contains("smart seat 'sol' is not in the roster"), "{err}");
+    assert!(!err.contains("should never be billed"));
+
+    // Explicit ANGEL_SOTA_SMART_ALT is still honored when configured.
+    let _explicit_alt = crate::tests::TestEnvGuard::set("ANGEL_SOTA_SMART_ALT", "custom-alt");
+    let alt: Arc<dyn Club> = Arc::new(MockClub::new("custom-alt", "explicit alt answer"));
+    let tool = ConsultModelTool::new(vec![alt], None);
+    let res = tool
+        .call(&serde_json::json!({
+            "club": "smart",
+            "prompt": "hard question"
+        }))
+        .unwrap();
+    assert!(res.contains("explicit alt answer"), "{res}");
+}

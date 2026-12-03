@@ -9,7 +9,7 @@
 //! ad-hoc: beats land on exact timestamps, cuts snap to the grid, and the
 //! human director reviews contact sheets instead of watching raw footage.
 
-use crate::agent::club::{ChatMsg, ClubReply, Media, ToolDef};
+use crate::agent::club::ToolDef;
 use crate::agent::harness::{Tool, run_sandboxed};
 use crate::agent::sandbox::SandboxPolicy;
 use serde_json::Value;
@@ -547,30 +547,21 @@ pub(crate) fn maybe_register_video_tools(
         r.register(Box::new(VideoBeatsTool::in_dir(workspace.clone())));
         r.register(Box::new(VideoCutTool::in_dir(workspace.clone())));
         r.register(Box::new(VideoContactSheetTool::in_dir(workspace.clone())));
-        r.register(Box::new(VideoLookTool::in_run(workspace, r.vision.clone())));
+        r.register(Box::new(VideoLookTool::in_run(workspace, r.vision_slot())));
     }
 }
 
-fn even_frame_times(dur: f64, n: usize) -> Option<Vec<f64>> {
-    if dur <= 0.5 || n == 0 {
-        return None;
-    }
-    let span = (dur - 0.5).max(0.1);
-    Some(
-        (0..n)
-            .map(|i| 0.25 + span * (i as f64 + 0.5) / n as f64)
-            .collect(),
-    )
-}
+#[cfg(test)]
+use crate::agent::tools::vision::even_frame_times;
 
 pub(crate) struct VideoLookTool {
-    backend: crate::agent::tools::vision::VisionBackend,
+    backend: crate::agent::tools::vision::VisionSlot,
     workspace: PathBuf,
     policy: SandboxPolicy,
 }
 
 impl VideoLookTool {
-    fn in_run(workspace: PathBuf, backend: crate::agent::tools::vision::VisionBackend) -> Self {
+    fn in_run(workspace: PathBuf, backend: crate::agent::tools::vision::VisionSlot) -> Self {
         let mut policy = SandboxPolicy::permissive();
         policy.writable_roots.push(workspace.clone());
         Self {
@@ -589,11 +580,10 @@ impl Tool for VideoLookTool {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "video_look".to_string(),
-            description: "Machine eyes for the edit suite: send frames from a video (or an \
-                          existing image, e.g. a contact sheet) to a vision club with a \
-                          question, and get back a textual read — framing, palette, continuity, \
-                          which take reads best. Backend: ANGEL_VISION_URL/ANGEL_VISION_MODEL, else the \
-                          in-hand image model or signed-in Codex. ⠫⠋"
+            description: "Machine eyes for the edit suite: inspect frames from a video, an \
+                          image (e.g. a contact sheet), or up to 8 images (paths). Image-capable \
+                          drivers view frames directly in-thread by default; text-only drivers \
+                          require an explicit ANGEL_VISION_URL/ANGEL_VISION_MODEL sidecar. ⠫⠋"
                 .to_string(),
             params: serde_json::json!({
                 "type": "object",
@@ -601,6 +591,10 @@ impl Tool for VideoLookTool {
                     "path": {
                         "type": "string",
                         "description": "⠫⠋⠃"
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" }
                     },
                     "question": {
                         "type": "string",
@@ -616,102 +610,21 @@ impl Tool for VideoLookTool {
                         "description": "⠫⠋⠑"
                     }
                 },
-                "required": ["path", "question"],
+                "required": ["question"],
             }),
         }
     }
 
     fn call(&self, args: &Value) -> Result<String, String> {
-        let raw = args["path"].as_str().ok_or("missing 'path'")?;
-        let path = confined_path(&self.workspace, raw)?;
-        if !path.exists() {
-            return Err(format!("no such file: {raw}"));
-        }
-        let question = args["question"]
-            .as_str()
-            .ok_or("missing 'question'")?
-            .trim();
-        if question.is_empty() {
-            return Err("'question' cannot be empty".to_string());
-        }
-
-        let is_image = matches!(
-            path.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .as_deref(),
-            Some("png") | Some("jpg") | Some("jpeg") | Some("gif") | Some("webp")
-        );
-
-        let mut media = Vec::new();
-        if is_image {
-            media.push(Media::image_from_path(&path)?);
-        } else {
-            let times: Vec<f64> = if let Some(arr) = args["timestamps"].as_array() {
-                arr.iter().filter_map(|v| v.as_f64()).collect()
-            } else {
-                let n = args["frames"].as_u64().unwrap_or(6).clamp(1, 8) as usize;
-                let dur = crate::agent::tools::vision::probe_duration(&path).unwrap_or(0.0);
-                even_frame_times(dur, n).ok_or_else(|| {
-                    format!("could not determine duration of {raw}; pass explicit timestamps")
-                })?
-            };
-            if times.is_empty() {
-                return Err("no frames requested (empty timestamps)".to_string());
-            }
-            if times.len() > 8 {
-                return Err("at most 8 frames per look (context budget)".to_string());
-            }
-            let path_s = path.to_str().ok_or("non-utf8 path")?;
-            for (i, t) in times.iter().enumerate() {
-                let out = self
-                    .workspace
-                    .join(format!(".angel-look-frame-{i}-{}.jpg", std::process::id()));
-                run_sandboxed(
-                    "ffmpeg",
-                    &[
-                        "-y",
-                        "-v",
-                        "error",
-                        "-ss",
-                        &format!("{t:.3}"),
-                        "-i",
-                        path_s,
-                        "-frames:v",
-                        "1",
-                        "-q:v",
-                        "3",
-                        out.to_str().ok_or("non-utf8 path")?,
-                    ],
-                    Some(&self.workspace),
-                    &self.policy,
-                )?;
-                media.push(Media::image_from_path(&out)?);
-                let _ = std::fs::remove_file(&out);
-            }
-        }
-
-        let club = self
-            .backend
-            .0
-            .clone()
-            .map_err(|e| format!("video_look: {e}"))?;
-        let n = media.len();
-        let msg = ChatMsg::user_with_media(question, media);
-        let reply = club
-            .chat(&[msg], &[])
-            .map_err(|e| format!("video_look ({}): {e}", club.label()))?;
-        let text = match reply {
-            ClubReply::Text(t) => t,
-            ClubReply::Calls(_) => {
-                "vision club answered with tool calls (unsupported here)".to_string()
-            }
-        };
-        Ok(format!(
-            "[video_look via {} · {n} frame(s)]\n{}",
-            club.label(),
-            text.trim()
-        ))
+        let backend = self.backend.get();
+        crate::agent::tools::vision::run_vision_look(
+            &backend,
+            &self.workspace,
+            &self.policy,
+            args,
+            "video_look",
+            6,
+        )
     }
 }
 

@@ -725,3 +725,72 @@ pub(crate) fn messages_to_json(messages: &[ChatMsg], images_ok: bool) -> Vec<ser
     }
     out
 }
+
+/// For strict OpenAI Chat Completions endpoints that reject `image_url` parts
+/// inside `"role": "tool"` messages, convert tool messages back to plain text
+/// and emit a companion `"role": "user"` message carrying the tool images
+/// immediately after each contiguous block of tool results.
+pub(crate) fn lift_tool_images_to_user(outbound: &mut Vec<serde_json::Value>) {
+    use serde_json::json;
+    let has_tool_images = outbound.iter().any(|message| {
+        message.get("role").and_then(|r| r.as_str()) == Some("tool")
+            && message
+                .get("content")
+                .and_then(|c| c.as_array())
+                .is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|p| p.get("type").and_then(|t| t.as_str()) == Some("image_url"))
+                })
+    });
+    if !has_tool_images {
+        return;
+    }
+    let mut rewritten = Vec::with_capacity(outbound.len() + 2);
+    let mut pending_media: Vec<serde_json::Value> = Vec::new();
+    let flush_media =
+        |out: &mut Vec<serde_json::Value>, media: &mut Vec<serde_json::Value>| {
+            if media.is_empty() {
+                return;
+            }
+            let count = media.len();
+            let mut parts = Vec::with_capacity(1 + count);
+            parts.push(json!({
+                "type": "text",
+                "text": format!("[tool image attachment(s): {count}]"),
+            }));
+            parts.append(media);
+            out.push(json!({
+                "role": "user",
+                "content": parts,
+            }));
+        };
+    for mut message in std::mem::take(outbound) {
+        let is_tool = message.get("role").and_then(|r| r.as_str()) == Some("tool");
+        if !is_tool {
+            flush_media(&mut rewritten, &mut pending_media);
+            rewritten.push(message);
+            continue;
+        }
+        if let Some(parts) = message.get("content").and_then(|c| c.as_array()).cloned() {
+            let mut texts = Vec::new();
+            let mut lifted = false;
+            for part in parts {
+                if part.get("type").and_then(|t| t.as_str()) == Some("text") {
+                    if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+                        texts.push(text.to_string());
+                    }
+                } else {
+                    pending_media.push(part);
+                    lifted = true;
+                }
+            }
+            if lifted {
+                message["content"] = json!(texts.join("\n"));
+            }
+        }
+        rewritten.push(message);
+    }
+    flush_media(&mut rewritten, &mut pending_media);
+    *outbound = rewritten;
+}

@@ -14,6 +14,7 @@ fn codex_vision_fallback_preserves_selection_and_requires_image_support() {
     let _cleared: Vec<_> = [
         "ANGEL_VISION_URL",
         "ANGEL_VISION_MODEL",
+        "ANGEL_VISION_CODEX_FALLBACK",
         "ANGEL_KIMI_URL",
         "ANGEL_KIMI_KEY",
         "ANGEL_OPENAI_MODEL",
@@ -41,6 +42,16 @@ fn codex_vision_fallback_preserves_selection_and_requires_image_support() {
         catalog(vec!["text", "image"]),
     )
     .unwrap();
+    // Without opt-in ANGEL_VISION_CODEX_FALLBACK=1, VisionBackend::new(run) fails closed
+    // rather than silently billing the Codex subscription.
+    assert!(!vision_backend_configured());
+    assert!(
+        resolve_vision_club()
+            .err()
+            .unwrap()
+            .contains("ANGEL_VISION_CODEX_FALLBACK")
+    );
+    let _codex_fallback = TestEnvGuard::set("ANGEL_VISION_CODEX_FALLBACK", "1");
     let (_, selection, _) = codex_vision_config().unwrap();
     assert_eq!(
         (selection.model.as_str(), selection.effort.as_str()),
@@ -394,63 +405,55 @@ fn resumed_image_history_keeps_book_and_recovery_metadata_through_both_rewrites(
 fn image_capable_driver_looks_with_itself_and_kimi_is_not_a_vision_route() {
     use crate::tests::TestEnvGuard;
     let _guard = crate::tests::env_lock();
-    let _cleared: Vec<_> = ["ANGEL_VISION_URL", "ANGEL_VISION_MODEL"]
-        .into_iter()
-        .map(TestEnvGuard::unset)
-        .collect();
+    let _cleared: Vec<_> = [
+        "ANGEL_VISION_URL",
+        "ANGEL_VISION_MODEL",
+        "ANGEL_VISION_CODEX_FALLBACK",
+        "ANGEL_VISION_NATIVE",
+        "ANGEL_VISION_SIDECAR",
+    ]
+    .into_iter()
+    .map(TestEnvGuard::unset)
+    .collect();
     let _kimi_url = TestEnvGuard::set("ANGEL_KIMI_URL", "http://127.0.0.1:9/v1");
     let _kimi_key = TestEnvGuard::set("ANGEL_KIMI_KEY", "fixture");
 
-    let seeing = Arc::new(LabelOnlyClub {
-        label: "gpt-6.1-sol",
-        modalities: vec!["text".into(), "image".into()],
-    }) as Arc<dyn Club>;
-    assert_eq!(
-        VisionBackend::for_driver(None, Some(&seeing))
-            .0
-            .unwrap()
-            .label(),
-        "gpt-6.1-sol"
-    );
-
-    let named = Arc::new(LabelOnlyClub {
-        label: "gpt-6.1-terra",
-        modalities: vec![],
-    }) as Arc<dyn Club>;
-    assert_eq!(
-        VisionBackend::for_driver(None, Some(&named))
-            .0
-            .unwrap()
-            .label(),
-        "gpt-6.1-terra"
-    );
+    for (label, modalities) in [
+        ("gpt-6.1-sol", vec!["text".into(), "image".into()]),
+        ("gpt-6.1-terra", vec![]),
+        ("claude-opus-5-5", vec![]),
+        ("claude-sonnet-5-5", vec![]),
+        ("grok-4.7", vec![]),
+        ("gemini-4-neon", vec![]),
+        ("kimi", vec!["text".into(), "image".into()]),
+    ] {
+        let club = Arc::new(LabelOnlyClub { label, modalities }) as Arc<dyn Club>;
+        let backend = VisionBackend::for_driver(None, Some(&club));
+        assert_eq!(backend.0.as_ref().unwrap().label(), label);
+        assert!(
+            vision_native_enabled(&backend),
+            "{label} should default to native inline tool vision"
+        );
+    }
 
     let blind = Arc::new(LabelOnlyClub {
         label: "deepseek-v4-pro",
         modalities: vec!["text".into()],
     }) as Arc<dyn Club>;
-    let kimi = Arc::new(LabelOnlyClub {
-        label: "kimi",
-        modalities: vec!["text".into(), "image".into()],
-    }) as Arc<dyn Club>;
     match VisionBackend::for_driver(None, Some(&blind)).0 {
         Err(error) => assert!(error.contains("no vision backend configured"), "{error}"),
         Ok(club) => panic!("text-only driver opened {}", club.label()),
     }
-    match VisionBackend::for_driver(None, Some(&kimi)).0 {
-        Err(error) => assert!(error.contains("no vision backend configured"), "{error}"),
-        Ok(club) => panic!("kimi opened a vision route: {}", club.label()),
-    }
 
+    let seeing = Arc::new(LabelOnlyClub {
+        label: "gpt-6.1-sol",
+        modalities: vec!["text".into(), "image".into()],
+    }) as Arc<dyn Club>;
     let _url = TestEnvGuard::set("ANGEL_VISION_URL", "http://127.0.0.1:9/v1");
     let _model = TestEnvGuard::set("ANGEL_VISION_MODEL", "explicit-vlm");
-    assert_eq!(
-        VisionBackend::for_driver(None, Some(&seeing))
-            .0
-            .unwrap()
-            .label(),
-        "vision"
-    );
+    let explicit = VisionBackend::for_driver(None, Some(&seeing));
+    assert_eq!(explicit.0.as_ref().unwrap().label(), "vision");
+    assert!(!vision_native_enabled(&explicit));
 }
 
 #[test]
@@ -927,4 +930,267 @@ fn sidecar_failure_drops_images_for_text_only_clubs() {
         }
     }
     assert!(failed, "sidecar failure must still surface as a notice");
+}
+
+fn tiny_png_bytes() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+}
+
+#[test]
+fn claude_grok_gemini_openai_and_kimi_k31_declare_native_image_input() {
+    let cases = [
+        (
+            "claude-opus-5-5",
+            "https://api.anthropic.com",
+            "claude-opus-5-5",
+        ),
+        (
+            "claude-sonnet-5-5",
+            "https://api.anthropic.com",
+            "claude-sonnet-5-5",
+        ),
+        ("grok-4.7", "https://api.x.ai/v1", "grok-4.7"),
+        (
+            "gemini-4-neon",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-4-neon",
+        ),
+        ("k3.1-pro", "https://api.kimi.ai/coding/v1", "k3.1-pro"),
+        ("gpt-6-sol", "https://api.openai.com/v1", "gpt-6-sol"),
+    ];
+    for (label, url, model) in cases {
+        let club = HttpClub::new(label, url, model, None);
+        assert_eq!(
+            club.route_metadata().input_modalities,
+            ["text", "image"],
+            "{label} on {url} must declare text+image"
+        );
+        assert!(club_can_read_images(&club), "{label}");
+        assert!(!club_is_text_only_for_vision(&club), "{label}");
+    }
+    let local_blind = HttpClub::new(
+        "local-serve",
+        "http://127.0.0.1:8000/v1",
+        "deepseek-v4-flash-dspark",
+        None,
+    );
+    assert!(local_blind.route_metadata().input_modalities.is_empty());
+    assert!(club_is_text_only_for_vision(&local_blind));
+    assert!(!club_can_read_images(&local_blind));
+}
+
+#[test]
+fn vision_look_and_video_look_attach_natively_by_default_and_respect_opt_out() {
+    use crate::tests::TestEnvGuard;
+    let _guard = crate::tests::env_lock();
+    let _cleared: Vec<_> = [
+        "ANGEL_VISION_URL",
+        "ANGEL_VISION_MODEL",
+        "ANGEL_VISION_NATIVE",
+        "ANGEL_VISION_SIDECAR",
+        "ANGEL_VISION_CODEX_FALLBACK",
+    ]
+    .into_iter()
+    .map(TestEnvGuard::unset)
+    .collect();
+    let root = std::env::temp_dir().join(format!(
+        "angel-native-vision-default-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let img_a = root.join("frame_a.png");
+    let img_b = root.join("frame_b.png");
+    std::fs::write(&img_a, tiny_png_bytes()).unwrap();
+    std::fs::write(&img_b, tiny_png_bytes()).unwrap();
+
+    struct CountingSeeingClub {
+        chats: std::sync::atomic::AtomicUsize,
+    }
+    impl Club for CountingSeeingClub {
+        fn respond(&self, _prompt: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn label(&self) -> &str {
+            "claude-opus-5-5"
+        }
+        fn route_metadata(&self) -> crate::agent::club::RouteMetadata {
+            crate::agent::club::RouteMetadata {
+                input_modalities: vec!["text".into(), "image".into()],
+                ..Default::default()
+            }
+        }
+        fn chat(&self, _messages: &[ChatMsg], _tools: &[ToolDef]) -> Result<ClubReply, String> {
+            self.chats.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(ClubReply::Text("sidecar read".into()))
+        }
+    }
+
+    let driver = Arc::new(CountingSeeingClub {
+        chats: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let club: Arc<dyn Club> = Arc::clone(&driver) as Arc<dyn Club>;
+    let registry = crate::agent::harness::ToolRegistry::with_team_self_in_run(
+        root.clone(),
+        vec![Arc::clone(&club)],
+        Some(Arc::clone(&club)),
+        None,
+    );
+
+    // Default native-first: vision_look and video_look attach pixels directly without an out-of-band chat call.
+    let v_raw = registry
+        .dispatch(
+            "vision_look",
+            &serde_json::json!({
+                "paths": ["frame_a.png", "frame_b.png"],
+                "question": "compare both frames"
+            }),
+        )
+        .unwrap();
+    let (v_text, v_media) = take_native_tool_media(v_raw);
+    assert!(v_text.contains("[vision_look · 2 image(s) attached natively]"), "{v_text}");
+    assert_eq!(v_media.len(), 2);
+
+    let vid_raw = registry
+        .dispatch(
+            "video_look",
+            &serde_json::json!({
+                "path": "frame_a.png",
+                "question": "check continuity"
+            }),
+        )
+        .unwrap();
+    let (vid_text, vid_media) = take_native_tool_media(vid_raw);
+    assert!(vid_text.contains("[video_look · 1 image(s) attached natively]"), "{vid_text}");
+    assert_eq!(vid_media.len(), 1);
+    assert_eq!(
+        driver.chats.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "native mode must not burn an out-of-band sidecar API call"
+    );
+
+    // Explicit opt-out ANGEL_VISION_NATIVE=0 uses the active driver in a single-shot call.
+    let _opt_out = TestEnvGuard::set("ANGEL_VISION_NATIVE", "0");
+    let sidecar_raw = registry
+        .dispatch(
+            "vision_look",
+            &serde_json::json!({
+                "path": "frame_a.png",
+                "question": "describe it"
+            }),
+        )
+        .unwrap();
+    let (s_text, s_media) = take_native_tool_media(sidecar_raw);
+    assert!(s_media.is_empty());
+    assert!(s_text.contains("[vision_look via claude-opus-5-5 · 1 frame(s)]"), "{s_text}");
+    assert!(s_text.contains("sidecar read"), "{s_text}");
+    assert_eq!(driver.chats.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn dynamic_driver_switch_updates_vision_backend_and_advertised_tool() {
+    use crate::tests::TestEnvGuard;
+    let _guard = crate::tests::env_lock();
+    let _cleared: Vec<_> = [
+        "ANGEL_VISION_URL",
+        "ANGEL_VISION_MODEL",
+        "ANGEL_VISION_NATIVE",
+        "ANGEL_VISION_SIDECAR",
+        "ANGEL_VISION_CODEX_FALLBACK",
+    ]
+    .into_iter()
+    .map(TestEnvGuard::unset)
+    .collect();
+    let root = std::env::temp_dir().join(format!(
+        "angel-dynamic-vision-switch-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("shot.png"), tiny_png_bytes()).unwrap();
+
+    let blind = Arc::new(LabelOnlyClub {
+        label: "deepseek-v4-pro",
+        modalities: vec!["text".into()],
+    }) as Arc<dyn Club>;
+    let kimi = Arc::new(LabelOnlyClub {
+        label: "kimi-k3",
+        modalities: vec!["text".into(), "image".into()],
+    }) as Arc<dyn Club>;
+    let claude = Arc::new(LabelOnlyClub {
+        label: "claude-opus-5-5",
+        modalities: vec!["text".into(), "image".into()],
+    }) as Arc<dyn Club>;
+
+    let registry = crate::agent::harness::ToolRegistry::with_team_self_in_run(
+        root.clone(),
+        vec![Arc::clone(&blind), Arc::clone(&kimi), Arc::clone(&claude)],
+        Some(Arc::clone(&blind)),
+        None,
+    );
+    assert!(!registry.current_vision().configured());
+    assert!(
+        !registry
+            .defs_for_run(None, false)
+            .iter()
+            .any(|d| d.name == "vision_look"),
+        "vision_look must stay hidden while active driver is text-only without an explicit sidecar"
+    );
+    let err = registry
+        .dispatch(
+            "video_look",
+            &serde_json::json!({"path": "shot.png", "question": "inspect"}),
+        )
+        .unwrap_err();
+    assert!(err.contains("no vision backend configured"), "{err}");
+
+    // Switch to Kimi: Kimi uses itself when explicitly selected.
+    registry.sync_vision_for_driver(&kimi);
+    assert!(registry.current_vision().configured());
+    assert!(Arc::ptr_eq(
+        registry.current_vision().0.as_ref().unwrap(),
+        &kimi
+    ));
+    assert!(
+        registry
+            .defs_for_run(None, false)
+            .iter()
+            .any(|d| d.name == "vision_look")
+    );
+
+    // Switch to Claude: vision immediately follows Claude and never stays pinned to Kimi.
+    registry.sync_vision_for_driver(&claude);
+    assert!(Arc::ptr_eq(
+        registry.current_vision().0.as_ref().unwrap(),
+        &claude
+    ));
+    let out = registry
+        .dispatch(
+            "vision_look",
+            &serde_json::json!({"path": "shot.png", "question": "inspect"}),
+        )
+        .unwrap();
+    let (body, media) = take_native_tool_media(out);
+    assert!(body.contains("attached natively"), "{body}");
+    assert_eq!(media.len(), 1);
+
+    // Switch back to text-only: fails closed again.
+    registry.sync_vision_for_driver(&blind);
+    assert!(!registry.current_vision().configured());
+    assert!(
+        !registry
+            .defs_for_run(None, false)
+            .iter()
+            .any(|d| d.name == "vision_look")
+    );
+
+    let _ = std::fs::remove_dir_all(root);
 }

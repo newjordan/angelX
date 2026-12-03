@@ -39,9 +39,13 @@ pub(crate) fn build_system_prompt(bag: &Bag, workspace: &Path) -> String {
         &capabilities_block(&withheld),
         &lanes,
     );
+    let in_hand = bag.in_hand();
     if let Some(sign) = crate::agent::tools::vision::vision_sidecar_prompt_hint_in(
-        &crate::agent::tools::vision::VisionBackend::new(bag.codex_startup.as_deref()),
-        bag.in_hand().as_ref(),
+        &crate::agent::tools::vision::VisionBackend::for_driver(
+            bag.codex_startup.as_deref(),
+            Some(&in_hand),
+        ),
+        in_hand.as_ref(),
     ) {
         system.push('\n');
         system.push_str(&sign);
@@ -342,6 +346,7 @@ fn build_registry_with_skills(
         Some(bag.in_hand()),
         bag.codex_startup.as_deref(),
     );
+    registry.set_codex_startup(bag.codex_startup.clone());
     registry.set_backplane(crate::agent::backplane::BackplaneRegistry::from_bag(bag));
     registry.set_skill_index(&skills);
     if !skills.is_empty() {

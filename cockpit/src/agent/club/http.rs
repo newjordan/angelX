@@ -321,6 +321,11 @@ pub struct HttpClub {
     /// [`Self::reasoning_rejected`], so a metadata TTL re-probe can't
     /// launder it away either.
     images_rejected: Mutex<Option<String>>,
+    /// Learned sticky fallback for strict OpenAI Chat Completions endpoints
+    /// that reject `image_url` parts inside `"role": "tool"` messages while
+    /// accepting them in a companion `"role": "user"` message after the tool
+    /// result batch.
+    tool_images_in_user: AtomicBool,
     /// Highest output budget a truncation recovery actually succeeded at, in
     /// tokens (0 = nothing learned). Long tool-calling turns on GLM-5.x seats
     /// blew through a fixed 8k cap on every turn — each one paying a full
@@ -606,9 +611,13 @@ pub(crate) fn is_deepseek_v4_model(model_l: &str) -> bool {
 /// string on a local or unknown endpoint is a different checkpoint.
 pub(crate) fn static_model_input_modalities(model_l: &str) -> Option<&'static [&'static str]> {
     if is_deepseek_v4_flash(model_l)
-        || matches!(model_l, "glm-5.3-flash" | "k3")
-        || model_l.contains("kimi-k3")
+        || model_l == "glm-5.3-flash"
+        || is_kimi_k3_model(model_l)
         || is_muse_spark_model(model_l)
+        || is_multimodal_claude_model(model_l)
+        || model_l.starts_with("gemini-")
+        || is_multimodal_grok_model(model_l)
+        || is_multimodal_openai_model(model_l)
     {
         return Some(&["text", "image"]);
     }
@@ -618,6 +627,34 @@ pub(crate) fn static_model_input_modalities(model_l: &str) -> Option<&'static [&
         return Some(&["text"]);
     }
     None
+}
+
+fn is_multimodal_claude_model(model_l: &str) -> bool {
+    let base = model_l.rsplit('/').next().unwrap_or(model_l);
+    base.starts_with("claude-3")
+        || base.starts_with("claude-4")
+        || base.starts_with("claude-5")
+        || base.starts_with("claude-opus")
+        || base.starts_with("claude-sonnet")
+        || base.starts_with("claude-haiku")
+        || base.starts_with("claude-fable")
+}
+
+fn is_multimodal_grok_model(model_l: &str) -> bool {
+    let base = model_l.rsplit('/').next().unwrap_or(model_l);
+    base.starts_with("grok-4") || base.contains("grok-2-vision")
+}
+
+fn is_multimodal_openai_model(model_l: &str) -> bool {
+    let base = model_l.rsplit('/').next().unwrap_or(model_l);
+    base.starts_with("gpt-4o")
+        || base.starts_with("gpt-4.1")
+        || base.starts_with("gpt-5")
+        || base.starts_with("gpt-6")
+        || base == "o3"
+        || base.starts_with("o3-")
+        || base == "o4"
+        || base.starts_with("o4-")
 }
 
 /// Static context-window + prompt-cache support for known cloud models that
@@ -962,6 +999,26 @@ pub(crate) fn catalog_capabilities(
 /// ['text']`, which never says "image"). A bare 400 about something else must
 /// not poison images. The caller still requires the body to have carried an
 /// `image_url` part.
+pub(crate) fn is_tool_image_rejection(error: &str) -> bool {
+    let rejection_class = error.starts_with("HTTP 400")
+        || error.starts_with("HTTP 422")
+        || error.starts_with("api error:");
+    if !rejection_class {
+        return false;
+    }
+    if is_image_part_rejection(error) {
+        return true;
+    }
+    let e = error.to_ascii_lowercase();
+    (e.contains("role") || e.contains("tool"))
+        && (e.contains("content") || e.contains("string") || e.contains("array"))
+        && (e.contains("invalid")
+            || e.contains("expected")
+            || e.contains("unsupported")
+            || e.contains("not allowed")
+            || e.contains("must be"))
+}
+
 pub(crate) fn is_image_part_rejection(error: &str) -> bool {
     let rejection_class = error.starts_with("HTTP 400")
         || error.starts_with("HTTP 422")
@@ -2188,6 +2245,7 @@ impl HttpClub {
             truncation: Mutex::new(TruncationUsage::default()),
             reasoning_rejected: Mutex::new(None),
             images_rejected: Mutex::new(None),
+            tool_images_in_user: AtomicBool::new(false),
             learned_output_budget: AtomicU64::new(0),
             reservation_output_cap: AtomicU64::new(0),
             route_state_revision: AtomicU64::new(0),
@@ -2865,7 +2923,7 @@ impl HttpClub {
     }
 
     fn is_kimi_provider_route(&self, model_l: &str) -> bool {
-        (model_l == "k3" || model_l.contains("kimi-k3"))
+        is_kimi_k3_model(model_l)
             && (self.official_kimi_host()
                 || self.env_prefix() == "KIMI"
                 || self.base_url_lc.contains("openrouter.ai")
@@ -2880,6 +2938,35 @@ impl HttpClub {
                 || self.base_url_lc.contains("openrouter.ai")
                 || self.base_url_lc.contains("fireworks.ai")
                 || self.base_url_lc.contains("baseten.co"))
+    }
+
+    fn is_anthropic_provider_route(&self, model_l: &str) -> bool {
+        is_multimodal_claude_model(model_l)
+            && (self.provider_contract == Some(ProviderContract::Anthropic)
+                || self.official_anthropic_host()
+                || self.base_url_lc.contains("openrouter.ai"))
+    }
+
+    fn is_gemini_provider_route(&self, model_l: &str) -> bool {
+        let base = model_l.rsplit('/').next().unwrap_or(model_l);
+        base.starts_with("gemini-")
+            && (self.gemini_signatures.is_some()
+                || self.official_gemini_host()
+                || self.base_url_lc.contains("openrouter.ai"))
+    }
+
+    fn is_grok_provider_route(&self, model_l: &str) -> bool {
+        is_multimodal_grok_model(model_l)
+            && (self.official_grok_host()
+                || matches!(self.env_prefix(), "GROK" | "GROK_API")
+                || self.base_url_lc.contains("openrouter.ai"))
+    }
+
+    fn is_openai_provider_route(&self, model_l: &str) -> bool {
+        is_multimodal_openai_model(model_l)
+            && (self.official_openai_host()
+                || self.env_prefix() == "OPENAI_API"
+                || self.base_url_lc.contains("openrouter.ai"))
     }
 
     fn glm_preserved_thinking(&self, model_l: &str) -> bool {
@@ -2928,6 +3015,7 @@ impl HttpClub {
                 host.eq_ignore_ascii_case("api.moonshot.ai")
                     || host.eq_ignore_ascii_case("api.moonshot.cn")
                     || host.eq_ignore_ascii_case("api.kimi.com")
+                    || host.eq_ignore_ascii_case("api.kimi.ai")
             })
         })
     }
@@ -2936,6 +3024,34 @@ impl HttpClub {
         url::Url::parse(&self.base_url).ok().is_some_and(|url| {
             url.host_str()
                 .is_some_and(|host| host.eq_ignore_ascii_case("api.meta.ai"))
+        })
+    }
+
+    fn official_anthropic_host(&self) -> bool {
+        url::Url::parse(&self.base_url).ok().is_some_and(|url| {
+            url.host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("api.anthropic.com"))
+        })
+    }
+
+    fn official_gemini_host(&self) -> bool {
+        url::Url::parse(&self.base_url).ok().is_some_and(|url| {
+            url.host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("generativelanguage.googleapis.com"))
+        })
+    }
+
+    fn official_grok_host(&self) -> bool {
+        url::Url::parse(&self.base_url).ok().is_some_and(|url| {
+            url.host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("api.x.ai"))
+        })
+    }
+
+    fn official_openai_host(&self) -> bool {
+        url::Url::parse(&self.base_url).ok().is_some_and(|url| {
+            url.host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("api.openai.com"))
         })
     }
 
@@ -3071,6 +3187,9 @@ impl HttpClub {
                 introductions()
             };
             crate::agent::harness::book::introduction::apply(&mut outbound, introductions);
+        }
+        if self.messages_flavor.is_none() && self.tool_images_in_user.load(Ordering::Relaxed) {
+            lift_tool_images_to_user(&mut outbound);
         }
         // Pre-provisioning (economizer + optimizer — `provision.rs`). A judge
         // directive staged by the chat entry wins per-field; deterministic
@@ -3565,6 +3684,47 @@ impl HttpClub {
             || body
                 .pointer("/chat_template_kwargs/enable_thinking")
                 .is_some()
+    }
+
+    /// Whether this request body carries any `image_url` part inside a `role: "tool"` message.
+    fn body_carries_tool_images(body: &serde_json::Value) -> bool {
+        body.get("messages")
+            .and_then(|m| m.as_array())
+            .is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message.get("role").and_then(|r| r.as_str()) == Some("tool")
+                        && message
+                            .get("content")
+                            .and_then(|content| content.as_array())
+                            .is_some_and(|parts| {
+                                parts.iter().any(|part| {
+                                    part.get("type").and_then(|t| t.as_str()) == Some("image_url")
+                                })
+                            })
+                })
+            })
+    }
+
+    /// Learn that a strict OpenAI Chat Completions endpoint rejects `image_url`
+    /// parts inside `"role": "tool"` messages. Switch sticky to companion
+    /// `"role": "user"` image attachments and retry once before assuming the
+    /// endpoint is text-only.
+    fn learn_tool_image_rejection(&self, error: &str, body_carried_tool_images: bool) -> bool {
+        if self.messages_flavor.is_some()
+            || !body_carried_tool_images
+            || !is_tool_image_rejection(error)
+        {
+            return false;
+        }
+        if self.tool_images_in_user.swap(true, Ordering::Relaxed) {
+            return false;
+        }
+        eprintln!(
+            "[club:{}] backend rejected image parts inside role=tool — learned, retrying with user-turn image attachment: {}",
+            self.name,
+            error.trim()
+        );
+        true
     }
 
     /// Whether this request body carries any `image_url` part.
@@ -4401,12 +4561,19 @@ impl Club for HttpClub {
             .ok()
             .and_then(|model| model.as_ref().map(|id| id.to_ascii_lowercase()))
             .unwrap_or_default();
-        let input_modalities = if self.is_deepseek_v4_provider_route(&model_l)
+        let input_modalities = if !self.images_ok() {
+            vec!["text".to_string()]
+        } else if self.is_deepseek_v4_provider_route(&model_l)
             || self.is_glm_provider_route(&model_l)
             || self.is_kimi_provider_route(&model_l)
             || self.is_meta_provider_route(&model_l)
+            || self.is_anthropic_provider_route(&model_l)
+            || self.is_gemini_provider_route(&model_l)
+            || self.is_grok_provider_route(&model_l)
+            || self.is_openai_provider_route(&model_l)
         {
-            static_model_input_modalities(&model_l)
+            let base = model_l.rsplit('/').next().unwrap_or(&model_l);
+            static_model_input_modalities(base)
                 .map(|modalities| modalities.iter().map(|m| (*m).to_string()).collect())
                 .unwrap_or_default()
         } else {
@@ -4504,6 +4671,7 @@ impl Club for HttpClub {
         let (body, budget) = self.build_body_and_budget(messages, tools, false, effort)?;
         let sent = body.get("max_tokens").and_then(|v| v.as_u64());
         let carried_reasoning = Self::body_carries_reasoning(&body);
+        let carried_tool_images = Self::body_carries_tool_images(&body);
         let carried_images = Self::body_carries_images(&body);
         let first = self.chat_body(body, tools);
         match &first {
@@ -4533,6 +4701,9 @@ impl Club for HttpClub {
             // full ladder intact — the learned gate guarantees the rebuilt body
             // can't re-offend, so this recursion is depth-one.
             Err(e) if self.learn_reasoning_rejection(e, carried_reasoning) => {
+                return self.chat_with_effort(messages, tools, effort);
+            }
+            Err(e) if self.learn_tool_image_rejection(e, carried_tool_images) => {
                 return self.chat_with_effort(messages, tools, effort);
             }
             // Same shape for image parts: a text-only endpoint rejecting the
@@ -4629,6 +4800,7 @@ impl Club for HttpClub {
         }
         let sent = body.get("max_tokens").and_then(|v| v.as_u64());
         let carried_reasoning = Self::body_carries_reasoning(&body);
+        let carried_tool_images = Self::body_carries_tool_images(&body);
         let carried_images = Self::body_carries_images(&body);
         // Track whether any visible content reached the caller: an already-emitted
         // stream can't be replayed without duplicating output, so the retry below
@@ -4710,6 +4882,12 @@ impl Club for HttpClub {
                 if origin.is_none()
                     && !emitted
                     && self.learn_reasoning_rejection(e, carried_reasoning) =>
+            {
+                return self
+                    .chat_streaming_captured(messages, tools, effort, origin, cancel, on_delta);
+            }
+            Err(e)
+                if !emitted && self.learn_tool_image_rejection(e, carried_tool_images) =>
             {
                 return self
                     .chat_streaming_captured(messages, tools, effort, origin, cancel, on_delta);

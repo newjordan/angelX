@@ -910,14 +910,13 @@ pub(crate) struct SmartSeat {
     pub(crate) effort: String,
 }
 
-/// Resolve the smart seat. Defaults: gpt-5.6 **Sol at max** effort, with
-/// **Kimi-K3 at high** as the alternative. These defaults can be changed with
-/// `ANGEL_SOTA_SMART_*`. When a TUI approval surface is attached, the operator gets a
-/// popup: approve/approve-all = the primary, deny = the alternative — a choice
-/// between two sanctioned seats, never a veto that silently downgrades to a
-/// cheap model. Headless runs take the primary silently: escalation must never
-/// stall an unattended lane on a modal nobody will answer.
-pub(crate) fn smart_seat() -> SmartSeat {
+/// Resolve the smart seat. Defaults: `sol` at `max` effort. An alternative
+/// seat is used ONLY when explicitly configured via `ANGEL_SOTA_SMART_ALT`
+/// (never silently falling back to Kimi or another provider). When a TUI
+/// approval surface is attached, the operator gets a popup: approve selects
+/// the primary; deny selects the explicit alternative if configured, or
+/// declines the escalation. Headless runs take the primary silently.
+pub(crate) fn smart_seat() -> Result<SmartSeat, String> {
     let env_or = |name: &str, default: &str| {
         std::env::var(name)
             .ok()
@@ -927,45 +926,51 @@ pub(crate) fn smart_seat() -> SmartSeat {
     };
     let primary = env_or("ANGEL_SOTA_SMART_CLUB", "sol");
     let primary_effort = env_or("ANGEL_SOTA_SMART_EFFORT", "max");
-    let alt = env_or("ANGEL_SOTA_SMART_ALT", "kimi");
-    let alt_effort = env_or("ANGEL_SOTA_SMART_ALT_EFFORT", "high");
+    let alt = smart_seat_alt();
     if crate::agent::approval::ui_installed() {
+        let prompt = match &alt {
+            Some(alt) => format!(
+                "Smart escalation seat: [y] {primary}@{primary_effort} (default) · \
+                 [n] {}@{}",
+                alt.club, alt.effort
+            ),
+            None => format!(
+                "Smart escalation seat: [y] {primary}@{primary_effort} · [n] deny"
+            ),
+        };
         let decision = crate::agent::approval::ask(
             crate::agent::approval::ApprovalScope::PhoneModel(format!(
                 "smart escalation · {primary}@{primary_effort}"
             )),
-            &format!(
-                "Smart escalation seat: [y] {primary}@{primary_effort} (default) · \
-                 [n] {alt}@{alt_effort}"
-            ),
+            &prompt,
         );
         if decision == crate::agent::approval::Decision::Deny {
-            return SmartSeat {
-                club: alt,
-                effort: alt_effort,
+            return match alt {
+                Some(alt) => Ok(alt),
+                None => Err("smart escalation denied by operator".to_string()),
             };
         }
     }
-    SmartSeat {
+    Ok(SmartSeat {
         club: primary,
         effort: primary_effort,
-    }
+    })
 }
 
-/// The smart seat's alternative, for availability fallback when the primary is
-/// not in the roster (e.g. no ChatGPT OAuth token on this box).
-pub(crate) fn smart_seat_alt() -> SmartSeat {
-    let env_or = |name: &str, default: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| default.to_string())
-    };
-    SmartSeat {
-        club: env_or("ANGEL_SOTA_SMART_ALT", "kimi"),
-        effort: env_or("ANGEL_SOTA_SMART_ALT_EFFORT", "high"),
-    }
+/// Optional smart-seat alternative, active ONLY when `ANGEL_SOTA_SMART_ALT` is
+/// explicitly configured by the operator. Never silently defaults to another
+/// provider.
+pub(crate) fn smart_seat_alt() -> Option<SmartSeat> {
+    let club = std::env::var("ANGEL_SOTA_SMART_ALT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())?;
+    let effort = std::env::var("ANGEL_SOTA_SMART_ALT_EFFORT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "high".to_string());
+    Some(SmartSeat { club, effort })
 }
 
 // ---------------------------------------------------------------------------

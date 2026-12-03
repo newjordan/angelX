@@ -1650,17 +1650,33 @@ impl AgentGraphEngine {
     fn resolve_club(&self, spec: Option<&str>) -> Result<Arc<dyn Club>, String> {
         let mut want = spec.unwrap_or("").trim().to_lowercase();
         if want == "smart" || want == "sota" {
-            let seat = crate::agent::club::smart_seat();
-            let seat = if self.clubs.contains_key(&seat.club.to_lowercase()) {
-                seat
+            let seat = crate::agent::club::smart_seat()?;
+            let resolved = if self.clubs.contains_key(&seat.club.to_lowercase()) {
+                Some(seat)
+            } else if let Some(alt) = crate::agent::club::smart_seat_alt() {
+                if self.clubs.contains_key(&alt.club.to_lowercase()) {
+                    Some(alt)
+                } else {
+                    return Err(format!(
+                        "neither smart seat '{}' nor alternative '{}' is in the roster",
+                        seat.club, alt.club
+                    ));
+                }
             } else {
-                crate::agent::club::smart_seat_alt()
+                return Err(format!(
+                    "smart seat '{}' is not in the roster (set ANGEL_SOTA_SMART_CLUB or ANGEL_SOTA_SMART_ALT)",
+                    seat.club
+                ));
             };
-            want = seat.club.to_lowercase();
-            if let Some(club) = self.clubs.get(&want) {
-                let (club, _) =
-                    crate::agent::club::scoped_reasoning_effort(Arc::clone(club), &seat.effort);
-                return Ok(club);
+            if let Some(seat) = resolved {
+                want = seat.club.to_lowercase();
+                if let Some(club) = self.clubs.get(&want) {
+                    let (club, _) = crate::agent::club::scoped_reasoning_effort(
+                        Arc::clone(club),
+                        &seat.effort,
+                    );
+                    return Ok(club);
+                }
             }
             return Err(format!("smart seat '{want}' is not in the roster"));
         }

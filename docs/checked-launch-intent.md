@@ -89,11 +89,13 @@ block selection without unchecked built-in fallback. Legacy missing/malformed ca
 compatibility remains distinct; invalid declared capacity is not fallback permission.
 
 One immutable startup load outcome is shared by the Bag, direct Codex alias,
-registry and vision consumers. Bounded loader retry is not consumer rereading.
-Replacing a store changes the next run, not the current snapshot. Vision shares
-OAuth authority but retains its own effort preference. Explicit vision
-endpoint precedence and picker identity/deduplication remain intact. Kimi
-credentials are not a vision route.
+registry and opt-in Codex vision fallback (`ANGEL_VISION_CODEX_FALLBACK=1`).
+Bounded loader retry is not consumer rereading. Replacing a store changes the
+next run, not the current snapshot. Opt-in Codex vision shares OAuth authority
+and retains its own effort preference. Explicit `ANGEL_VISION_*` endpoint
+precedence, native in-hand multimodal vision, and picker identity/deduplication
+remain intact. Text-only drivers fail closed without silent cross-provider
+fallback, and Kimi credentials are never a fallback vision route.
 
 Supported effort is derived from immutable capabilities and current intent, not a
 sticky earlier error. Each dispatch captures effort once for serialization and

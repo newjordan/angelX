@@ -137,20 +137,28 @@ impl ConsultModelTool {
                 .ok_or_else(|| "consult_model: no in-hand club for auto/self".to_string());
         }
         if trimmed.eq_ignore_ascii_case("smart") || trimmed.eq_ignore_ascii_case("sota") {
-            let seat = crate::agent::club::smart_seat();
+            let seat = crate::agent::club::smart_seat()?;
             let (seat, club) = match self.find_in_roster(&seat.club) {
                 Some(club) => (seat, club),
-                None => {
-                    let alt = crate::agent::club::smart_seat_alt();
-                    let club = self.find_in_roster(&alt.club).ok_or_else(|| {
-                        format!(
-                            "consult_model: neither smart seat '{}' nor alternative '{}' is in \
-                             the roster",
-                            seat.club, alt.club
-                        )
-                    })?;
-                    (alt, club)
-                }
+                None => match crate::agent::club::smart_seat_alt() {
+                    Some(alt) => {
+                        let club = self.find_in_roster(&alt.club).ok_or_else(|| {
+                            format!(
+                                "consult_model: neither smart seat '{}' nor alternative '{}' is in \
+                                 the roster",
+                                seat.club, alt.club
+                            )
+                        })?;
+                        (alt, club)
+                    }
+                    None => {
+                        return Err(format!(
+                            "consult_model: smart seat '{}' is not in the roster (set \
+                             ANGEL_SOTA_SMART_CLUB or ANGEL_SOTA_SMART_ALT)",
+                            seat.club
+                        ));
+                    }
+                },
             };
             let self_label = self.fallback_club.as_ref().map(|c| c.label());
             deny_sota_if_blocked_except(club.label(), self_label)?;
