@@ -144,6 +144,8 @@ pub(crate) struct PreturnCodeModeMetrics {
 
 pub struct ToolRegistry {
     pub(crate) vision: crate::agent::tools::vision::VisionBackend,
+    vision_slot: crate::agent::tools::vision::VisionSlot,
+    codex_startup: Option<Arc<crate::agent::codex_startup::CodexStartup>>,
     pub(crate) tools: Vec<Box<dyn Tool>>,
     deferred: Vec<bool>,
     inverses: Vec<Option<Arc<Disposable>>>,
@@ -284,8 +286,12 @@ impl ToolRegistry {
         let workspace = current_dir_workspace();
         let atlas = crate::knowledge::atlas::AtlasService::open(&workspace);
         let clerk = crate::knowledge::atlas_clerk::AtlasClerkWorker::shared(Arc::clone(&atlas));
+        let vision = crate::agent::tools::vision::VisionBackend::new(None);
+        let vision_slot = crate::agent::tools::vision::VisionSlot::new(vision.clone());
         Self {
-            vision: crate::agent::tools::vision::VisionBackend::new(None),
+            vision,
+            vision_slot,
+            codex_startup: None,
             routed_verifications: Default::default(),
             seat_grants: Default::default(),
             policy_denials: Default::default(),
@@ -725,6 +731,40 @@ impl ToolRegistry {
         Arc::clone(&self.store)
     }
 
+    pub(crate) fn vision_slot(&self) -> crate::agent::tools::vision::VisionSlot {
+        self.vision_slot.clone()
+    }
+
+    pub(crate) fn current_vision(&self) -> crate::agent::tools::vision::VisionBackend {
+        self.vision_slot.get()
+    }
+
+    pub(crate) fn set_codex_startup(
+        &mut self,
+        run: Option<Arc<crate::agent::codex_startup::CodexStartup>>,
+    ) {
+        self.codex_startup = run;
+    }
+
+    pub(crate) fn roster_has_vision_capable_club(&self) -> bool {
+        self.roster
+            .iter()
+            .any(|club| crate::agent::tools::vision::club_can_read_images(club.as_ref()))
+    }
+
+    pub(crate) fn sync_vision_for_driver(&self, club: &Arc<dyn Club>) {
+        let was_configured = self.vision_slot.get().configured();
+        let next = crate::agent::tools::vision::VisionBackend::for_driver(
+            self.codex_startup.as_deref(),
+            Some(club),
+        );
+        let now_configured = next.configured();
+        self.vision_slot.set(next);
+        if was_configured != now_configured {
+            self.invalidate_advertised_defs();
+        }
+    }
+
     pub fn set_session_id(&mut self, id: impl Into<String>) {
         self.session_id = id.into();
     }
@@ -836,6 +876,7 @@ impl ToolRegistry {
             run,
             self_club.as_ref(),
         );
+        r.vision_slot.set(r.vision.clone());
         r.roster = roster.clone();
         r.register(Box::new(ReverseTool));
         r.register(Box::new(WordCountTool));
@@ -1199,11 +1240,13 @@ impl ToolRegistry {
         {
             return (Arc::clone(defs), *tokens);
         }
+        let vision_configured = self.current_vision().configured();
         let built = Arc::new(
             self.tools
                 .iter()
                 .zip(&self.deferred)
                 .filter(|(_, d)| !**d)
+                .filter(|(t, _)| t.name() != "vision_look" || vision_configured)
                 .filter(|(t, _)| self.tool_activations.admits(t.name()))
                 .map(|(t, _)| t.def())
                 .collect::<Vec<_>>(),

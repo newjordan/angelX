@@ -1,20 +1,20 @@
-//! Vision sidecar for text-only clubs (DeepSeek V4 Flash and friends).
+//! Unified image and video inspection (`vision_look`, `video_look`, `/see`).
 //!
-//! Community pattern (X, 2026-08): DeepSeek Flash has no image input, so
-//! people bolt a small OpenAI-compatible VLM in front — describe frames to
-//! text, then let the main model reason. Qwen-MM-Plugins is the popular full
-//! plugin stack; the lightweight fit for angel is the same idea we already
-//! use for `video_look`: `ANGEL_VISION_URL` + `ANGEL_VISION_MODEL` (+ key).
-//! An in-hand model that accepts images looks with itself. A text-only driver
-//! falls through to the signed-in Codex image model. Kimi credentials are not
-//! a vision route.
+//! Resolution order (strictly no silent cross-provider billing):
+//! 1. Explicit `ANGEL_VISION_URL` + `ANGEL_VISION_MODEL` (+ optional `ANGEL_VISION_KEY`)
+//!    sidecar VLM.
+//! 2. The active in-hand driver itself whenever its route accepts image input.
+//!    By default (`ANGEL_VISION_NATIVE`, default on), `vision_look` and `video_look`
+//!    attach normalized images directly into the active turn's tool output (zero
+//!    extra out-of-band API round-trip, prompt cache preserved). Setting
+//!    `ANGEL_VISION_NATIVE=0` falls back to a tool-free single-shot call on the
+//!    same driver.
+//! 3. Opt-in Codex fallback ONLY when `ANGEL_VISION_CODEX_FALLBACK=1` is explicitly
+//!    set. Kimi is never a fallback vision route for other drivers.
 //!
-//! This module:
-//! - resolves that vision backend once
-//! - registers `vision_look` (still images + video frames) whenever a backend
-//!   is configured, independent of the video-edit tool suite
-//! - rewrites `/see` attachments into text when the in-hand club is text-only
-//!   so DeepSeek can finish vision jobs without a 400
+//! When the active driver is text-only and an explicit sidecar is configured,
+//! `/see` attachments are described before hop 1 so text-only models never
+//! receive bare `image_url` parts.
 
 use crate::agent::club::{ChatMsg, ChatRole, Club, ClubReply, HttpClub, Media, ToolDef};
 use crate::agent::harness::{Tool, env_flag};
@@ -38,14 +38,15 @@ fn native_media_stash()
     STASH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn vision_native_enabled(backend: &VisionBackend) -> bool {
-    backend.1 && env_flag("ANGEL_VISION_NATIVE", false) && !vision_sidecar_forced()
+pub(crate) fn vision_native_enabled(backend: &VisionBackend) -> bool {
+    backend.1 && env_flag("ANGEL_VISION_NATIVE", true) && !vision_sidecar_forced()
 }
 
-fn load_vision_image(path: &Path, native: bool) -> Result<Media, String> {
-    if !native {
-        return Media::image_from_path(path);
-    }
+pub(crate) fn vision_codex_fallback_enabled() -> bool {
+    env_flag("ANGEL_VISION_CODEX_FALLBACK", false)
+}
+
+fn load_vision_image(path: &Path) -> Result<Media, String> {
     use std::io::Read as _;
     const MAX_RAW_BYTES: usize = 20 * 1024 * 1024;
     const MAX_DIM: u32 = 1280;
@@ -112,6 +113,30 @@ pub(crate) fn take_native_tool_media(content: String) -> (String, Vec<Media>) {
 
 #[derive(Clone)]
 pub(crate) struct VisionBackend(pub Result<Arc<dyn Club>, String>, pub(crate) bool);
+
+/// Shared mutable handle so vision/video tools dynamically track the active
+/// driver across interactive `/model` or `Tab` switches without rebuilding the
+/// entire `ToolRegistry`.
+#[derive(Clone)]
+pub(crate) struct VisionSlot(Arc<std::sync::RwLock<VisionBackend>>);
+
+impl VisionSlot {
+    pub(crate) fn new(backend: VisionBackend) -> Self {
+        Self(Arc::new(std::sync::RwLock::new(backend)))
+    }
+
+    pub(crate) fn get(&self) -> VisionBackend {
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set(&self, backend: VisionBackend) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = backend;
+    }
+}
+
 impl VisionBackend {
     pub(crate) fn new(run: Option<&crate::agent::codex_startup::CodexStartup>) -> Self {
         Self::for_driver(run, None)
@@ -134,17 +159,31 @@ fn resolve_vision_club_in(
     in_hand: Option<&Arc<dyn Club>>,
 ) -> (Result<Arc<dyn Club>, String>, bool) {
     if let (Some(url), Some(model)) = (
-        std::env::var("ANGEL_VISION_URL").ok(),
-        std::env::var("ANGEL_VISION_MODEL").ok(),
+        std::env::var("ANGEL_VISION_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty()),
+        std::env::var("ANGEL_VISION_MODEL")
+            .ok()
+            .filter(|v| !v.trim().is_empty()),
     ) {
-        let key = std::env::var("ANGEL_VISION_KEY").ok();
+        let key = std::env::var("ANGEL_VISION_KEY")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
         return (Ok(Arc::new(HttpClub::new("vision", url, model, key))), false);
     }
-    if let Some(club) = in_hand.filter(|club| {
-        club_can_read_images(club.as_ref())
-            && (!is_kimi_seat(club.as_ref()) || crate::platform::yolo::enabled())
-    }) {
+    if let Some(club) = in_hand.filter(|club| club_can_read_images(club.as_ref())) {
         return (Ok(Arc::clone(club)), true);
+    }
+    if !vision_codex_fallback_enabled() {
+        let driver = in_hand
+            .map(|club| format!(" for text-only driver '{}'", club.label()))
+            .unwrap_or_default();
+        return (
+            Err(format!(
+                "no vision backend configured{driver}: set ANGEL_VISION_URL + ANGEL_VISION_MODEL (or ANGEL_VISION_CODEX_FALLBACK=1)"
+            )),
+            false,
+        );
     }
     let club = run
         .ok_or_else(|| "no vision backend configured: no run Codex context".to_string())
@@ -179,7 +218,7 @@ pub(crate) fn club_is_text_only_for_vision(club: &dyn Club) -> bool {
     text_only_name(&hay)
 }
 
-fn club_can_read_images(club: &dyn Club) -> bool {
+pub(crate) fn club_can_read_images(club: &dyn Club) -> bool {
     let meta = club.route_metadata();
     if !meta.input_modalities.is_empty() {
         return meta
@@ -195,14 +234,14 @@ fn club_can_read_images(club: &dyn Club) -> bool {
     vision_capable_name(&format!("{label} {model}"))
 }
 
-fn is_kimi_seat(club: &dyn Club) -> bool {
-    let label = club.label().to_ascii_lowercase();
-    let model = club
-        .model_identity()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let hay = format!("{label} {model}");
-    hay.contains("kimi") || hay.contains("moonshot")
+fn has_model_token(hay: &str, token: &str) -> bool {
+    hay.split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | ':' | ','))
+        .any(|part| {
+            part == token
+                || part
+                    .strip_prefix(token)
+                    .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('.'))
+        })
 }
 
 fn vision_capable_name(hay: &str) -> bool {
@@ -214,20 +253,35 @@ fn vision_capable_name(hay: &str) -> bool {
         "llava",
         "gemma-3",
         "gemma3",
+        "gemma-4",
+        "gemma4",
         "gpt-4o",
         "gpt-4.1",
         "gpt-5",
         "gpt-6",
         "claude-3",
         "claude-4",
+        "claude-5",
+        "claude-opus",
+        "claude-sonnet",
+        "claude-haiku",
+        "claude-fable",
         "gemini",
+        "grok-4",
         "pixtral",
         "qwen2.5-vl",
         "qwen2-vl",
+        "qwen3-vl",
         "qwen-vl",
+        "kimi-k3",
+        "muse-spark",
+        "muse-wonder",
     ]
     .iter()
     .any(|needle| hay.contains(needle))
+        || has_model_token(hay, "o3")
+        || has_model_token(hay, "o4")
+        || has_model_token(hay, "k3")
 }
 
 fn text_only_name(hay: &str) -> bool {
@@ -494,7 +548,7 @@ fn confined_path(workspace: &Path, raw: &str) -> Result<PathBuf, String> {
     Ok(norm)
 }
 
-fn even_frame_times(dur: f64, n: usize) -> Option<Vec<f64>> {
+pub(super) fn even_frame_times(dur: f64, n: usize) -> Option<Vec<f64>> {
     if dur <= 0.5 || n == 0 {
         return None;
     }
@@ -609,14 +663,150 @@ fn extract_video_frame_cv2(
     .map(|_| ())
 }
 
+pub(crate) fn run_vision_look(
+    backend: &VisionBackend,
+    workspace: &Path,
+    policy: &SandboxPolicy,
+    args: &Value,
+    tool_name: &str,
+    default_video_frames: u64,
+) -> Result<String, String> {
+    let question = args["question"]
+        .as_str()
+        .ok_or("missing 'question'")?
+        .trim();
+    if question.is_empty() {
+        return Err("'question' cannot be empty".to_string());
+    }
+
+    if !backend.configured() {
+        return Err(match &backend.0 {
+            Err(error) => format!("{tool_name}: {error}"),
+            Ok(_) => unreachable!(),
+        });
+    }
+
+    let mut media = Vec::new();
+    if let Some(arr) = args["paths"].as_array() {
+        if arr.is_empty() {
+            return Err("'paths' must not be empty".to_string());
+        }
+        if arr.len() > 8 {
+            return Err("at most 8 images per look (context budget)".to_string());
+        }
+        for entry in arr {
+            let raw = entry
+                .as_str()
+                .ok_or("each item in 'paths' must be a string path")?;
+            let path = confined_path(workspace, raw)?;
+            if !path.exists() {
+                return Err(format!("no such file: {raw}"));
+            }
+            media.push(load_vision_image(&path)?);
+        }
+    } else {
+        let raw = args["path"].as_str().ok_or("missing 'path'")?;
+        let path = confined_path(workspace, raw)?;
+        if !path.exists() {
+            return Err(format!("no such file: {raw}"));
+        }
+
+        let is_image = matches!(
+            path.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
+            Some("png") | Some("jpg") | Some("jpeg") | Some("gif") | Some("webp")
+        );
+
+        if is_image {
+            media.push(load_vision_image(&path)?);
+        } else {
+            let times: Vec<f64> = if let Some(arr) = args["timestamps"].as_array() {
+                arr.iter().filter_map(|v| v.as_f64()).collect()
+            } else {
+                let n = args["frames"]
+                    .as_u64()
+                    .unwrap_or(default_video_frames)
+                    .clamp(1, 8) as usize;
+                let dur = probe_duration(&path).unwrap_or(0.0);
+                even_frame_times(dur, n).ok_or_else(|| {
+                    format!("could not determine duration of {raw}; pass explicit timestamps")
+                })?
+            };
+            if times.is_empty() {
+                return Err("no frames requested (empty timestamps)".to_string());
+            }
+            if times.len() > 8 {
+                return Err("at most 8 frames per look (context budget)".to_string());
+            }
+            let path_s = path.to_str().ok_or("non-utf8 path")?;
+            let call_seq = VISION_FRAME_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+            for (i, t) in times.iter().enumerate() {
+                let out = workspace.join(format!(
+                    ".angel-vision-frame-{call_seq}-{i}-{}.jpg",
+                    std::process::id()
+                ));
+                let out_s = out.to_str().ok_or("non-utf8 path")?;
+                let ffmpeg_res = crate::agent::harness::run_sandboxed(
+                    "ffmpeg",
+                    &[
+                        "-y",
+                        "-v",
+                        "error",
+                        "-ss",
+                        &format!("{t:.3}"),
+                        "-i",
+                        path_s,
+                        "-frames:v",
+                        "1",
+                        "-q:v",
+                        "3",
+                        out_s,
+                    ],
+                    Some(workspace),
+                    policy,
+                );
+                if ffmpeg_res.is_err() || !out.exists() {
+                    extract_video_frame_cv2(path_s, *t, out_s, workspace, policy).map_err(
+                        |cv_err| match ffmpeg_res {
+                            Err(ff_err) => {
+                                format!(
+                                    "ffmpeg failed ({ff_err}) and cv2 fallback failed ({cv_err})"
+                                )
+                            }
+                            Ok(_) => format!(
+                                "ffmpeg produced no frame at {t:.3}s and cv2 fallback failed ({cv_err})"
+                            ),
+                        },
+                    )?;
+                }
+                let img = load_vision_image(&out);
+                let _ = std::fs::remove_file(&out);
+                media.push(img?);
+            }
+        }
+    }
+
+    let n = media.len();
+    if vision_native_enabled(backend) {
+        let token = stash_native_tool_media(media);
+        return Ok(format!(
+            "{NATIVE_MEDIA_PREFIX}{token}\n[{tool_name} · {n} image(s) attached natively]\nQuestion: {question}"
+        ));
+    }
+    let (label, text) = describe_media_in(backend, media, question)?;
+    Ok(format!("[{tool_name} via {label} · {n} frame(s)]\n{text}"))
+}
+
 pub(crate) struct VisionLookTool {
-    backend: VisionBackend,
+    backend: VisionSlot,
     workspace: PathBuf,
     policy: SandboxPolicy,
 }
 
 impl VisionLookTool {
-    fn in_run(workspace: PathBuf, backend: VisionBackend) -> Self {
+    fn in_run(workspace: PathBuf, backend: VisionSlot) -> Self {
         let mut policy = SandboxPolicy::permissive();
         policy.writable_roots.push(workspace.clone());
         Self {
@@ -633,125 +823,34 @@ impl Tool for VisionLookTool {
     }
 
     fn def(&self) -> ToolDef {
-        crate::agent::harness::core_catalog::baseline_def("vision_look")
-    }
-    fn call(&self, args: &Value) -> Result<String, String> {
-        let question = args["question"]
-            .as_str()
-            .ok_or("missing 'question'")?
-            .trim();
-        if question.is_empty() {
-            return Err("'question' cannot be empty".to_string());
-        }
-
-        let native = vision_native_enabled(&self.backend);
-        let mut media = Vec::new();
-        if let Some(arr) = args["paths"].as_array() {
-            if arr.is_empty() {
-                return Err("'paths' must not be empty".to_string());
-            }
-            if arr.len() > 8 {
-                return Err("at most 8 images per look (context budget)".to_string());
-            }
-            for entry in arr {
-                let raw = entry
-                    .as_str()
-                    .ok_or("each item in 'paths' must be a string path")?;
-                let path = confined_path(&self.workspace, raw)?;
-                if !path.exists() {
-                    return Err(format!("no such file: {raw}"));
-                }
-                media.push(load_vision_image(&path, native)?);
-            }
-        } else {
-            let raw = args["path"].as_str().ok_or("missing 'path'")?;
-            let path = confined_path(&self.workspace, raw)?;
-            if !path.exists() {
-                return Err(format!("no such file: {raw}"));
-            }
-
-            let is_image = matches!(
-                path.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_ascii_lowercase())
-                    .as_deref(),
-                Some("png") | Some("jpg") | Some("jpeg") | Some("gif") | Some("webp")
-            );
-
-            if is_image {
-                media.push(load_vision_image(&path, native)?);
-            } else {
-                let times: Vec<f64> = if let Some(arr) = args["timestamps"].as_array() {
-                    arr.iter().filter_map(|v| v.as_f64()).collect()
-                } else {
-                    let n = args["frames"].as_u64().unwrap_or(4).clamp(1, 8) as usize;
-                    let dur = probe_duration(&path).unwrap_or(0.0);
-                    even_frame_times(dur, n).ok_or_else(|| {
-                        format!("could not determine duration of {raw}; pass explicit timestamps")
-                    })?
-                };
-                if times.is_empty() {
-                    return Err("no frames requested (empty timestamps)".to_string());
-                }
-                if times.len() > 8 {
-                    return Err("at most 8 frames per look (context budget)".to_string());
-                }
-                let path_s = path.to_str().ok_or("non-utf8 path")?;
-                let call_seq = VISION_FRAME_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
-                for (i, t) in times.iter().enumerate() {
-                    let out = self.workspace.join(format!(
-                        ".angel-vision-frame-{call_seq}-{i}-{}.jpg",
-                        std::process::id()
-                    ));
-                    let out_s = out.to_str().ok_or("non-utf8 path")?;
-                    let ffmpeg_res = crate::agent::harness::run_sandboxed(
-                        "ffmpeg",
-                        &[
-                            "-y",
-                            "-v",
-                            "error",
-                            "-ss",
-                            &format!("{t:.3}"),
-                            "-i",
-                            path_s,
-                            "-frames:v",
-                            "1",
-                            "-q:v",
-                            "3",
-                            out_s,
-                        ],
-                        Some(&self.workspace),
-                        &self.policy,
-                    );
-                    if ffmpeg_res.is_err() || !out.exists() {
-                        extract_video_frame_cv2(path_s, *t, out_s, &self.workspace, &self.policy)
-                            .map_err(|cv_err| match ffmpeg_res {
-                                Err(ff_err) => {
-                                    format!("ffmpeg failed ({ff_err}) and cv2 fallback failed ({cv_err})")
-                                }
-                                Ok(_) => format!(
-                                    "ffmpeg produced no frame at {t:.3}s and cv2 fallback failed ({cv_err})"
-                                ),
-                            })?;
+        ToolDef {
+            name: "vision_look".to_string(),
+            description: "Inspect one image (path), up to 8 images (paths), or sampled frames \
+                          from a video. Image-capable drivers view the pixels directly in-thread \
+                          by default (ANGEL_VISION_NATIVE=0 or ANGEL_VISION_URL/ANGEL_VISION_MODEL \
+                          uses a text description instead). ⠫⠛"
+                .to_string(),
+            params: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "⠫⠛⠃" },
+                    "paths": { "type": "array", "items": { "type": "string" } },
+                    "question": { "type": "string", "description": "⠫⠛⠉" },
+                    "frames": { "type": "integer", "description": "⠫⠛⠙" },
+                    "timestamps": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "description": "⠫⠛⠑"
                     }
-                    let img = load_vision_image(&out, native);
-                    let _ = std::fs::remove_file(&out);
-                    media.push(img?);
-                }
-            }
+                },
+                "required": ["question"]
+            }),
         }
+    }
 
-        let n = media.len();
-        if vision_native_enabled(&self.backend) {
-            let token = stash_native_tool_media(media);
-            return Ok(format!(
-                "{NATIVE_MEDIA_PREFIX}{token}\n[vision_look · {n} image(s) attached natively]\nQuestion: {question}"
-            ));
-        }
-        let (backend, text) = describe_media_in(&self.backend, media, question)?;
-        Ok(format!(
-            "[vision_look via {backend} · {n} frame(s)]\n{text}"
-        ))
+    fn call(&self, args: &Value) -> Result<String, String> {
+        let backend = self.backend.get();
+        run_vision_look(&backend, &self.workspace, &self.policy, args, "vision_look", 4)
     }
 }
 
@@ -762,12 +861,12 @@ pub(crate) fn maybe_register_vision_tools(
     if !env_flag("ANGEL_VISION_TOOLS", true) {
         return;
     }
-    if !r.vision.configured() {
+    if !r.vision.configured() && !r.roster_has_vision_capable_club() {
         return;
     }
     r.register(Box::new(VisionLookTool::in_run(
         workspace,
-        r.vision.clone(),
+        r.vision_slot(),
     )));
 }
 

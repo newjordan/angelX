@@ -1099,11 +1099,18 @@ impl CodexClub {
                     "role": "assistant",
                     "content": responses_content_parts(m, "output_text"),
                 })),
-                ChatRole::Tool => input.push(json!({
-                    "type": "function_call_output",
-                    "call_id": m.tool_call_id.as_deref().unwrap_or("tool"),
-                    "output": m.content,
-                })),
+                ChatRole::Tool => {
+                    let output = if m.attachments.is_empty() {
+                        json!(m.content)
+                    } else {
+                        json!(responses_content_parts(m, "input_text"))
+                    };
+                    input.push(json!({
+                        "type": "function_call_output",
+                        "call_id": m.tool_call_id.as_deref().unwrap_or("tool"),
+                        "output": output,
+                    }));
+                }
                 ChatRole::System | ChatRole::User | ChatRole::Harness => input.push(json!({
                     "type": "message",
                     "role": "user",
@@ -1745,7 +1752,7 @@ fn responses_tool_defs(tools: &[ToolDef]) -> Vec<serde_json::Value> {
 fn responses_content_parts(m: &ChatMsg, text_kind: &str) -> Vec<serde_json::Value> {
     use serde_json::json;
     let mut parts = vec![json!({ "type": text_kind, "text": m.content })];
-    if m.role != ChatRole::User {
+    if !matches!(m.role, ChatRole::User | ChatRole::Tool) {
         return parts;
     }
     parts.extend(m.attachments.iter().map(|media| match media {

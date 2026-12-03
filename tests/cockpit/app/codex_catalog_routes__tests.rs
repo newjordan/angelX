@@ -457,6 +457,7 @@ fn catalog_r2_startup_publication_shared_by_bag_registry_vision_and_next_run() {
     let _unset = [
         "ANGEL_VISION_URL",
         "ANGEL_VISION_MODEL",
+        "ANGEL_VISION_CODEX_FALLBACK",
         "ANGEL_KIMI_URL",
         "ANGEL_KIMI_KEY",
     ]
@@ -473,12 +474,9 @@ fn catalog_r2_startup_publication_shared_by_bag_registry_vision_and_next_run() {
         .slots[0]
         .club
         .clone();
-    let backend = VisionBackend::new(Some(&run));
-    assert!(backend.configured());
-    assert_eq!(
-        backend.0.as_ref().unwrap().resolved_model_defaults()["catalog"],
-        run.catalog.status()
-    );
+    // Without ANGEL_VISION_CODEX_FALLBACK=1, no-driver VisionBackend::new fails closed,
+    // while an active multimodal Codex driver still reads images with itself natively.
+    assert!(!VisionBackend::new(Some(&run)).configured());
     let registry = crate::agent::harness::ToolRegistry::with_team_self_in_run(
         root.clone(),
         vec![club.clone()],
@@ -494,6 +492,14 @@ fn catalog_r2_startup_publication_shared_by_bag_registry_vision_and_next_run() {
             .defs_for_run(None, false)
             .iter()
             .any(|d| d.name == "vision_look")
+    );
+    // Opt-in ANGEL_VISION_CODEX_FALLBACK=1 shares the same startup catalog & OAuth snapshot.
+    let _codex_fallback = TestEnvGuard::set("ANGEL_VISION_CODEX_FALLBACK", "1");
+    let backend = VisionBackend::new(Some(&run));
+    assert!(backend.configured());
+    assert_eq!(
+        backend.0.as_ref().unwrap().resolved_model_defaults()["catalog"],
+        run.catalog.status()
     );
     let _kimi_url = TestEnvGuard::set("ANGEL_KIMI_URL", "http://127.0.0.1:9/v1");
     let _kimi_key = TestEnvGuard::set("ANGEL_KIMI_KEY", "fixture");

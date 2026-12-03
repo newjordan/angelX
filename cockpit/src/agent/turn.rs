@@ -266,9 +266,11 @@ impl Thinking {
                             // waits on the VLM, and the text-only driver never sees
                             // bare image_url parts.
                             crate::agent::turn::phase::mark("vision_preflight");
+                            tools.sync_vision_for_driver(&club);
+                            let active_vision = tools.current_vision();
                             for notice in
                                 crate::agent::tools::vision::fold_vision_sidecar_into_convo_in(
-                                    &tools.vision,
+                                    &active_vision,
                                     &*club,
                                     &mut convo,
                                 )

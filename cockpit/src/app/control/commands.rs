@@ -1875,13 +1875,17 @@ impl App {
             launch,
             ..
         } = pending;
-        // Text-only drivers (DeepSeek Flash, …) cannot take image_url parts.
-        // The no-image path is a cheap should_apply check on this tick. When a
-        // rewrite is needed, stash the attachments and let the agent-turn
-        // worker describe them before hop 1 — never block the UI on club.chat.
+        // Text-only drivers (DeepSeek V4 Pro, GLM-5.3, …) cannot take image_url parts.
+        // Sync the live vision backend to the active driver before checking whether a
+        // sidecar rewrite is needed; never block the UI on club.chat.
+        let vision_driver = launch
+            .as_ref()
+            .map(|binding| Arc::clone(&binding.club))
+            .unwrap_or_else(|| self.bag.in_hand());
+        self.tools.sync_vision_for_driver(&vision_driver);
         if crate::agent::tools::vision::should_apply_vision_sidecar_in(
-            &self.tools.vision,
-            self.bag.in_hand().as_ref(),
+            &self.tools.current_vision(),
+            vision_driver.as_ref(),
             &user_msg,
         ) {
             self.system_msg("vision sidecar: describing image(s)…".to_string());

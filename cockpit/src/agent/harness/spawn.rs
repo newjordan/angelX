@@ -629,18 +629,28 @@ impl SpawnTool {
     fn seat_clubs(&self, spec: &str, n: usize) -> Result<Vec<Arc<dyn Club>>, String> {
         let mut spec = spec.trim().to_lowercase();
         if spec == "smart" || spec == "sota" {
-            let seat = crate::agent::club::smart_seat();
+            let seat = crate::agent::club::smart_seat()?;
             let seat = if self.clubs.contains_key(&seat.club.to_lowercase()) {
-                seat
+                Some(seat)
+            } else if let Some(alt) = crate::agent::club::smart_seat_alt() {
+                self.clubs.contains_key(&alt.club.to_lowercase()).then_some(alt)
             } else {
-                crate::agent::club::smart_seat_alt()
+                return Err(format!(
+                    "smart seat '{}' is not in the roster (set ANGEL_SOTA_SMART_CLUB or ANGEL_SOTA_SMART_ALT)",
+                    seat.club
+                ));
             };
-            spec = seat.club.to_lowercase();
-            if let Some(club) = self.clubs.get(&spec) {
-                let (club, _) =
-                    crate::agent::club::scoped_reasoning_effort(Arc::clone(club), &seat.effort);
-                return Ok(vec![club; n]);
+            if let Some(seat) = seat {
+                spec = seat.club.to_lowercase();
+                if let Some(club) = self.clubs.get(&spec) {
+                    let (club, _) = crate::agent::club::scoped_reasoning_effort(
+                        Arc::clone(club),
+                        &seat.effort,
+                    );
+                    return Ok(vec![club; n]);
+                }
             }
+            return Err("configured smart seat is not in the roster".to_string());
         }
         if (spec == "self" || spec == "auto" || spec.is_empty())
             && let Some(c) = &self.self_club

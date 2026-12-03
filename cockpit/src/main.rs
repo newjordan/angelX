@@ -1668,7 +1668,10 @@ fn main() -> std::io::Result<()> {
                 None
             } else {
                 crate::agent::tools::vision::vision_sidecar_prompt_hint_in(
-                    &tools::vision::VisionBackend::new(bag.codex_startup.as_deref()),
+                    &tools::vision::VisionBackend::for_driver(
+                        bag.codex_startup.as_deref(),
+                        Some(&club),
+                    ),
                     club.as_ref(),
                 )
             };
@@ -1697,6 +1700,7 @@ fn main() -> std::io::Result<()> {
                 Some(Arc::clone(&club)),
                 bag.codex_startup.as_deref(),
             );
+            registry.set_codex_startup(bag.codex_startup.clone());
             tools::self_model::SelfMapTool::register_headless(&mut registry);
             registry.set_skill_index(&skills);
             let skill_hint = if custom_system_prompt.is_some() {

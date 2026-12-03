@@ -308,6 +308,7 @@ fn run_recovery_turn(
         Some(Arc::clone(&club)),
         bag.codex_startup.as_deref(),
     );
+    registry.set_codex_startup(bag.codex_startup.clone());
     registry.set_skill_index(&skills);
     registry.enable_tool_search();
     if std::env::var_os("ANGEL_TASK_CALL_TIMEOUT_SECS").is_none()
