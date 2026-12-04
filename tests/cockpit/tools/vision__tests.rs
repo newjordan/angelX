@@ -1194,3 +1194,26 @@ fn dynamic_driver_switch_updates_vision_backend_and_advertised_tool() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn qwen4_models_are_recognized_as_native_vision_drivers() {
+    let qwen4 = HttpClub::new(
+        "local",
+        "http://192.168.1.144:8004/v1",
+        "Qwen4-35B-A3B",
+        None,
+    );
+    assert!(club_can_read_images(&qwen4));
+    assert!(!club_is_text_only_for_vision(&qwen4));
+
+    let qwen4_org = HttpClub::new(
+        "local",
+        "http://192.168.1.144:8004/v1",
+        "Qwen/Qwen4-35B-A3B",
+        None,
+    );
+    assert!(club_can_read_images(&qwen4_org));
+
+    let qwen3_4b = HttpClub::new("local", "http://127.0.0.1:8004/v1", "Qwen3-4B", None);
+    assert!(!club_can_read_images(&qwen3_4b));
+}

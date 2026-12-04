@@ -8938,3 +8938,131 @@ fn glm_clean_seat_omits_competition_loop_and_caveman_pages() {
     assert!(!sys.contains("competition loop"), "competition boilerplate should be stripped: {sys}");
     assert!(!sys.contains("caveman line"), "caveman preamble rule should be stripped: {sys}");
 }
+
+#[test]
+fn qwen4_effort_ladder_normalization_window_and_reasoning_replay() {
+    let _guard = env_lock();
+    let _dialect = ScopedEnv::unset("ANGEL_LOCAL_REASONING_DIALECT");
+    let _per_club = ScopedEnv::unset("ANGEL_LOCAL_REASONING_EFFORT");
+    let _global = ScopedEnv::unset("ANGEL_REASONING_EFFORT");
+    let _caveman = ScopedEnv::set("ANGEL_SOTA_CAVEMAN", "0");
+    resync_reasoning_effort_env_from_env();
+
+    assert!(is_qwen4_model("qwen4-35b-a3b"));
+    assert!(is_qwen4_model("qwen/qwen4-35b-a3b"));
+    assert!(is_qwen4_model("radixark/qwen4-35b-a3b-nvfp4"));
+    assert!(is_qwen4_model("qwen4"));
+    assert!(!is_qwen4_model("qwen3.8-27b"));
+    assert!(!is_qwen4_model("qwen3-4b"));
+    assert!(!is_qwen4_model("qwen-4b"));
+    assert!(!is_qwen4_model("chewwt/dm_qwen4b_emulator"));
+
+    assert_eq!(static_model_window("qwen4-35b-a3b"), Some((1_048_576, true)));
+    assert_eq!(folklore_reasoning("qwen4-35b-a3b"), Some(true));
+    assert_eq!(
+        static_model_input_modalities("qwen4-35b-a3b"),
+        Some(&["text", "image"][..])
+    );
+
+    let club = HttpClub::new(
+        "local",
+        "http://192.168.1.144:8004/v1",
+        "Qwen4-35B-A3B",
+        None,
+    );
+    assert_eq!(
+        club.reasoning_levels()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["none", "low", "high", "xhigh"]
+    );
+    assert_eq!(club.set_reasoning_effort("medium"), None);
+    assert_eq!(club.set_reasoning_effort("minimal"), None);
+    assert_eq!(club.set_reasoning_effort("max"), None);
+    assert!(club.checked_launch_effort("medium").is_err());
+    assert_eq!(
+        club.checked_launch_effort("xhigh").as_deref(),
+        Ok("xhigh")
+    );
+    assert_eq!(club.set_reasoning_effort("xhigh").as_deref(), Some("xhigh"));
+
+    for (req, expected) in [
+        ("none", "none"),
+        ("off", "none"),
+        ("low", "low"),
+        ("high", "high"),
+        ("xhigh", "xhigh"),
+    ] {
+        let body = club
+            .build_body_with_effort(&[ChatMsg::user("hi")], &[], true, Some(req))
+            .expect("qwen4 body builds");
+        assert_eq!(body["reasoning_effort"], serde_json::json!(expected));
+        assert!(body.get("chat_template_kwargs").is_none());
+    }
+
+    let mut asst = ChatMsg::assistant_calls(vec![ToolCall {
+        id: "call_q4_1".into(),
+        name: "read_file".into(),
+        args: serde_json::json!({"path": "src/main.rs"}),
+    }]);
+    asst.private_reasoning = Some(Arc::<str>::from("inspect entry point"));
+    let messages = vec![
+        ChatMsg::user("check main"),
+        asst,
+        ChatMsg::tool("call_q4_1", "fn main() {}"),
+    ];
+    let body = club
+        .build_body_with_effort(&messages, &[], true, Some("low"))
+        .expect("qwen4 multi-turn body builds");
+    assert_eq!(
+        body["messages"][1]["reasoning_content"].as_str(),
+        Some("inspect entry point")
+    );
+}
+
+#[test]
+fn extract_prose_tool_calls_recovers_qwen4_xml_parameters() {
+    let raw = r#"<tool_call>
+<function=read_file>
+<parameter=path>
+src/main.rs
+</parameter>
+<parameter=start_line>
+10
+</parameter>
+<parameter=show_hidden>
+false
+</parameter>
+</function>
+</tool_call>
+<tool_call>
+<function=write_note>
+<parameter=body>
+line 1
+  line 2
+</parameter>
+<parameter=tags>
+["a", "b"]
+</parameter>
+</function>
+</tool_call>
+<tool_call>
+<function=list_files>
+</function>
+</tool_call>"#;
+    let calls = extract_prose_tool_calls(raw);
+    assert_eq!(calls.len(), 3, "expected 3 calls, got {calls:?}");
+    assert_eq!(calls[0].name, "read_file");
+    assert_eq!(
+        calls[0].args,
+        serde_json::json!({"path": "src/main.rs", "start_line": 10, "show_hidden": false})
+    );
+    assert_eq!(calls[1].name, "write_note");
+    assert_eq!(
+        calls[1].args,
+        serde_json::json!({"body": "line 1\n  line 2", "tags": ["a", "b"]})
+    );
+    assert_eq!(calls[2].name, "list_files");
+    assert_eq!(calls[2].args, serde_json::json!({}));
+}

@@ -418,6 +418,9 @@ pub(crate) fn wire_effort(body: &Value) -> Value {
     if let Some(value) = body.pointer("/chat_template_kwargs/enable_thinking") {
         controls.insert("enable_thinking".into(), value.clone());
     }
+    if let Some(value) = body.pointer("/chat_template_kwargs/reasoning_effort") {
+        controls.insert("chat_template_reasoning_effort".into(), value.clone());
+    }
     if controls.is_empty() {
         json!("none")
     } else {

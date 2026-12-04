@@ -106,3 +106,23 @@ date = "2026-09-30"
 default_effort = "minimal"
 reason = "Effort: Muse's 12 slowest polyglot-v1 tasks from its 136/136 run, on the contributor tier. minimal solved 24/24 over two runs (16.0 and 13.9 min); low 36/36 over three (24.4, 18.7 and 16.4 min). minimal averaged 156 reasoning tokens a call against 409, a 3.4 s first token against 5.0, and about one more call a task."
 receipt = "angel_tests/angelX-bench/polyglot-20260921/night-sol/muse-night-min-s1/muse/angelx"
+
+[[models]]
+route = "local"
+model = "Qwen4-35B-A3B"
+date = "2026-12-04"
+default_effort = "low"
+reason = "Effort: 8-task paired polyglot-v1 sweep (JS/Py/Rust/C++, deadline 240s, vllm/vllm-openai:qwen4 BF16+Engram+MTP3): low solved 8/8 (100%, p50 85.0s, 0 bad args, 0 wire errors) vs high 7/8 (87.5%, p50 57.1s; rust-book-store blew 240s mid-CoT) vs none 6/8 (75%, p50 115.6s); xhigh smoke hit 240s mid-CoT on py-book-store (26.6s at low). Full tasks-subset16.json validation at low solved 16/16 (100.0%, p50 40.02s, mean 3.06 hops, 33 calls, 38 tool calls, 0 bad args, 0 wire errors)."
+receipt = "docs/telemetry/qwen4-35b-a3b-calibration-20261204.json"
+solve_pct = 100.0
+wall_p50_s = 40.02
+
+[[models]]
+route = "local"
+model = "Qwen/Qwen4-35B-A3B"
+date = "2026-12-04"
+default_effort = "low"
+reason = "Effort: 8-task paired polyglot-v1 sweep (JS/Py/Rust/C++, deadline 240s, vllm/vllm-openai:qwen4 BF16+Engram+MTP3): low solved 8/8 (100%, p50 85.0s, 0 bad args, 0 wire errors) vs high 7/8 (87.5%, p50 57.1s; rust-book-store blew 240s mid-CoT) vs none 6/8 (75%, p50 115.6s); xhigh smoke hit 240s mid-CoT on py-book-store (26.6s at low). Full tasks-subset16.json validation at low solved 16/16 (100.0%, p50 40.02s, mean 3.06 hops, 33 calls, 38 tool calls, 0 bad args, 0 wire errors)."
+receipt = "docs/telemetry/qwen4-35b-a3b-calibration-20261204.json"
+solve_pct = 100.0
+wall_p50_s = 40.02
