@@ -279,12 +279,25 @@ pub(crate) fn extract_prose_tool_calls(content: &str) -> Vec<ToolCall> {
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
             .collect();
         let body_start = &after[gt + 1..];
-        let (body, next) = match body_start.find("</function>") {
-            Some(end) => (&body_start[..end], &body_start[end + "</function>".len()..]),
-            None => (body_start, ""),
+        let (body, next, closed) = match body_start.find("</function>") {
+            Some(end) => (
+                &body_start[..end],
+                &body_start[end + "</function>".len()..],
+                true,
+            ),
+            None => (body_start, "", false),
         };
         if !name.is_empty() {
-            push_named_prose_call(&name, body.trim(), &mut calls);
+            let trimmed = body.trim();
+            if trimmed.is_empty() && closed {
+                calls.push(ToolCall {
+                    id: format!("prose_{}", calls.len()),
+                    name,
+                    args: serde_json::json!({}),
+                });
+            } else {
+                push_named_prose_call(&name, trimmed, &mut calls);
+            }
         }
         rest = next;
         if rest.is_empty() {
@@ -536,8 +549,56 @@ pub(crate) fn tag_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
+fn parse_xml_parameter_args(body: &str) -> Option<serde_json::Value> {
+    let mut map = serde_json::Map::new();
+    let mut rest = body;
+    while let Some(start) = rest.find("<parameter=") {
+        let after = &rest[start + "<parameter=".len()..];
+        let Some(gt) = after.find('>') else {
+            break;
+        };
+        let key = after[..gt].trim();
+        let val_start = &after[gt + 1..];
+        let (raw_val, next) = match val_start.find("</parameter>") {
+            Some(end) => (&val_start[..end], &val_start[end + "</parameter>".len()..]),
+            None => (val_start, ""),
+        };
+        if !key.is_empty() {
+            // Qwen3.5/Qwen4 wraps parameter values with one leading and one trailing newline.
+            let stripped = raw_val
+                .strip_prefix("\r\n")
+                .or_else(|| raw_val.strip_prefix('\n'))
+                .unwrap_or(raw_val);
+            let stripped = stripped
+                .strip_suffix("\r\n")
+                .or_else(|| stripped.strip_suffix('\n'))
+                .unwrap_or(stripped);
+            let value = serde_json::from_str::<serde_json::Value>(stripped.trim())
+                .ok()
+                .filter(|v| !v.is_string())
+                .unwrap_or_else(|| serde_json::Value::String(stripped.to_string()));
+            map.insert(key.to_string(), value);
+        }
+        rest = next;
+        if rest.is_empty() {
+            break;
+        }
+    }
+    (!map.is_empty()).then_some(serde_json::Value::Object(map))
+}
+
 pub(crate) fn push_named_prose_call(name: &str, body: &str, calls: &mut Vec<ToolCall>) {
     if body.trim().is_empty() {
+        return;
+    }
+    if body.contains("<parameter=")
+        && let Some(args) = parse_xml_parameter_args(body)
+    {
+        calls.push(ToolCall {
+            id: format!("prose_{}", calls.len()),
+            name: name.to_string(),
+            args,
+        });
         return;
     }
     let fixed = close_and_clean(body.trim());

@@ -614,6 +614,7 @@ pub(crate) fn static_model_input_modalities(model_l: &str) -> Option<&'static [&
         || model_l == "glm-5.3-flash"
         || is_kimi_k3_model(model_l)
         || is_muse_spark_model(model_l)
+        || is_qwen4_model(model_l)
         || is_multimodal_claude_model(model_l)
         || model_l.starts_with("gemini-")
         || is_multimodal_grok_model(model_l)
@@ -752,7 +753,10 @@ pub(crate) fn static_model_window(model_l: &str) -> Option<(usize, bool)> {
         return Some((1_000_000, true));
     }
     if m.contains("qwen") {
-        // Alibaba DashScope Qwen / Qwen Coding Plan: 1M or 262k context, automatic prefix cache.
+        // Alibaba DashScope Qwen / Qwen Coding Plan + Qwen4: 1M or 262k context, automatic prefix cache.
+        if is_qwen4_model(m) {
+            return Some((1_048_576, true));
+        }
         if m.contains("qwen3.7")
             || m.contains("qwen3-coder")
             || m.contains("qwen-plus")
@@ -872,6 +876,24 @@ fn is_kimi_k3_model(model_l: &str) -> bool {
         || model_l.starts_with("k3-")
 }
 
+/// Qwen4 native thinking levels (verified 2026-12-04 against live
+/// `vllm/vllm-openai:qwen4` serving `Qwen4-35B-A3B`): template supports
+/// `off` / `low` / `high` / `xhigh`; vLLM's OpenAI schema accepts top-level
+/// `none` (mapped to `off`), `low`, `high`, `xhigh`, and rejects `medium`,
+/// `minimal`, `max`, and top-level `off` with HTTP 400.
+const QWEN4_HTTP_EFFORT_LEVELS: [&str; 4] = ["none", "low", "high", "xhigh"];
+
+pub(crate) fn is_qwen4_model(model_l: &str) -> bool {
+    model_l
+        .split(|c: char| matches!(c, '/' | ':' | ',' | ' ' | '\t'))
+        .any(|part| {
+            part == "qwen4"
+                || part
+                    .strip_prefix("qwen4")
+                    .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('.') || rest.starts_with('_'))
+        })
+}
+
 fn is_muse_spark_model(model_l: &str) -> bool {
     model_l.contains("muse-spark") || model_l.contains("muse-wonder")
 }
@@ -919,6 +941,7 @@ fn dialect_effort_levels(dialect: ReasoningDialect, model_l: &str) -> &'static [
         ReasoningDialect::OpenAiEffort if is_deepseek_v4_model(model_l) => {
             &DEEPSEEK_V4_HTTP_EFFORT_LEVELS
         }
+        ReasoningDialect::OpenAiEffort if is_qwen4_model(model_l) => &QWEN4_HTTP_EFFORT_LEVELS,
         ReasoningDialect::OpenAiEffort => &HTTP_EFFORT_LEVELS,
         ReasoningDialect::GlmThinking if glm_thinking_locked_on(model_l) => {
             &GLM_LOCKED_HTTP_EFFORT_LEVELS
@@ -934,18 +957,19 @@ fn dialect_effort_levels(dialect: ReasoningDialect, model_l: &str) -> &'static [
 /// silently stripped operator-set effort, which reads as the control not
 /// existing (the silent-gate law).
 pub(crate) fn folklore_reasoning(model_l: &str) -> Option<bool> {
-    [
-        "r1",
-        "deepseek-r",
-        "o1",
-        "o3",
-        "qwq",
-        "reason",
-        "think",
-        "siq",
-    ]
-    .iter()
-    .any(|k| model_l.contains(k))
+    (is_qwen4_model(model_l)
+        || [
+            "r1",
+            "deepseek-r",
+            "o1",
+            "o3",
+            "qwq",
+            "reason",
+            "think",
+            "siq",
+        ]
+        .iter()
+        .any(|k| model_l.contains(k)))
     .then_some(true)
 }
 
@@ -3404,6 +3428,16 @@ impl HttpClub {
                             body["reasoning_effort"] = json!(effort);
                         }
                     }
+                    ReasoningDialect::OpenAiEffort if is_qwen4_model(&model_l) => {
+                        // Qwen4 docs name the disabled level "off", while OpenAI-compatible
+                        // servers (vLLM) require top-level "none" and map it to "off".
+                        let wire = if effort.eq_ignore_ascii_case("off") {
+                            "none"
+                        } else {
+                            effort.as_str()
+                        };
+                        body["reasoning_effort"] = json!(wire);
+                    }
                     ReasoningDialect::OpenAiEffort => {
                         body["reasoning_effort"] = json!(effort);
                     }
@@ -3683,6 +3717,9 @@ impl HttpClub {
             || body.get("thinking").is_some()
             || body
                 .pointer("/chat_template_kwargs/enable_thinking")
+                .is_some()
+            || body
+                .pointer("/chat_template_kwargs/reasoning_effort")
                 .is_some()
     }
 
@@ -4456,6 +4493,7 @@ impl Club for HttpClub {
         static GLM_BINARY_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         static GLM_LOCKED_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         static QWEN_THINKING_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        static QWEN4_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         static LOCAL_DEEPSEEK_LEVELS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
         let (dialect, gated) = if effort_snapshot_enabled() {
@@ -4492,6 +4530,13 @@ impl Club for HttpClub {
             ReasoningDialect::OpenAiEffort if is_deepseek_v4_model(&model_l) => DEEPSEEK_V4_LEVELS
                 .get_or_init(|| {
                     DEEPSEEK_V4_HTTP_EFFORT_LEVELS
+                        .iter()
+                        .map(|level| (*level).to_string())
+                        .collect()
+                }),
+            ReasoningDialect::OpenAiEffort if is_qwen4_model(&model_l) => QWEN4_LEVELS
+                .get_or_init(|| {
+                    QWEN4_HTTP_EFFORT_LEVELS
                         .iter()
                         .map(|level| (*level).to_string())
                         .collect()

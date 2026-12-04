@@ -279,6 +279,7 @@ fn vision_capable_name(hay: &str) -> bool {
     ]
     .iter()
     .any(|needle| hay.contains(needle))
+        || has_model_token(hay, "qwen4")
         || has_model_token(hay, "o3")
         || has_model_token(hay, "o4")
         || has_model_token(hay, "k3")

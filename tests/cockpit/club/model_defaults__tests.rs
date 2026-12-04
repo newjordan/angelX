@@ -231,3 +231,38 @@ fn preflight_and_wire_share_calibration_after_publication() {
     drop(guard);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn qwen4_35b_a3b_embedded_calibration_defaults_to_low() {
+    let _guard = crate::tests::env_lock();
+    struct ResetEffortCache;
+    impl Drop for ResetEffortCache {
+        fn drop(&mut self) {
+            super::super::http::resync_reasoning_effort_env_from_env();
+        }
+    }
+    let _reset = ResetEffortCache;
+    let _global = crate::tests::TestEnvGuard::unset("ANGEL_REASONING_EFFORT");
+    let _local = crate::tests::TestEnvGuard::unset("ANGEL_LOCAL_REASONING_EFFORT");
+    super::super::http::resync_reasoning_effort_env_from_env();
+    for model in ["Qwen4-35B-A3B", "Qwen/Qwen4-35B-A3B"] {
+        let entry = parse(EMBEDDED)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.model.eq_ignore_ascii_case(model))
+            .unwrap_or_else(|| panic!("{model} missing from embedded calibration"));
+        assert_eq!(entry.default_effort.as_deref(), Some("low"));
+        assert_eq!(entry.date, "2026-12-04");
+        assert_eq!(
+            entry.receipt,
+            "docs/telemetry/qwen4-35b-a3b-calibration-20261204.json"
+        );
+        let club = super::super::HttpClub::new("local", "http://127.0.0.1:8004/v1", model, None);
+        use super::super::Club;
+        let body = club.build_body(&[], &[], false).unwrap();
+        assert_eq!(body["reasoning_effort"], "low", "wire effort for {model}");
+        let defaults = club.resolved_model_defaults();
+        assert_eq!(defaults["reasoning_effort"], "low");
+        assert_eq!(defaults["reasoning_effort_source"], "table 2026-12-04");
+    }
+}
