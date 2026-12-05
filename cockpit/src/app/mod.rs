@@ -20,6 +20,7 @@ pub(crate) mod launch;
 // Bounded process bridge to the isolated surface-free WebGPU renderer. Visible
 // output is admitted only through the calibrated Kitty image adapter.
 pub(crate) mod control;
+pub(crate) mod control_socket;
 pub(crate) mod hotload;
 pub(crate) mod local_command;
 pub(crate) mod magic_keywords;
@@ -873,6 +874,7 @@ pub(crate) struct App {
     pub(crate) module_host: runtime::ModuleHost,
     /// Persistent unmodified `agy acp` subprocess used when an `agy-acp` seat is selected in `/model`.
     pub(crate) agy_acp: crate::agent::agy_acp::AgyAcpSession,
+    pub(crate) control_socket: Option<control_socket::ControlSocketServer>,
 }
 
 /// An approval awaiting the user's keypress; `reply` sends the decision back to
@@ -1412,6 +1414,7 @@ impl App {
             module_host,
             live_modules,
             agy_acp: crate::agent::agy_acp::AgyAcpSession::new(),
+            control_socket: None,
         };
         // Wake the village: adopt the persisted hamlet and start the single
         // sensing thread (forge + heads, staggered probes). Never under test —
