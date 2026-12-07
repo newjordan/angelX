@@ -470,6 +470,72 @@ fn handle_store_disables_when_allowlist_excludes_handle_read() {
     }
 }
 
+#[test]
+fn put_deduplicates_identical_payloads_without_evicting_other_entries() {
+    let mut store = HandleStore::new();
+    let lim = HandleStoreLimits {
+        max_entries: 2,
+        max_total_bytes: 120,
+        max_body_bytes: 80,
+        max_disclose_bytes: 64,
+        max_paths: 2,
+        max_preview_chars: 40,
+    };
+    let first = store
+        .put(
+            &"x".repeat(50),
+            PutMeta {
+                kind: HandleKind::ToolResult,
+                producer: "read_file",
+                identity: Some("read_file|a.rs"),
+                paths: &["a.rs".into()],
+                include_preview: false,
+            },
+            lim,
+            1,
+        )
+        .unwrap();
+    let other = store
+        .put(
+            &"y".repeat(50),
+            PutMeta {
+                kind: HandleKind::ToolResult,
+                producer: "read_file",
+                identity: Some("read_file|b.rs"),
+                paths: &["b.rs".into()],
+                include_preview: false,
+            },
+            lim,
+            2,
+        )
+        .unwrap();
+    // Repeated identical puts must reuse the original handle with zero evictions
+    // and zero additional byte budget consumption.
+    for tick in 3..15 {
+        let again = store
+            .put(
+                &"x".repeat(50),
+                PutMeta {
+                    kind: HandleKind::ToolResult,
+                    producer: "read_file",
+                    identity: Some("read_file|a.rs"),
+                    paths: &["a.rs".into()],
+                    include_preview: false,
+                },
+                lim,
+                tick,
+            )
+            .unwrap();
+        assert_eq!(again.handle, first.handle);
+    }
+    assert_eq!(store.stats().entries, 2);
+    assert_eq!(store.stats().total_bytes, 100);
+    assert_eq!(store.stats().evictions, 0);
+    assert!(store.contains(other.handle.as_str()));
+    let slice = store.disclose(first.handle.as_str(), 0, 64, lim, 20).unwrap();
+    assert_eq!(slice.content, "x".repeat(50));
+}
+
 struct EnvGuard {
     key: &'static str,
     old: Option<std::ffi::OsString>,

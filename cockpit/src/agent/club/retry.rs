@@ -399,8 +399,91 @@ pub(crate) fn jittered(delay: Duration, ratio: f64) -> Duration {
 }
 
 pub(crate) fn retry_after(header: Option<&str>, cap: Duration) -> Option<Duration> {
-    let secs: u64 = header?.trim().parse().ok()?;
-    Some(Duration::from_secs(secs).min(cap))
+    let raw = header?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(secs).min(cap));
+    }
+    if let Ok(secs) = raw.parse::<f64>()
+        && secs.is_finite()
+        && secs >= 0.0
+    {
+        return Duration::try_from_secs_f64(secs)
+            .ok()
+            .map(|d| d.min(cap));
+    }
+    None
+}
+
+/// Prefer sub-second `retry-after-ms` (used by OpenAI, Groq, Cloudflare, and
+/// Anthropic gateways) before falling back to `retry-after` seconds so brief
+/// burst 429s recover in milliseconds instead of waiting a full backoff step.
+pub(crate) fn retry_after_from_headers<'a>(
+    get: impl Fn(&str) -> Option<&'a str>,
+    cap: Duration,
+) -> Option<Duration> {
+    if let Some(raw_ms) = get("retry-after-ms").map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(ms) = raw_ms.parse::<u64>() {
+            return Some(Duration::from_millis(ms).min(cap));
+        }
+        if let Ok(ms) = raw_ms.parse::<f64>()
+            && ms.is_finite()
+            && ms >= 0.0
+        {
+            return Duration::try_from_secs_f64(ms / 1000.0)
+                .ok()
+                .map(|d| d.min(cap));
+        }
+    }
+    retry_after(get("retry-after"), cap)
+}
+
+/// Parse an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.fff]Z`) into seconds
+/// since Unix epoch using Howard Hinnant's civil-from-days formula.
+fn parse_rfc3339_utc_epoch_secs(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    let s = s.strip_suffix('Z').or_else(|| s.strip_suffix('z'))?;
+    let (date, time) = s.split_once('T').or_else(|| s.split_once('t'))?;
+    let mut dparts = date.split('-');
+    let year: i64 = dparts.next()?.parse().ok()?;
+    let month: u32 = dparts.next()?.parse().ok()?;
+    let day: u32 = dparts.next()?.parse().ok()?;
+    if dparts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let time_whole = time.split('.').next()?;
+    let mut tparts = time_whole.split(':');
+    let hour: u64 = tparts.next()?.parse().ok()?;
+    let min: u64 = tparts.next()?.parse().ok()?;
+    let sec: u64 = tparts.next()?.parse().ok()?;
+    if tparts.next().is_some() || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
+fn parse_reset_duration_or_rfc3339(raw: &str) -> Option<Duration> {
+    if let Some(d) = parse_reset_duration(raw) {
+        return Some(d);
+    }
+    let target = parse_rfc3339_utc_epoch_secs(raw)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(Duration::from_secs(target.saturating_sub(now)))
 }
 
 pub(crate) fn parse_reset_duration(s: &str) -> Option<Duration> {
@@ -446,12 +529,44 @@ pub(crate) fn parse_reset_duration(s: &str) -> Option<Duration> {
 pub(crate) fn parse_rate_limit_headers(
     get: impl Fn(&str) -> Option<String>,
 ) -> Option<(u64, Duration)> {
-    let remaining =
-        get("x-ratelimit-remaining-requests").and_then(|v| v.trim().parse::<u64>().ok())?;
-    let reset = get("x-ratelimit-reset-requests")
-        .and_then(|v| parse_reset_duration(&v))
-        .unwrap_or_else(|| Duration::from_secs(1));
-    Some((remaining, reset))
+    let mut best: Option<(u64, Duration)> = None;
+    let mut consider = |rem_key: &str, reset_key: &str| {
+        if let Some(remaining) = get(rem_key).and_then(|v| v.trim().parse::<u64>().ok()) {
+            let reset = get(reset_key)
+                .and_then(|v| parse_reset_duration_or_rfc3339(&v))
+                .unwrap_or_else(|| Duration::from_secs(1));
+            best = Some(match best {
+                None => (remaining, reset),
+                Some((cur_rem, _cur_reset)) if remaining < cur_rem => (remaining, reset),
+                Some((cur_rem, cur_reset)) if remaining == cur_rem && reset > cur_reset => {
+                    (remaining, reset)
+                }
+                Some(cur) => cur,
+            });
+        }
+    };
+    consider(
+        "x-ratelimit-remaining-requests",
+        "x-ratelimit-reset-requests",
+    );
+    consider(
+        "anthropic-ratelimit-requests-remaining",
+        "anthropic-ratelimit-requests-reset",
+    );
+    consider(
+        "anthropic-ratelimit-tokens-remaining",
+        "anthropic-ratelimit-tokens-reset",
+    );
+    consider(
+        "anthropic-ratelimit-input-tokens-remaining",
+        "anthropic-ratelimit-input-tokens-reset",
+    );
+    consider(
+        "anthropic-ratelimit-output-tokens-remaining",
+        "anthropic-ratelimit-output-tokens-reset",
+    );
+    consider("x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens");
+    best
 }
 
 pub(crate) fn extract_api_error(v: &serde_json::Value) -> Option<String> {

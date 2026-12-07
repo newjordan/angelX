@@ -2959,6 +2959,8 @@ impl App {
             }
             KeyCode::PageUp => self.scroll_focused_view_up(10),
             KeyCode::PageDown => self.scroll_focused_view_down(10),
+            KeyCode::Up if !ctrl && !self.input.is_empty() && self.slash_palette_move(-1) => {}
+            KeyCode::Down if !ctrl && !self.input.is_empty() && self.slash_palette_move(1) => {}
             KeyCode::Up if !ctrl && !self.input.is_empty() => {
                 self.composer_selection_anchor = None;
                 self.cursor = self.vertical_composer_cursor(-1);
@@ -3009,7 +3011,10 @@ impl App {
                 self.composer_selection_anchor = None;
                 self.cursor = grapheme_ceil(&self.input, next_word(&self.input, self.cursor));
             }
-            KeyCode::Enter => self.submit(),
+            KeyCode::Enter => {
+                self.commit_slash_palette_on_enter();
+                self.submit();
+            }
             KeyCode::Backspace if ctrl => self.input_delete_previous_word(),
             KeyCode::Backspace => self.input_backspace(),
             KeyCode::Char(c) if !ctrl => self.input_insert(c),
@@ -3101,6 +3106,9 @@ impl App {
         }
         if self.cursor != self.input.chars().count() || self.input.chars().any(char::is_whitespace)
         {
+            return true;
+        }
+        if self.commit_slash_palette_selection() {
             return true;
         }
         let matches = input::slash_command_matches(&self.input);
@@ -4333,6 +4341,81 @@ impl App {
         self.composer_history_index = None;
         self.composer_history_draft = None;
         self.composer_history_query = None;
+        self.slash_palette_cursor = None;
+    }
+
+    fn slash_palette_move(&mut self, delta: isize) -> bool {
+        if self.tutor_draft.is_some()
+            || !self.input.starts_with('/')
+            || self.cursor != self.input.chars().count()
+            || self.input.chars().any(char::is_whitespace)
+        {
+            return false;
+        }
+        let entries = input::slash_palette_entries(&self.input, 6);
+        if entries.is_empty() {
+            return false;
+        }
+        let len = entries.len() as isize;
+        let current = self.slash_palette_cursor.unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(len) as usize;
+        self.slash_palette_cursor = Some(next);
+        true
+    }
+
+    fn commit_slash_palette_selection(&mut self) -> bool {
+        let Some(idx) = self.slash_palette_cursor.take() else {
+            return false;
+        };
+        self.apply_slash_palette_index(idx)
+    }
+
+    fn commit_slash_palette_on_enter(&mut self) -> bool {
+        if let Some(idx) = self.slash_palette_cursor.take() {
+            return self.apply_slash_palette_index(idx);
+        }
+        if self.tutor_draft.is_some()
+            || !self.input.starts_with('/')
+            || self.cursor != self.input.chars().count()
+            || self.input.chars().any(char::is_whitespace)
+        {
+            return false;
+        }
+        let typed = self.input.trim_start_matches('/');
+        let entries = input::slash_palette_entries(&self.input, 6);
+        if entries.is_empty() {
+            return false;
+        }
+        // If the operator already typed an exact command name (e.g. `/status`),
+        // submit it directly; if it's a bare `/` or partial prefix (e.g. `/st`),
+        // commit the highlighted row 0 instead of sending `/st` as a chat turn.
+        if !typed.is_empty()
+            && entries
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(typed))
+        {
+            return false;
+        }
+        self.apply_slash_palette_index(0)
+    }
+
+    fn apply_slash_palette_index(&mut self, idx: usize) -> bool {
+        if self.tutor_draft.is_some()
+            || !self.input.starts_with('/')
+            || self.cursor != self.input.chars().count()
+            || self.input.chars().any(char::is_whitespace)
+        {
+            return false;
+        }
+        let entries = input::slash_palette_entries(&self.input, 6);
+        let Some((name, _)) = entries.get(idx) else {
+            return false;
+        };
+        self.reset_composer_history_recall();
+        self.composer_selection_anchor = None;
+        self.input = format!("/{name}");
+        self.cursor = self.input.chars().count();
+        true
     }
 
     pub(crate) fn composer_selection_range(&self) -> Option<(usize, usize)> {

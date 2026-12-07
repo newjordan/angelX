@@ -666,3 +666,105 @@ fn recall_tool_validates_args_and_formats_hits() {
         .unwrap();
     assert!(clamped.contains("limit:1"), "got: {clamped}");
 }
+
+#[test]
+fn maybe_auto_recall_preserves_prior_turn_prefix_across_turns() {
+    use crate::knowledge::memory::store::{Drawer, MemoryStore};
+    struct TwoTurnStore;
+    impl MemoryStore for TwoTurnStore {
+        fn deposit(&self, _d: &Drawer) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn search(
+            &self,
+            query: &str,
+            _limit: usize,
+            _wing: Option<&str>,
+        ) -> Result<Vec<String>, String> {
+            if query.contains("first") {
+                Ok(vec!["[w/Facts] turn1 recalled context".to_string()])
+            } else {
+                // Second turn returns no hits: Turn 1's cached prefix must stay intact!
+                Ok(Vec::new())
+            }
+        }
+        fn status(&self) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    let _guard = crate::tests::env_lock();
+    let _legacy = crate::tests::TestEnvGuard::set("ANGEL_BACKPLANE", "0");
+    unsafe { std::env::remove_var("ANGEL_AUTO_RECALL") };
+    let mut registry = ToolRegistry::new();
+    registry.set_memory_store(Arc::new(TwoTurnStore));
+    let (tx, _rx) = mpsc::channel();
+    let mut history = vec![ChatMsg::system("sys"), ChatMsg::user("first question")];
+    maybe_auto_recall(
+        &registry,
+        &mut history,
+        DEFAULT_CONTEXT_BUDGET_TOKENS,
+        &[],
+        &tx,
+    );
+    history.push(ChatMsg::assistant("first answer"));
+    let prefix_after_turn1: Vec<(ChatRole, String)> = history
+        .iter()
+        .map(|m| (m.role.clone(), m.content.to_string()))
+        .collect();
+    assert!(
+        prefix_after_turn1
+            .iter()
+            .any(|(_, c)| c.starts_with(AUTO_RECALL_NOTE_PREFIX)),
+        "turn 1 recall note should be present"
+    );
+
+    history.push(ChatMsg::user("second question"));
+    maybe_auto_recall(
+        &registry,
+        &mut history,
+        DEFAULT_CONTEXT_BUDGET_TOKENS,
+        &[],
+        &tx,
+    );
+    let prefix_after_turn2: Vec<(ChatRole, String)> = history[..prefix_after_turn1.len()]
+        .iter()
+        .map(|m| (m.role.clone(), m.content.to_string()))
+        .collect();
+    assert_eq!(
+        prefix_after_turn2, prefix_after_turn1,
+        "turn 2 recall must not strip turn 1's recall note and invalidate the prompt cache"
+    );
+}
+
+#[test]
+fn compaction_summary_window_excludes_auto_recall_and_prune_clears_tail_replay() {
+    let mut history = vec![
+        ChatMsg::system("sys"),
+        ChatMsg::system(format!("{AUTO_RECALL_NOTE_PREFIX}\nrecalled fact")),
+        ChatMsg::user("task"),
+        ChatMsg::assistant("step 1"),
+        ChatMsg::user("follow-up"),
+        ChatMsg::assistant("step 2"),
+    ];
+    history[5].responses_replay = Some(crate::agent::openai_codex::ResponseReplay::test_stub());
+
+    let summarized = compaction_summary_window(&history[1..4]);
+    assert!(
+        summarized
+            .iter()
+            .all(|m| !m.content.starts_with(AUTO_RECALL_NOTE_PREFIX)),
+        "auto-recall notes must be filtered out of summarizer input without mutating live history"
+    );
+    assert!(
+        history[1].content.starts_with(AUTO_RECALL_NOTE_PREFIX),
+        "live history prefix stays intact for prompt cache"
+    );
+
+    // Pruning middle messages must clear stale OpenAI Responses replay blobs on the surviving tail.
+    prune_history(&mut history, 4);
+    assert!(
+        history.last().unwrap().responses_replay.is_none(),
+        "surviving tail after prune must have responses_replay cleared"
+    );
+}

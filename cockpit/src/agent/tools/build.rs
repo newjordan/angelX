@@ -2176,7 +2176,7 @@ impl RunTestsTool {
                 .unwrap_or_else(|| "signal".to_string());
             return Err(format!(
                 "cargo test failed (exit {code})\n{}",
-                failure_detail(&format!("{}\n{}", out.stdout, out.stderr), 1500)
+                failure_detail(&format!("{}\n{}", out.stdout, out.stderr), 3200)
             ));
         }
 
@@ -2215,7 +2215,7 @@ impl RunTestsTool {
         }
         if outcome.failed > 0 {
             summary.push('\n');
-            summary.push_str(&failure_detail(&out.stdout, 1500));
+            summary.push_str(&failure_detail(&out.stdout, 3200));
         }
         Ok(summary)
     }
@@ -2292,7 +2292,7 @@ impl RunTestsTool {
                 "{label} failed (exit {code}) — chosen because of {}\n{}\n{}",
                 plan.because,
                 crate::agent::harness::book::u_skills::RUNNER.cells(),
-                failure_detail(&format!("{}\n{}", out.stdout, out.stderr), 1500)
+                failure_detail(&format!("{}\n{}", out.stdout, out.stderr), 3200)
             ));
         }
         let counts = match crate::platform::workspace_lang::parse_runner_output(
@@ -2340,7 +2340,7 @@ impl RunTestsTool {
             summary.push('\n');
             summary.push_str(&failure_detail(
                 &format!("{}\n{}", out.stdout, out.stderr),
-                1500,
+                3200,
             ));
         }
         Ok(summary)
@@ -2476,6 +2476,7 @@ pub(crate) fn is_failure_marker(text: &str) -> bool {
             && text.ends_with("___")
             && text.chars().any(|ch| ch != '_' && !ch.is_whitespace()))
         || text.starts_with("FAIL: ")
+        || text.starts_with("--- FAIL: ")
         || text.starts_with("ERROR: ")
         || text.starts_with("Traceback (most recent call last):")
         || text.starts_with("● ")

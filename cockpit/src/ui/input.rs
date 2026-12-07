@@ -447,9 +447,9 @@ pub(crate) struct SlashInlineHint {
 
 fn slash_usage_ghost(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
-        "loop" => " [iterations=25] <task>  | endless: /loop endless <task>",
+        "loop" => " [iterations=25] <task>  | marathon | endless | console",
         "handoff-rl" | "hrl" | "handoff_rl" => {
-            " [iterations=25] <task>  | podrace | endless | workshop"
+            " [iterations=25] <task>  | marathon | endless | console"
         }
         "goal" => " [<text>|go|criteria|cmd|note|done|clear]",
         "learn" => " [topic] · open Librarium or begin a local lesson",
@@ -487,9 +487,54 @@ fn slash_usage_ghost(cmd: &str) -> Option<&'static str> {
         "moa" => " [cards|ledger|<message>]",
         "self" => " [<goal>|status|integrate|discard|reborn]",
         "solo" | "relentless" | "yolo" | "yolos" => " [on|off|status]",
+        "status" => " · inspect route, tokens, cache, and active run state",
+        "usage" => " · show token spend and prompt-cache savings",
+        "context" => " [all] · inspect context window budget and handles",
+        "sessions" | "resume" => " [id] · resume a previous project session",
+        "diff" => " [all|staged] [--stat] · inspect repository changes",
+        "review" => " · run a focused code review on current changes",
+        "compact" => " · summarize older turns to reclaim context",
+        "plan" => " · plan work step by step before editing",
+        "verify" | "check" | "test" | "build" => " [args] · run workspace verification",
+        "stop" => " · cancel the active run or loop",
+        "logout" => " · clear stored login credentials",
+        "new" | "clear" => " · start a clean model thread",
+        "undo" | "redo" => " · step backward or forward in edits",
         "help" | "?" => " · list commands",
         _ => return None,
     })
+}
+
+/// Curated default commands shown when the operator types bare `/`.
+const SLASH_PALETTE_FEATURED: &[&str] = &[
+    "setup", "model", "loop", "goal", "moa", "status", "sessions", "help",
+];
+
+/// Matching `(command, hint)` rows for the floating slash-command palette above
+/// the composer. Returns empty unless `input` is a single bare `/...` token.
+pub(crate) fn slash_palette_entries(
+    input: &str,
+    max_items: usize,
+) -> Vec<(&'static str, &'static str)> {
+    if max_items == 0 || !input.starts_with('/') || input.chars().any(char::is_whitespace) {
+        return Vec::new();
+    }
+    let typed = input.trim_start_matches('/');
+    let mut names: Vec<&'static str> = if typed.is_empty() {
+        SLASH_PALETTE_FEATURED.to_vec()
+    } else {
+        slash_command_matches(input)
+    };
+    names.truncate(max_items);
+    names
+        .into_iter()
+        .map(|name| {
+            let desc = slash_usage_ghost(name)
+                .map(|s| s.trim_start_matches([' ', '·']).trim())
+                .unwrap_or("");
+            (name, desc)
+        })
+        .collect()
 }
 
 pub(crate) fn slash_inline_hint(input: &str, cursor: usize) -> Option<SlashInlineHint> {

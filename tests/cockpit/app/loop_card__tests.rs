@@ -56,7 +56,7 @@ fn the_hits_sit_on_what_they_name() {
             .map(|h| under(&buf, h.rect))
             .collect::<Vec<_>>()
     };
-    assert_eq!(named(LoopDialogAction::Start), [" DROP THE FLAG "]);
+    assert_eq!(named(LoopDialogAction::Start), [" LAUNCH LOOP "]);
     assert_eq!(named(LoopDialogAction::Cancel), [" cancel "]);
     for (i, mark) in ["5", "25", "100", "∞"].into_iter().enumerate() {
         assert!(
@@ -126,28 +126,31 @@ fn the_terminal_card_says_what_it_launches() {
     let (buf, _) = terminal(&dialog, 120, 40);
     let page = text(&buf, terminal_area(Rect::new(0, 0, 120, 40)));
     for words in [
-        "Start a loop",
+        "Autonomous Loop Console",
         "OBJECTIVE",
         "ship the parser",
-        "LAPS",
-        "CLOCK",
-        "FUEL",
+        "ITERATIONS",
+        "TIME LIMIT",
+        "TOKEN CAP",
         "‹  endless  ›",
-        "DROP THE FLAG",
-        "Enter drop the flag",
+        "Autonomous loop",
+        "LAUNCH LOOP",
+        "Enter launch",
     ] {
         assert!(page.contains(words), "{words}\n{page}");
     }
+    assert!(!page.contains("DROP THE FLAG") && !page.contains("FUEL"), "{page}");
     let rl = LoopLaunchDialog::handoff_rl("", 0);
     let (buf, _) = terminal(&rl, 120, 40);
     let page = text(&buf, terminal_area(Rect::new(0, 0, 120, 40)));
-    for words in ["Start handoff RL", "CAMPAIGN", "the active goal", "ROLLS"] {
+    for words in ["Autonomous Handoff RL", "CAMPAIGN", "the active goal", "ROLLS", "LAUNCH RL"] {
         assert!(page.contains(words), "{words}\n{page}");
     }
-    assert!(!page.contains("LAPS"));
+    assert!(!page.contains("ITERATIONS"));
     let race = LoopLaunchDialog::podrace("win", 0);
     let (buf, _) = terminal(&race, 120, 40);
-    assert!(text(&buf, terminal_area(Rect::new(0, 0, 120, 40))).contains("Start a five-day loop"));
+    let page = text(&buf, terminal_area(Rect::new(0, 0, 120, 40)));
+    assert!(page.contains("5-Day Marathon") && page.contains("LAUNCH MARATHON"), "{page}");
 }
 
 #[test]
@@ -161,7 +164,7 @@ fn a_typed_length_shows_its_caret_and_its_keys() {
     let page = text(&buf, terminal_area(Rect::new(0, 0, 120, 40)));
     assert!(page.contains("137▏"), "{page}");
     assert!(
-        page.contains("0-9 laps") && page.contains("Esc drop it"),
+        page.contains("0-9 iters") && page.contains("Esc drop it"),
         "{page}"
     );
 }
@@ -231,18 +234,17 @@ fn loop_objectives_wrap_at_display_columns_and_keep_long_words() {
     assert_eq!(fit("解析器解析器", 7), "解析器…");
 }
 
-#[cfg(feature = "delve")]
 #[test]
 fn a_plan_shrinks_its_film_before_it_drops_its_pictures() {
     let tall = plan(Rect::new(0, 0, 140, 60), 4, true, 6).unwrap();
-    assert_eq!((tall.film_rows, tall.goal_rows), (8, 6));
-    let short = plan(Rect::new(0, 0, 140, 33), 4, true, 6).unwrap();
-    assert!(short.film_rows < 8 && short.film_rows >= 5, "{short:?}");
-    let shorter = plan(Rect::new(0, 0, 140, 30), 4, true, 6).unwrap();
+    assert_eq!((tall.film_rows, tall.goal_rows), (10, 6));
+    let short = plan(Rect::new(0, 0, 140, 35), 4, true, 6).unwrap();
+    assert!(short.film_rows < 10 && short.film_rows >= 5, "{short:?}");
+    let shorter = plan(Rect::new(0, 0, 140, 31), 4, true, 6).unwrap();
     assert_eq!((shorter.film_rows, shorter.goal_rows), (0, 6));
     let words = plan(Rect::new(0, 0, 140, 24), 4, true, 6).unwrap();
     assert_eq!((words.film_rows, words.goal_rows), (0, 0));
-    for (p, rows) in [(tall, 60), (short, 33), (shorter, 30), (words, 24)] {
+    for (p, rows) in [(tall, 60), (short, 35), (shorter, 31), (words, 24)] {
         assert!(p.height(4) + 6 <= rows, "{p:?} in {rows}");
     }
 }
@@ -278,7 +280,7 @@ fn the_ticker_counts_laps_and_shows_what_is_left() {
         task: "ship the parser".into(),
     };
     let page = ticker(&race, 80);
-    for words in ["LOOP", "●", "L03", "/12", "04:23", "640K", "•", "·", "›"] {
+    for words in ["LOOP", "●", "L03", "/12", "04:23", "640K", "━", "┄", "◈"] {
         assert!(page.contains(words), "{words}\n{page}");
     }
     assert!(!page.contains("CLOCK") && !page.contains("FUEL"), "{page}");
@@ -297,7 +299,7 @@ fn the_ticker_counts_laps_and_shows_what_is_left() {
         page.contains("RL") && page.contains("R03") && page.contains('∞') && page.contains("❚❚"),
         "{page}"
     );
-    assert!(!page.contains('›'), "a paused road does not walk\n{page}");
+    assert!(!page.contains('◈'), "a paused road does not walk\n{page}");
 
     let done = Race {
         laps_done: 12,
@@ -306,7 +308,7 @@ fn the_ticker_counts_laps_and_shows_what_is_left() {
     };
     let page = ticker(&done, 80);
     assert!(
-        page.contains("✓") && page.contains("L12") && page.contains("▚▞"),
+        page.contains("✓") && page.contains("L12") && page.contains("✦"),
         "{page}"
     );
     assert_eq!(
@@ -435,7 +437,7 @@ mod window {
         );
         assert!(open.area.y >= 3, "room for the squire on the roof");
         assert_eq!(open.knight, Knight::Present);
-        assert_eq!(open.title, "Start a loop");
+        assert_eq!(open.title, "Autonomous Loop Console");
         assert_eq!(open.films.len(), 1, "text shade is ready before the art");
         let row = open.cursor.unwrap();
         let (col, span) = open.cursor_cols.unwrap();
@@ -467,7 +469,7 @@ mod window {
         let words: String = (fc..fc + fw)
             .map(|x| flag.buffer[(x, flag.cursor.unwrap())].symbol())
             .collect();
-        assert_eq!(words, "DROP THE FLAG");
+        assert_eq!(words, "LAUNCH LOOP");
         let mut on_laps = dialog.clone();
         on_laps.focus_next();
         let (launch, _) = card(root, &on_laps, None, Phase::Launch).unwrap();
@@ -599,5 +601,39 @@ mod window {
             "the profile racer is drawn"
         );
         assert_eq!(run.rgba[3], 0, "the racer's corner is clear");
+    }
+
+    #[test]
+    fn camelot_diorama_banner_renders_live_ambience_and_valid_frames() {
+        let f_idle_a = night_watch::render_banner_frame(960, 290, 0.32, false);
+        let f_idle_b = night_watch::render_banner_frame(960, 290, 0.72, false);
+        let f_launch = night_watch::render_banner_frame(960, 290, 0.55, true);
+        assert_eq!(f_idle_a.len(), 960 * 290 * 4);
+        assert_ne!(f_idle_a, f_idle_b, "ambient banner animates across phases");
+        assert_ne!(f_idle_a, f_launch, "launch banner shifts ambience palette");
+        if let Ok(dir) = std::env::var("ANGEL_DUMP_CAMELOT_PREVIEW") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            for (name, raw) in [
+                ("camelot-live-idle-a.png", &f_idle_a),
+                ("camelot-live-idle-b.png", &f_idle_b),
+                ("camelot-live-launch.png", &f_launch),
+            ] {
+                if let Some(img) = image::RgbaImage::from_raw(960, 290, raw.clone()) {
+                    let _ = img.save(dir.join(name));
+                }
+            }
+            if std::env::var("ANGEL_DUMP_CAMELOT_ALL").is_ok_and(|v| v == "1") {
+                let seq = dir.join("camelot-seq");
+                let _ = std::fs::remove_dir_all(&seq);
+                let _ = std::fs::create_dir_all(&seq);
+                for i in 0..32u32 {
+                    let raw = night_watch::render_banner_frame(960, 290, i as f32 / 32.0, false);
+                    if let Some(img) = image::RgbaImage::from_raw(960, 290, raw) {
+                        let _ = img.save(seq.join(format!("frame-{i:02}.png")));
+                    }
+                }
+            }
+        }
     }
 }

@@ -1369,7 +1369,44 @@ fn herald_names_the_place_the_deed_and_its_object() {
         told("shell", "cmd=ls -la target, timeout=30"),
         "♜ Running ls"
     );
-    assert_eq!(told("vision_look", "image"), "♜ Wielding vision look");
+    assert_eq!(told("vision_look", "image"), "☽ Inspecting image");
+    assert_eq!(
+        told("browser", "action=open, url=https://docs.rs/ratatui"),
+        "✉ Browsing docs.rs"
+    );
+    assert_eq!(
+        told("desktop", "action=screenshot"),
+        "☽ Observing desktop screenshot"
+    );
+    assert_eq!(told("code_mode", "script=..."), "⚒ Running code_mode batch");
+    assert_eq!(
+        classify_tool_activity("browser", "action=snapshot"),
+        ClassifiedActivity {
+            building: Building::Gatehouse,
+            activity: RealmActivity::Dispatch,
+        }
+    );
+    assert_eq!(
+        classify_tool_activity("shell", "rg loop_card cockpit/src"),
+        ClassifiedActivity {
+            building: Building::Scriptorium,
+            activity: RealmActivity::Study,
+        }
+    );
+    assert_eq!(
+        classify_tool_activity("vision_look", "path=shot.png"),
+        ClassifiedActivity {
+            building: Building::Observatory,
+            activity: RealmActivity::Research,
+        }
+    );
+    assert_eq!(
+        classify_tool_activity("consult_model", "question=review"),
+        ClassifiedActivity {
+            building: Building::RoundTable,
+            activity: RealmActivity::Council,
+        }
+    );
     assert_eq!(told("list_dir", "path=."), "¶ Studying the workspace");
 
     let forged = herald("write_file", "path=src/lib.rs");

@@ -25,8 +25,16 @@ const MAX_COLS: u16 = 76;
 const MIN_COLS: u16 = 28;
 const MOST_PROMPT_ROWS: usize = 12;
 const BOX_TOP_ROWS: u16 = 3;
-const PICK_BG: Color = Color::Rgb(30, 33, 40);
+const PICK_BG: Color = crate::ui::hud::HUD_PICK_BG;
 const ANSWER_GAP: u16 = 4;
+
+fn decision_color(decision: Decision) -> Color {
+    match decision {
+        Decision::Approve => crate::ui::hud::HUD_VERIFIED,
+        Decision::ApproveAll => crate::ui::hud::HUD_GOLD,
+        Decision::Deny => crate::ui::hud::HUD_DANGER,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyOutcome {
@@ -208,7 +216,16 @@ pub(crate) fn compose(
             }
         }
         let shade = |style: Style| if chosen && !glass { style.bg(PICK_BG) } else { style };
-        let after_key = buffer.set_stringn(x, y, key, 1, shade(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))).0;
+        let key_color = decision_color(decision);
+        let after_key = buffer
+            .set_stringn(
+                x,
+                y,
+                key,
+                1,
+                shade(Style::new().fg(key_color).add_modifier(Modifier::BOLD)),
+            )
+            .0;
         let ink = if chosen {
             Style::new().fg(BRIGHT).add_modifier(Modifier::BOLD)
         } else {
@@ -371,7 +388,7 @@ pub(crate) fn paint_terminal(
     scope_label: Option<&str>,
     focus: usize,
 ) -> Vec<(Rect, Decision)> {
-    use super::setup_view::{offset, paint, paint_box};
+    use super::setup_view::{offset, paint};
     use ratatui::widgets::{Clear, Widget};
     if root.width == 0 || root.height == 0 {
         return Vec::new();
@@ -390,7 +407,13 @@ pub(crate) fn paint_terminal(
         return offset(composed.hits, root);
     };
     let composed = compose(prompt, scope_label, focus, area.width, root.height.saturating_sub(2), BOX_TOP_ROWS, false);
-    paint_box(buf, area, TITLE, &composed.buffer);
+    super::setup_view::paint_box_tinted(
+        buf,
+        area,
+        TITLE,
+        &composed.buffer,
+        crate::ui::hud::HUD_GOLD,
+    );
     offset(composed.hits, area)
 }
 

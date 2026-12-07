@@ -718,3 +718,53 @@ fn merged_assistant_keeps_thinking_blocks_first_on_anthropic_wire() {
     assert_eq!(asst[2]["type"], "text");
     assert_eq!(asst[3]["type"], "tool_use");
 }
+
+#[test]
+fn prepopulated_tool_use_input_and_thinking_capture_append_preserve_payload() {
+    let mut state = StreamTranslator::new(Flavor::Anthropic);
+    let start_thinking = json!({
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {"type": "thinking", "thinking": ""}
+    });
+    assert!(state.line(&format!("data: {start_thinking}")).is_none());
+    for chunk in ["step 1; ", "step 2; ", "step 3"] {
+        let delta = json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": chunk}
+        });
+        assert!(state.line(&format!("data: {delta}")).is_some());
+    }
+    let sig = json!({
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {"type": "signature_delta", "signature": "EsigFinal=="}
+    });
+    assert!(state.line(&format!("data: {sig}")).is_none());
+
+    // Pre-populated tool_use.input on content_block_start must not be dropped or overwritten with {}.
+    let start_tool = json!({
+        "type": "content_block_start",
+        "index": 1,
+        "content_block": {
+            "type": "tool_use",
+            "id": "toolu_prepop",
+            "name": "read_file",
+            "input": {"path": "src/lib.rs"}
+        }
+    });
+    let frame = state
+        .line(&format!("data: {start_tool}"))
+        .expect("tool_use start emits frame");
+    assert!(frame.contains("src/lib.rs"), "pre-populated input lost: {frame}");
+    let stop_tool = json!({"type": "content_block_stop", "index": 1});
+    assert!(
+        state.line(&format!("data: {stop_tool}")).is_none(),
+        "stop must not append fallback {{}} after pre-populated input"
+    );
+
+    let signed_json = state.take_replay().expect("signed thinking captured");
+    assert!(signed_json.contains("step 1; step 2; step 3"), "{signed_json}");
+    assert!(signed_json.contains("EsigFinal=="), "{signed_json}");
+}

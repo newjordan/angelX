@@ -458,7 +458,18 @@ impl StreamAccumulator {
                 let mut contributed = false;
                 const MAX_STREAM_TOOL_CALLS: usize = 1024;
                 for tc in tcs {
-                    let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let incoming_id = tc.get("id").and_then(|v| v.as_str()).filter(|id| !id.is_empty());
+                    let idx = match tc.get("index").and_then(|v| v.as_u64()) {
+                        Some(idx) => idx as usize,
+                        None => match incoming_id {
+                            Some(id) => self
+                                .tool_calls
+                                .iter()
+                                .position(|slot| slot.id == id)
+                                .unwrap_or(self.tool_calls.len()),
+                            None => self.tool_calls.len().saturating_sub(1),
+                        },
+                    };
                     if idx >= MAX_STREAM_TOOL_CALLS {
                         continue;
                     }
@@ -466,9 +477,7 @@ impl StreamAccumulator {
                         self.tool_calls.push(PartialToolCall::default());
                     }
                     let slot = &mut self.tool_calls[idx];
-                    if let Some(id) = tc.get("id").and_then(|v| v.as_str())
-                        && !id.is_empty()
-                    {
+                    if let Some(id) = incoming_id {
                         contributed |= slot.id.is_empty();
                         slot.id = id.to_string();
                     }

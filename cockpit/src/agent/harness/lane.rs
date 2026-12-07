@@ -130,6 +130,15 @@ impl SubcallDepthGuard {
         });
         Self { prev }
     }
+
+    pub(crate) fn inherit(depth: usize) -> Self {
+        let prev = SUBCALL_DEPTH.with(|c| {
+            let cur = c.get();
+            c.set(depth);
+            cur
+        });
+        Self { prev }
+    }
 }
 
 impl Drop for SubcallDepthGuard {

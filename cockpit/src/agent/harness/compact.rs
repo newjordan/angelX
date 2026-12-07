@@ -225,6 +225,35 @@ pub(crate) fn protected_tool_result_indices(
     }
 
     let mut protected = std::collections::HashSet::new();
+    // Protect any earlier tool result referenced by an active forward-dedup
+    // stub (`earlier_call=<id>`) so aging never evicts the sole live copy.
+    let mut referenced_ids = std::collections::HashSet::new();
+    for msg in history {
+        if msg.role == ChatRole::Tool && msg.content.contains(TOOL_DUPLICATE_MARK) {
+            for part in msg.content.split("earlier_call=").skip(1) {
+                let id = part
+                    .split(|c: char| c.is_whitespace() || matches!(c, ']' | ';' | ',' | ')'))
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !id.is_empty() {
+                    referenced_ids.insert(id.to_string());
+                }
+            }
+        }
+    }
+    if !referenced_ids.is_empty() {
+        for (index, msg) in history.iter().enumerate() {
+            if msg.role == ChatRole::Tool
+                && msg
+                    .tool_call_id
+                    .as_deref()
+                    .is_some_and(|id| referenced_ids.contains(id))
+            {
+                protected.insert(index);
+            }
+        }
+    }
     let mut skills = std::collections::HashSet::new();
     let mut todo_kept = false;
     let mut handoff_kept = false;
@@ -678,6 +707,114 @@ pub(crate) fn maybe_dedupe_inspection_results(history: &mut [ChatMsg]) -> Inspec
     }
     let min_bytes = env_usize("ANGEL_TOOL_RESULT_DEDUP_MIN_BYTES", 200);
     dedupe_identical_inspection_results(history, min_bytes)
+}
+
+/// Cache-stable forward dedup: when a hop appends new tool results at
+/// `tail_start..`, collapse any newly appended read-only inspection whose
+/// payload is byte-identical to an earlier inspection in the same
+/// `effect_epoch` (no intervening mutating call). Because only entries at
+/// `>= tail_start` are rewritten, the provider's cached prefix `0..tail_start`
+/// stays 100% byte-identical while duplicate reads stop inflating context.
+pub(crate) fn maybe_dedupe_tail_inspection_results(
+    history: &mut [ChatMsg],
+    tail_start: usize,
+) -> InspectionDedup {
+    if !env_flag("ANGEL_TOOL_RESULT_DEDUP", true) || tail_start >= history.len() {
+        return InspectionDedup::default();
+    }
+    let min_bytes = env_usize("ANGEL_TOOL_RESULT_DEDUP_MIN_BYTES", 200);
+    dedupe_tail_inspection_results(history, tail_start, min_bytes)
+}
+
+pub(crate) fn dedupe_tail_inspection_results(
+    history: &mut [ChatMsg],
+    tail_start: usize,
+    min_bytes: usize,
+) -> InspectionDedup {
+    let mut pending: HashMap<String, (String, usize)> = HashMap::new();
+    let mut completed = Vec::<(usize, String, usize)>::new();
+    let mut effect_epoch = 0usize;
+
+    for (index, message) in history.iter().enumerate() {
+        if !message.tool_calls.is_empty() {
+            let identities = message
+                .tool_calls
+                .iter()
+                .map(|call| {
+                    inspection_identities(std::slice::from_ref(call))
+                        .into_iter()
+                        .next()
+                })
+                .collect::<Vec<_>>();
+            if identities.iter().any(Option::is_none) {
+                effect_epoch = effect_epoch.saturating_add(1);
+            }
+            for (call, identity) in message.tool_calls.iter().zip(identities) {
+                if let Some(identity) = identity {
+                    pending.insert(call.id.clone(), (identity, effect_epoch));
+                }
+            }
+        }
+        if message.role != ChatRole::Tool
+            || !message.attachments.is_empty()
+            || is_error_result(&message.content)
+            || message.content.starts_with("action capsule denied")
+        {
+            continue;
+        }
+        if let Some((identity, epoch)) = message
+            .tool_call_id
+            .as_deref()
+            .and_then(|call_id| pending.remove(call_id))
+        {
+            completed.push((index, identity, epoch));
+        }
+    }
+
+    let mut earliest = HashMap::<(usize, String, u64, usize), usize>::new();
+    let mut dedup = InspectionDedup::default();
+    for (index, identity, epoch) in completed {
+        let content = &history[index].content;
+        if content.len() < min_bytes
+            || content.contains(TOOL_AGED_MARK)
+            || content.contains(TOOL_DUPLICATE_MARK)
+        {
+            continue;
+        }
+        let body = tool_body(content);
+        let mut hasher = DefaultHasher::new();
+        body.hash(&mut hasher);
+        let key = (epoch, identity, hasher.finish(), body.len());
+        let Some(&earlier_index) = earliest.get(&key) else {
+            earliest.insert(key, index);
+            continue;
+        };
+        if index < tail_start {
+            // Never mutate the already-sent cached prefix.
+            continue;
+        }
+        if tool_body(&history[earlier_index].content) != body {
+            // Hash collision: fail closed by keeping both outputs intact.
+            continue;
+        }
+        let original_bytes = content.len();
+        let earlier_call = history[earlier_index]
+            .tool_call_id
+            .as_deref()
+            .unwrap_or("earlier call");
+        let receipt = format!(
+            "{TOOL_DUPLICATE_MARK} unchanged; original_bytes={original_bytes} earlier_call={earlier_call}]"
+        );
+        if receipt.len() >= original_bytes {
+            continue;
+        }
+        dedup.results = dedup.results.saturating_add(1);
+        dedup.bytes_saved = dedup
+            .bytes_saved
+            .saturating_add(original_bytes.saturating_sub(receipt.len()) as u64);
+        history[index].content = receipt.into();
+    }
+    dedup
 }
 
 /// Whether the serving club runs in **cache-stable** mode: the request prefix is
@@ -1423,7 +1560,6 @@ pub(crate) fn maybe_auto_recall(
     if registry.gauge.recall_key.load(Ordering::Relaxed) == key {
         return;
     }
-    remove_auto_recall_notes(history);
     let k = env_usize("ANGEL_AUTO_RECALL_K", DEFAULT_AUTO_RECALL_K).clamp(1, 50);
     // The palace search is a remote MCP round-trip that runs before hop 1 of
     // every submit; its transport timeout (ANGEL_MEMPALACE_TIMEOUT, 30s) is
@@ -1488,14 +1624,23 @@ pub(crate) fn maybe_auto_recall(
     };
     registry.gauge.recall_key.store(key, Ordering::Relaxed);
     // Bounded invalidation: the note lands just before the latest user message
-    // (this turn's fresh tail), not at the head of the conversation. The old
-    // index-1 insert re-keyed on every user turn, invalidating the provider's
-    // entire cached prefix each submit; here the prefix stays byte-identical
-    // and the note still precedes the question it primes.
-    let anchor = history
+    // (this turn's fresh tail), not at the head of the conversation. Keep any
+    // earlier turns' recall notes intact so the cached prefix stays
+    // byte-identical across submits; only replace an existing note already
+    // sitting immediately before this turn's user message.
+    let mut anchor = history
         .iter()
         .rposition(|m| m.role == ChatRole::User)
         .unwrap_or(history.len());
+    if let Some(prev) = anchor.checked_sub(1)
+        && history.get(prev).is_some_and(|m| {
+            matches!(m.role, ChatRole::System | ChatRole::Harness)
+                && m.content.starts_with(AUTO_RECALL_NOTE_PREFIX)
+        })
+    {
+        history.remove(prev);
+        anchor = prev;
+    }
     history.insert(anchor, ChatMsg::harness(note));
     let _ = events.send(TurnEvent::Notice(format!(
         "recalled {included} note(s) from long-term memory{}",
@@ -1639,13 +1784,26 @@ fn recalled_notes_mark(omitted: usize) -> String {
     )
 }
 
+fn is_auto_recall_note(m: &ChatMsg) -> bool {
+    matches!(m.role, ChatRole::System | ChatRole::Harness)
+        && m.content.starts_with(AUTO_RECALL_NOTE_PREFIX)
+}
+
 pub(crate) fn remove_auto_recall_notes(history: &mut Vec<ChatMsg>) -> bool {
     let before = history.len();
-    history.retain(|m| {
-        !(matches!(m.role, ChatRole::System | ChatRole::Harness)
-            && m.content.starts_with(AUTO_RECALL_NOTE_PREFIX))
-    });
+    history.retain(|m| !is_auto_recall_note(m));
     history.len() != before
+}
+
+/// Clear provider-specific Responses API replay blobs on messages after a
+/// history splice or prune so OpenAI Responses/Codex never sends orphaned
+/// encrypted replay items referencing removed earlier messages.
+pub(crate) fn clear_tail_responses_replay(history: &mut [ChatMsg], tail_start: usize) {
+    if let Some(tail) = history.get_mut(tail_start..) {
+        for msg in tail {
+            msg.responses_replay = None;
+        }
+    }
 }
 
 const TASK_ANCHOR_MAX_TOKENS: usize = 8_000;
@@ -1825,6 +1983,7 @@ pub(crate) fn bound_task_anchor(task: &str, max_bytes: usize) -> String {
 pub(crate) fn compaction_summary_window(window: &[ChatMsg]) -> Vec<ChatMsg> {
     window
         .iter()
+        .filter(|message| !is_auto_recall_note(message))
         .map(|message| {
             if message.role == ChatRole::User {
                 let label = if env_flag("ANGEL_BOOK_CUES", true) {
@@ -2116,23 +2275,22 @@ fn maybe_compact_measured(
     if budget == 0 || current_used <= budget {
         return (false, false);
     }
-    // Over budget → we're about to summarize the window. Strip any auto-recall note
-    // first: now that select_window folds a prior compaction note into the window,
-    // a recall note sitting just after that old note would otherwise land inside
-    // the window and get baked into the durable summary. Recall is background
-    // reference (refreshed per turn by maybe_auto_recall), not summary material.
-    let rewritten = remove_auto_recall_notes(history);
+    // Do NOT strip auto-recall notes before compaction commits: if window
+    // selection, anti-thrash, or summarization bails out, mutating the prefix
+    // would bust the provider prompt cache for zero gain. `compaction_summary_window`
+    // filters recall notes out of the summarizer input, and we clean any
+    // surviving recall notes only once the splice actually lands.
     let Some((sys_end, window_end)) =
         select_compaction_window(history, keep_recent, keep_recent_tokens)
     else {
-        return (false, rewritten); // only preamble + protected tail, or too small to be worth it
+        return (false, false); // only preamble + protected tail, or too small to be worth it
     };
     // Anti-thrash: don't spend a summarizer call to reclaim a trivial slice. If the
     // compactable middle is a small fraction of the budget (e.g. a huge protected
     // tail keeps us over budget no matter what), skip until it actually grows.
     let yield_stats = reclaimable_window_stats(history, sys_end, window_end, budget);
     if !measured_compaction_yields_enough(yield_stats, budget, measured_used) {
-        return (false, rewritten);
+        return (false, false);
     }
     let _ = events.send(TurnEvent::Notice("compacting context…".to_string()));
     // Keep the dedicated summarizer's per-call ceiling independent of the much
@@ -2177,7 +2335,7 @@ fn maybe_compact_measured(
         budget,
         live,
     ) else {
-        return (false, rewritten); // best effort: leave history untouched on any failure
+        return (false, false); // best effort: leave history untouched on any failure
     };
     // Splice the inline note in place of the window first — that alone preserves
     // the turn's thread. Then persist the drawers *off-thread*: a slow or hung
@@ -2188,7 +2346,7 @@ fn maybe_compact_measured(
     let book_memory = book::continuity::compaction_memory(&history[sys_end..window_end]);
     let Ok(note) = park_compaction_window(&history[sys_end..window_end], &result.inline_note)
     else {
-        return (false, rewritten);
+        return (false, false);
     };
     let note = constraint_retention_note(
         note,
@@ -2207,9 +2365,8 @@ fn maybe_compact_measured(
     );
     let tail_start = sys_end + replacement.len();
     history.splice(sys_end..window_end, replacement);
-    for msg in &mut history[tail_start..] {
-        msg.responses_replay = None;
-    }
+    clear_tail_responses_replay(history, tail_start);
+    remove_auto_recall_notes(history);
     let done = if live && n > 0 {
         let store = Arc::clone(store);
         let drawers = result.drawers;
@@ -2345,7 +2502,6 @@ fn maybe_compact_for_turn_measured(
     if budget == 0 || current_used <= budget {
         return (false, rewritten);
     }
-    rewritten |= remove_auto_recall_notes(history);
     let Some((sys_end, window_end)) =
         select_compaction_window(history, keep_recent, keep_recent_tokens)
     else {
@@ -2408,9 +2564,8 @@ fn maybe_compact_for_turn_measured(
     );
     let tail_start = sys_end + replacement.len();
     history.splice(sys_end..window_end, replacement);
-    for msg in &mut history[tail_start..] {
-        msg.responses_replay = None;
-    }
+    clear_tail_responses_replay(history, tail_start);
+    remove_auto_recall_notes(history);
     let elapsed_ms = started.elapsed().as_millis();
     let done = if live && n > 0 {
         let store = Arc::clone(&registry.store);
@@ -2551,18 +2706,18 @@ pub(crate) fn compact_for_reservation_local(
             &task_anchors,
             &history[window_end..],
         );
-        history.splice(
-            sys_end..window_end,
-            compaction_replacement(
-                note,
-                task_anchors,
-                result.plan_snapshot,
-                result.handoff_snapshot,
-                turn_context_anchor,
-                recovery_context,
-                book_memory,
-            ),
+        let replacement = compaction_replacement(
+            note,
+            task_anchors,
+            result.plan_snapshot,
+            result.handoff_snapshot,
+            turn_context_anchor,
+            recovery_context,
+            book_memory,
         );
+        let tail_start = sys_end + replacement.len();
+        history.splice(sys_end..window_end, replacement);
+        clear_tail_responses_replay(history, tail_start);
         rewritten = true;
     }
 
@@ -2797,9 +2952,10 @@ pub(crate) fn maybe_start_bg_compact(
         return;
     };
     let summarizer_label = summarizer.label().to_string();
-    // Same pre-selection as the sync path (see maybe_compact for why a recall
-    // note must never bake into a durable summary).
-    remove_auto_recall_notes(history);
+    // Leave `history` byte-identical while the background summarizer runs so
+    // live hops keep their provider prompt cache intact; `compaction_summary_window`
+    // filters out auto-recall notes from the summarizer's snapshot, and
+    // `try_splice_bg_compact_measured` clears them only when the splice lands.
     let Some((sys_end, window_end)) =
         select_compaction_window(history, keep_recent, keep_recent_tokens)
     else {
@@ -2993,18 +3149,19 @@ fn try_splice_bg_compact_measured(
         &task_anchors,
         &history[start + bg.window.len()..],
     );
-    history.splice(
-        start..start + bg.window.len(),
-        compaction_replacement(
-            note,
-            task_anchors,
-            result.plan_snapshot,
-            result.handoff_snapshot,
-            turn_context_anchor,
-            recovery_context,
-            book_memory,
-        ),
+    let replacement = compaction_replacement(
+        note,
+        task_anchors,
+        result.plan_snapshot,
+        result.handoff_snapshot,
+        turn_context_anchor,
+        recovery_context,
+        book_memory,
     );
+    let tail_start = start + replacement.len();
+    history.splice(start..start + bg.window.len(), replacement);
+    clear_tail_responses_replay(history, tail_start);
+    remove_auto_recall_notes(history);
     let done = if registry.store.is_live() && n > 0 {
         let store = Arc::clone(&registry.store);
         let drawers = result.drawers;

@@ -626,7 +626,22 @@ fn render_tool_strip_at(frame: &mut Frame, app: &App, area: Rect, now: std::time
             spans.push(Span::styled(marker, state_style));
             spans.push(Span::styled(verb, panel_style()));
             spans.push(Span::styled(object, dim_panel_style()));
-            push_space_pad(&mut spans, row.padding, dim_panel_style());
+            let show_disclosure =
+                app.tool_strip.count() > 0 && row.stall.is_none() && row.padding >= 2;
+            let pad = if show_disclosure {
+                row.padding.saturating_sub(2)
+            } else {
+                row.padding
+            };
+            push_space_pad(&mut spans, pad, dim_panel_style());
+            if show_disclosure {
+                let chevron = if app.tool_strip.ledger_open() {
+                    "▾ "
+                } else {
+                    "▸ "
+                };
+                spans.push(Span::styled(chevron, dim_panel_style()));
+            }
             if !row.right.is_empty() {
                 spans.push(Span::styled(row.right.as_str(), verdict_style));
             }

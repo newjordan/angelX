@@ -1,7 +1,9 @@
 pub(crate) mod oversized;
 pub(crate) mod reflow;
 
-use crate::ui::hud::{HUD_BLUE, HUD_DIM, HUD_GOLD, HUD_PHOSPHOR, HUD_PURPLE};
+use crate::ui::hud::{
+    HUD_BLUE, HUD_DANGER, HUD_DIM, HUD_GOLD, HUD_PHOSPHOR, HUD_PURPLE, HUD_TEXT, HUD_VERIFIED,
+};
 use crate::ui::markdown;
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -14,9 +16,17 @@ const EMPTY_STYLE: Style = Style::new();
 const USER_TEXT_STYLE: Style = Style::new().fg(HUD_PHOSPHOR);
 const USER_TAG_STYLE: Style = Style::new().fg(HUD_PURPLE).add_modifier(Modifier::BOLD);
 const ANGEL_TAG_STYLE: Style = Style::new().fg(HUD_GOLD).add_modifier(Modifier::BOLD);
-const SYSTEM_TAG_STYLE: Style = Style::new().fg(Color::DarkGray);
+const SYSTEM_TAG_STYLE: Style = Style::new().fg(HUD_DIM);
 const SYSTEM_TEXT_STYLE: Style = Style::new().fg(HUD_DIM);
+const DIFF_HEADER_STYLE: Style = Style::new().fg(HUD_BLUE).add_modifier(Modifier::BOLD);
+const DIFF_HUNK_STYLE: Style = Style::new().fg(HUD_GOLD);
+const DIFF_ADD_STYLE: Style = Style::new().fg(HUD_VERIFIED);
+const DIFF_DEL_STYLE: Style = Style::new().fg(HUD_DANGER);
 const ACTIVITY_STYLE: Style = Style::new().fg(HUD_DIM);
+const ACTIVITY_TOOL_STYLE: Style = Style::new().fg(HUD_BLUE);
+const ACTIVITY_PASS_STYLE: Style = Style::new().fg(HUD_VERIFIED);
+const ACTIVITY_FAIL_STYLE: Style = Style::new().fg(HUD_DANGER);
+const ACTIVITY_META_STYLE: Style = Style::new().fg(HUD_TEXT);
 const GAUGE_LOW_FILL: Style = Style::new()
     .fg(crate::ui::hud::HUD_TEXT)
     .bg(Color::Rgb(31, 58, 79));
@@ -339,13 +349,7 @@ fn append_message_lines<'a>(
             ensure_trailing_blank(lines);
         }
         Role::System => {
-            append_plain_message_lines(
-                lines,
-                &message.text,
-                tag,
-                tag_style,
-                Some(SYSTEM_TEXT_STYLE),
-            );
+            append_system_message_lines(lines, &message.text, tag, tag_style);
         }
         Role::Activity => {
             for line in message.text.lines() {
@@ -359,11 +363,84 @@ fn append_message_lines<'a>(
     }
 }
 
+fn system_line_style(line: &str, in_diff: bool) -> Style {
+    if in_diff {
+        if line.starts_with("diff --git ")
+            || line.starts_with("+++ ")
+            || line.starts_with("--- ")
+            || line.starts_with("index ")
+        {
+            return DIFF_HEADER_STYLE;
+        }
+        if line.starts_with("@@ ") {
+            return DIFF_HUNK_STYLE;
+        }
+        if line.starts_with('+') && !line.starts_with("+++") {
+            return DIFF_ADD_STYLE;
+        }
+        if line.starts_with('-') && !line.starts_with("---") {
+            return DIFF_DEL_STYLE;
+        }
+    }
+    SYSTEM_TEXT_STYLE
+}
+
+fn looks_like_unified_diff(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.starts_with("diff --git ")
+            || line.starts_with("@@ ")
+            || line.starts_with("+++ ")
+            || line.starts_with("--- ")
+    })
+}
+
+fn append_system_message_lines<'a>(
+    lines: &mut Vec<Line<'a>>,
+    text: &'a str,
+    tag: &'static str,
+    tag_style: Style,
+) {
+    let in_diff = looks_like_unified_diff(text);
+    if !in_diff {
+        append_plain_message_lines(lines, text, tag, tag_style, Some(SYSTEM_TEXT_STYLE));
+        return;
+    }
+    let mut split = text.split('\n');
+    let first = split.next().unwrap_or("");
+    let first_style = system_line_style(first, true);
+    if tag.is_empty() {
+        lines.push(Line::from(Span::styled(first, first_style)));
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled(tag, tag_style),
+            Span::styled(first, first_style),
+        ]));
+    }
+    for line in split {
+        lines.push(Line::from(Span::styled(line, system_line_style(line, true))));
+    }
+}
+
 fn activity_line<'a>(line: &'a str) -> Line<'a> {
     let Some(count) = crate::ui::views::turn_event_view::activity_gauge_count(line) else {
+        let style = if line.starts_with("⚠")
+            || line.contains(" failed")
+            || line.contains(" error")
+            || line.starts_with("✗")
+        {
+            ACTIVITY_FAIL_STYLE
+        } else if line.starts_with("✓") || line.starts_with("✔") {
+            ACTIVITY_PASS_STYLE
+        } else if line.starts_with("⚙") || line.starts_with("⚒") {
+            ACTIVITY_TOOL_STYLE
+        } else if line.starts_with("── ") {
+            ACTIVITY_META_STYLE
+        } else {
+            ACTIVITY_STYLE
+        };
         return Line::from(vec![
             Span::styled("  ", EMPTY_STYLE),
-            Span::styled(line, ACTIVITY_STYLE),
+            Span::styled(line, style),
         ]);
     };
     let fill_style = if count >= GAUGE_HOT_AT {

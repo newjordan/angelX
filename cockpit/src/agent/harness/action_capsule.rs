@@ -53,7 +53,11 @@ pub(crate) fn parallel_allowed(
     boundary: &WorkspaceBoundary,
     calls: &[ToolCall],
 ) -> bool {
-    !mode.needs_approval() && batch_parallelizable_in(boundary, calls)
+    let approval_free = !mode.needs_approval()
+        || calls
+            .iter()
+            .all(|call| ActionPreview::from_call(call).is_none());
+    approval_free && batch_parallelizable_in(boundary, calls)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

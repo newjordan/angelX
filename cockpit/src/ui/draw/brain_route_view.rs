@@ -111,7 +111,7 @@ pub(super) fn render_agent_control_menu(frame: &mut Frame, app: &mut App) {
         visible as u16 + chrome_rows,
     );
     app.agent_menu_area = Some(area);
-    let background = Color::Rgb(2, 7, 12);
+    let background = crate::ui::hud::HUD_MODAL_BG;
     let kind_title = match menu.kind {
         AgentMenuKind::Model => "MODEL",
         AgentMenuKind::Thinking => "THINK",
@@ -148,11 +148,7 @@ pub(super) fn render_agent_control_menu(frame: &mut Frame, app: &mut App) {
         ),
         (None, None) => format!(" Brain Route · {kind_title} "),
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(HUD_BLUE_BORDER_STYLE)
-        .style(Style::new().fg(HUD_BLUE).bg(background));
+    let block = crate::ui::hud::hud_modal_block(title);
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -272,11 +268,11 @@ pub(super) fn render_agent_control_menu(frame: &mut Frame, app: &mut App) {
             match pressure {
                 ContextPressure::Normal => Style::new().fg(HUD_BLUE).bg(background),
                 ContextPressure::Warning(_) => Style::new()
-                    .fg(Color::Yellow)
+                    .fg(crate::ui::hud::HUD_GOLD)
                     .bg(background)
                     .add_modifier(Modifier::BOLD),
                 ContextPressure::Critical(_) => Style::new()
-                    .fg(Color::Red)
+                    .fg(crate::ui::hud::HUD_DANGER)
                     .bg(background)
                     .add_modifier(Modifier::BOLD),
             }
@@ -550,7 +546,7 @@ pub(super) fn render_agent_control_menu(frame: &mut Frame, app: &mut App) {
         };
         let detail_style = if confirming {
             Style::new()
-                .fg(Color::Red)
+                .fg(crate::ui::hud::HUD_DANGER)
                 .bg(background)
                 .add_modifier(Modifier::BOLD)
         } else {
@@ -587,14 +583,14 @@ pub(super) fn render_agent_control_menu(frame: &mut Frame, app: &mut App) {
         };
         let footer_style = if menu.confirm_target.is_some() {
             Style::new()
-                .fg(Color::Red)
+                .fg(crate::ui::hud::HUD_DANGER)
                 .bg(background)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::new().fg(HUD_DIM).bg(background)
         };
         frame.render_widget(
-            Paragraph::new(footer).style(footer_style),
+            Paragraph::new(truncate_control_value(footer, inner.width as usize)).style(footer_style),
             Rect::new(inner.x, footer_y, inner.width, 1),
         );
     }

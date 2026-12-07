@@ -5,7 +5,7 @@ pub(crate) mod background;
 
 mod classify;
 mod competition;
-mod dispatch;
+pub(crate) mod dispatch;
 mod effort_leg;
 mod number_sweep;
 mod provider_failure;
@@ -1470,6 +1470,7 @@ fn run_turn_tiered(
     let task_recon_context_bytes = preturn_code_mode.task_recon_context_bytes;
     let mut duplicate_inspection_results = 0usize;
     let mut duplicate_inspection_bytes_saved = 0u64;
+    let mut cache_lock_combo_stamped = false;
     let aged_inspection_results = std::cell::Cell::new(0usize);
     let aged_inspection_bytes_saved = std::cell::Cell::new(0u64);
     let deferred_rewrite_hops = std::cell::Cell::new(0usize);
@@ -2208,7 +2209,8 @@ fn run_turn_tiered(
             || hop_breakers
                 .iter()
                 .any(|b| matches!(*b, "compaction splice" | "history prune"));
-        let hist_tok = if history_rewritten {
+        let mut hist_tok = if history_rewritten {
+            clear_tail_responses_replay(history, 0);
             last_provider_input = None;
             hist_tokens.recompute(history)
         } else {
@@ -2237,9 +2239,10 @@ fn run_turn_tiered(
                     .saturating_add(aged.bytes_saved),
             );
             if aged.results > 0 || aged.excerpts_dropped > 0 {
+                clear_tail_responses_replay(history, 0);
                 hop_breakers.push("tool-aging boundary");
                 last_provider_input = None;
-                hist_tokens.recompute(history);
+                hist_tok = hist_tokens.recompute(history);
                 deferred_rewrite_hops.set(0);
             }
         }
@@ -2247,7 +2250,7 @@ fn run_turn_tiered(
             Some((reported, anchor_len)) if anchor_len <= history.len() => {
                 reported.saturating_add(estimate_tokens_without_replay(&history[anchor_len..]))
             }
-            _ => estimate_tokens(history) + estimate_tool_tokens(&defs),
+            _ => hist_tok.saturating_add(cached_tool_schema_tokens),
         };
         let over_budget_for_compaction =
             effective_budget > 0 && compaction_used > effective_budget;
@@ -2333,6 +2336,7 @@ fn run_turn_tiered(
                     duplicate_inspection_results.saturating_add(deduped.results);
                 duplicate_inspection_bytes_saved =
                     duplicate_inspection_bytes_saved.saturating_add(deduped.bytes_saved);
+                clear_tail_responses_replay(history, 0);
                 last_provider_input = None;
                 hist_tokens.recompute(history);
                 deferred_rewrite_hops.set(0);
@@ -2349,6 +2353,7 @@ fn run_turn_tiered(
             0
         };
         if context_fit > 0 {
+            clear_tail_responses_replay(history, 0);
             hop_breakers.push("context-fit trim");
             last_provider_input = None;
             hist_tokens.recompute(history);
@@ -3593,9 +3598,13 @@ fn run_turn_tiered(
                 observed_outcome!(TurnOutcome::answer(answer, hop), "answer");
             }
             crate::agent::club::ClubReply::Calls(mut calls) => {
-                if registry.has_tool("run_tests") {
-                    super::task_mode::append_test_after_write(&mut calls, hop);
-                }
+                let mut replay_mutated =
+                    infer_missing_str_replace_paths(&mut calls, history, registry.current_workspace());
+                let autotest_added = if registry.has_tool("run_tests") {
+                    super::task_mode::append_test_after_write(&mut calls, hop)
+                } else {
+                    false
+                };
                 let mut raised: Vec<book::Raise> = Vec::new();
                 cues.observe_calls(calls.iter().map(|call| call.name.as_str()));
                 if let Some(origin) = research_origin.as_deref() {
@@ -3604,6 +3613,7 @@ fn run_turn_tiered(
                             && let Some(args) = call.args.as_object_mut()
                         {
                             args.insert("_research_origin".into(), Value::String(origin.into()));
+                            replay_mutated = true;
                         }
                     }
                 }
@@ -3613,14 +3623,30 @@ fn run_turn_tiered(
                     .as_deref()
                     .is_some_and(|text| !text.trim().is_empty());
                 let silence_note = silence.observe(tool_content.as_deref(), &calls, reasoned);
-                let responses_replay = crate::agent::club::take_pending_responses_replay();
                 let repaired_call_ids = normalize_tool_call_ids(&mut calls, history, hop);
                 if repaired_call_ids > 0 {
+                    replay_mutated = true;
                     let _ = events.send(TurnEvent::Notice(format!(
                         "tool-call identity repair: normalized {repaired_call_ids}/{} blank, duplicate, or reused provider ID(s) on hop {hop}",
                         calls.len()
                     )));
                 }
+                let responses_replay =
+                    crate::agent::club::take_pending_responses_replay().and_then(|replay| {
+                        if replay_mutated {
+                            None
+                        } else if autotest_added {
+                            let added = calls.last()?;
+                            Some(replay.with_appended_call(
+                                history,
+                                &calls,
+                                tool_content.as_deref().unwrap_or(""),
+                                added,
+                            ))
+                        } else {
+                            Some(replay)
+                        }
+                    });
                 let hop_path_active = slot_watcher.hop_path_active(competition);
                 let (
                     mutation_this_hop,
@@ -3858,12 +3884,15 @@ fn run_turn_tiered(
                     sandbox_receipts.lock().unwrap()[index] = super::exec::sandbox_receipt();
                     (result, dispatch_elapsed, outcome)
                 };
-                let segments =
-                    if !hooks.is_empty() || parallel || action_capsule_mode.needs_approval() {
-                        Vec::new()
-                    } else {
-                        batch_segments_in(registry.workspace_boundary(), &calls)
-                    };
+                let segments = if !hooks.is_empty() || parallel {
+                    Vec::new()
+                } else {
+                    batch_segments_for_dispatch(
+                        action_capsule_mode,
+                        registry.workspace_boundary(),
+                        &calls,
+                    )
+                };
                 let segmented = segments.iter().any(|segment| segment.len() > 1);
                 crate::agent::turn::phase::mark("tool_dispatch");
                 let tool_wait_started = Instant::now();
@@ -3875,6 +3904,8 @@ fn run_turn_tiered(
                                 hooks,
                                 &calls,
                                 0,
+                                hop,
+                                deny_actions,
                                 events,
                                 dispatch_cancel,
                                 action_batch_ref,
@@ -3882,36 +3913,94 @@ fn run_turn_tiered(
                             )
                         } else if segmented {
                             let mut results = Vec::with_capacity(calls.len());
+                            let mut any_write_succeeded = false;
                             for segment in segments {
                                 if segment.len() > 1 {
-                                    results.extend(dispatch_parallel_segment(
+                                    let seg_calls = &calls[segment.clone()];
+                                    let seg_results = dispatch_parallel_segment(
                                         registry,
                                         hooks,
-                                        &calls[segment.clone()],
+                                        seg_calls,
                                         segment.start,
+                                        hop,
+                                        deny_actions,
                                         events,
                                         dispatch_cancel,
                                         action_batch_ref,
                                         &sandbox_receipts,
-                                    ));
+                                    );
+                                    if seg_calls.iter().zip(seg_results.iter()).any(|(call, out)| {
+                                        is_mutation_call(call)
+                                            && out.2.execution == ExecutionOutcome::Succeeded
+                                    }) {
+                                        any_write_succeeded = true;
+                                    }
+                                    results.extend(seg_results);
                                 } else {
                                     let index = segment.start;
-                                    results.push(dispatch_one(
-                                        index,
-                                        &calls[index],
-                                        dispatch_cancel,
-                                    ));
+                                    let call = &calls[index];
+                                    let out = if call.id.starts_with("call_autotest_")
+                                        && !any_write_succeeded
+                                    {
+                                        (
+                                            "skipped auto-test: no edit succeeded in this batch"
+                                                .to_string(),
+                                            Some(Duration::ZERO),
+                                            ToolOutcome {
+                                                execution: ExecutionOutcome::NotStarted,
+                                                verification: VerificationOutcome::NotApplicable,
+                                            },
+                                        )
+                                    } else {
+                                        dispatch_one(index, call, dispatch_cancel)
+                                    };
+                                    if is_mutation_call(call)
+                                        && out.2.execution == ExecutionOutcome::Succeeded
+                                    {
+                                        any_write_succeeded = true;
+                                    }
+                                    results.push(out);
                                 }
                             }
                             results
                         } else {
+                            let mut any_write_succeeded = false;
                             calls
                                 .iter()
                                 .enumerate()
-                                .map(|(index, call)| dispatch_one(index, call, dispatch_cancel))
+                                .map(|(index, call)| {
+                                    let out = if call.id.starts_with("call_autotest_")
+                                        && !any_write_succeeded
+                                    {
+                                        (
+                                            "skipped auto-test: no edit succeeded in this batch"
+                                                .to_string(),
+                                            Some(Duration::ZERO),
+                                            ToolOutcome {
+                                                execution: ExecutionOutcome::NotStarted,
+                                                verification: VerificationOutcome::NotApplicable,
+                                            },
+                                        )
+                                    } else {
+                                        dispatch_one(index, call, dispatch_cancel)
+                                    };
+                                    if is_mutation_call(call)
+                                        && out.2.execution == ExecutionOutcome::Succeeded
+                                    {
+                                        any_write_succeeded = true;
+                                    }
+                                    out
+                                })
                                 .collect()
                         }
                     });
+                if parallel || segmented {
+                    for (call, (_, elapsed, _)) in calls.iter().zip(results.iter()) {
+                        if let Some(elapsed) = elapsed {
+                            timing.note_tool_call(&call.name, *elapsed);
+                        }
+                    }
+                }
                 let dispatch_wall = tool_wait_started.elapsed();
                 let tool_shares = tool_wall_shares(
                     &results
@@ -3967,6 +4056,23 @@ fn run_turn_tiered(
                 let mut compactor: Option<Option<Arc<dyn Club>>> = None;
                 let mut overseer: Option<Option<Arc<dyn Club>>> = None;
                 let mut digesting = Vec::new();
+                let batch_tested_after: Vec<bool> = {
+                    let batch_calls = &history[call_history_index].tool_calls;
+                    (0..batch_calls.len())
+                        .map(|idx| {
+                            batch_calls[idx + 1..]
+                                .iter()
+                                .enumerate()
+                                .any(|(offset, next)| {
+                                    let outcome = results[idx + 1 + offset].2;
+                                    !matches!(
+                                        outcome.execution,
+                                        ExecutionOutcome::NotStarted | ExecutionOutcome::Denied
+                                    ) && is_unscoped_run_tests(next)
+                                })
+                        })
+                        .collect()
+                };
                 for (call_index, (result, dispatch_elapsed, tool_outcome)) in
                     results.into_iter().enumerate()
                 {
@@ -3983,7 +4089,9 @@ fn run_turn_tiered(
                             rollout_recorder: &mut rollout_recorder,
                             verification: &mut post_write_verification,
                         };
-                        let result = if tool_outcome.execution == ExecutionOutcome::Succeeded {
+                        let result = if tool_outcome.execution == ExecutionOutcome::Succeeded
+                            && !batch_tested_after[call_index]
+                        {
                             let (result, post_write) =
                                 with_turn_deadline_cancel(cancel, turn_deadline, |verify_cancel| {
                                     post_write_verdict(
@@ -3999,6 +4107,16 @@ fn run_turn_tiered(
                             raised.extend(post_write);
                             result
                         } else {
+                            if tool_outcome.execution == ExecutionOutcome::Succeeded {
+                                post_write_settle_only(
+                                    registry,
+                                    club,
+                                    call,
+                                    hop,
+                                    &result,
+                                    &mut observers,
+                                );
+                            }
                             result
                         };
                         (call.id.clone(), result)
@@ -4246,13 +4364,17 @@ fn run_turn_tiered(
                     if track_task_facts && succeeded && shell_runs_tests_anywhere(call) {
                         last_red_run = None;
                     }
-                    if !succeeded {
+                    if !succeeded && is_mutation_call(call) {
                         autotest_hop_failed = hop;
+                    }
+                    if is_mutation_call(call) {
+                        autotest_green = None;
                     }
                     if end_at_green
                         && succeeded
                         && autotest_hop_failed != hop
-                        && call.id.starts_with("call_autotest_")
+                        && (call.id.starts_with("call_autotest_")
+                            || (mutation_seen && is_unscoped_run_tests(call)))
                         && verification_outcome(call, &result) != Some(VerificationOutcome::Failed)
                     {
                         autotest_green = super::task_mode::full_green_line(&result);
@@ -4453,6 +4575,24 @@ fn run_turn_tiered(
                             String::new()
                         }
                     )));
+                }
+                if cache_stable {
+                    let tail_dedup =
+                        maybe_dedupe_tail_inspection_results(history, call_history_index + 1);
+                    duplicate_inspection_results =
+                        duplicate_inspection_results.saturating_add(tail_dedup.results);
+                    duplicate_inspection_bytes_saved =
+                        duplicate_inspection_bytes_saved.saturating_add(tail_dedup.bytes_saved);
+                    if tail_dedup.results > 0
+                        && !cache_lock_combo_stamped
+                        && env_flag("ANGEL_BOOK_CUES", true)
+                        && let Some(last) = history.last_mut()
+                    {
+                        cache_lock_combo_stamped = true;
+                        let stamp = super::book::d12345678_combos::CACHE_LOCK.cells();
+                        let updated = format!("{}\n{stamp}", last.content);
+                        last.content = updated.into();
+                    }
                 }
                 let last_tool_index = history.len() - 1;
                 timing.note_tool_batch(tool_wait_started.elapsed());
@@ -4953,6 +5093,213 @@ struct PostWriteObservers<'a> {
     verdicts: &'a mut crate::knowledge::cut::TurnVerdicts,
     rollout_recorder: &'a mut RolloutRecorder,
     verification: &'a mut crate::knowledge::cut::PostWriteVerification,
+}
+
+/// Recover `str_replace` calls where the model omitted `"path"` after
+/// repeatedly editing a single file in the same session: only fills `"path"`
+/// when `"old"` matches uniquely (exact count == 1) in exactly one recently
+fn is_unscoped_run_tests(call: &ToolCall) -> bool {
+    if call.name != "run_tests" {
+        return false;
+    }
+    call.args.as_object().is_none_or(|map| {
+        !map.iter().any(|(k, v)| {
+            matches!(k.as_str(), "args" | "filter" | "file" | "path" | "test")
+                && match v {
+                    Value::Null => false,
+                    Value::String(s) => !s.trim().is_empty(),
+                    Value::Array(arr) => !arr.is_empty(),
+                    _ => true,
+                }
+        })
+    })
+}
+
+fn post_write_settle_only(
+    registry: &ToolRegistry,
+    club: &dyn Club,
+    call: &ToolCall,
+    hop: usize,
+    result: &str,
+    observers: &mut PostWriteObservers<'_>,
+) {
+    if registry.external_evaluator_only
+        || is_error_result(result)
+        || result.starts_with("action capsule denied")
+    {
+        return;
+    }
+    let targets = crate::knowledge::cut::mutation_targets(&call.name, &call.args)
+        .into_iter()
+        .map(|target| {
+            crate::agent::harness::launch_relative_in_workspace(
+                registry.current_workspace(),
+                Path::new(&target),
+            )
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(target)
+        })
+        .collect::<Vec<_>>();
+    let mut seen = std::collections::HashSet::new();
+    for target in targets {
+        if !seen.insert(target.clone()) {
+            continue;
+        }
+        if let crate::knowledge::cut::Verify::Run(plan) =
+            crate::knowledge::cut::resolve_verify(registry.current_workspace(), &[target.clone()])
+        {
+            observers.verdicts.invalidate(&plan);
+        }
+        crate::knowledge::cut::settle(
+            &call.name,
+            &[target],
+            hop,
+            &club.resolved_route_identity(),
+            None,
+        );
+    }
+}
+
+/// edited workspace file.
+fn infer_missing_str_replace_paths(
+    calls: &mut [ToolCall],
+    history: &[ChatMsg],
+    workspace: &Path,
+) -> bool {
+    let needs_inference = calls.iter().any(|call| {
+        call.name == "str_replace"
+            && call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .is_none_or(|p| p.trim().is_empty())
+            && call
+                .args
+                .get("old")
+                .and_then(Value::as_str)
+                .is_some_and(|old| !old.is_empty())
+    });
+    if !needs_inference {
+        return false;
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    // Same-batch mutations earlier in `calls` are highest-signal candidates.
+    for prior in calls.iter() {
+        crate::knowledge::cut::for_each_mutation_target_path(&prior.name, &prior.args, |path| {
+            if !candidates.iter().any(|c| c == path) {
+                candidates.push(path.to_owned());
+            }
+            candidates.len() >= 8
+        });
+        if candidates.len() >= 8 {
+            break;
+        }
+    }
+    for msg in history.iter().rev() {
+        if msg.role != ChatRole::Assistant || candidates.len() >= 8 {
+            continue;
+        }
+        for prior in msg.tool_calls.iter().rev() {
+            crate::knowledge::cut::for_each_mutation_target_path(
+                &prior.name,
+                &prior.args,
+                |path| {
+                    if !candidates.iter().any(|c| c == path) {
+                        candidates.push(path.to_owned());
+                    }
+                    candidates.len() >= 8
+                },
+            );
+            if candidates.len() >= 8 {
+                break;
+            }
+        }
+    }
+    if candidates.len() < 8 {
+        for msg in history.iter().rev() {
+            if msg.role != ChatRole::Assistant || candidates.len() >= 8 {
+                continue;
+            }
+            for prior in msg.tool_calls.iter().rev() {
+                if prior.name == "read_file"
+                    && let Some(path) = prior
+                        .args
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                    && !candidates.iter().any(|c| c == path)
+                {
+                    candidates.push(path.to_owned());
+                    if candidates.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return false;
+    }
+    let mut loaded: Vec<(String, String)> = Vec::new();
+    for rel in candidates {
+        match crate::agent::harness::confined_read_limited(workspace, Path::new(&rel), 256 * 1024) {
+            Ok(Some(bytes)) => {
+                if let Ok(text) = String::from_utf8(bytes) {
+                    loaded.push((rel, text));
+                }
+            }
+            // Fail closed if any candidate exceeded the 256 KiB cap: dropping it
+            // could create a false-unique match on a smaller file.
+            Ok(None) => return false,
+            Err(_) => continue,
+        }
+    }
+    let mut inferred_any = false;
+    for call in calls.iter_mut() {
+        if call.name != "str_replace" {
+            continue;
+        }
+        let missing_path = call
+            .args
+            .get("path")
+            .and_then(Value::as_str)
+            .is_none_or(|p| p.trim().is_empty());
+        if !missing_path {
+            continue;
+        }
+        let Some(old) = call
+            .args
+            .get("old")
+            .and_then(Value::as_str)
+            .filter(|old| !old.is_empty())
+        else {
+            continue;
+        };
+        let mut matched: Option<&str> = None;
+        let mut ambiguous = false;
+        for (rel, text) in &loaded {
+            let count = text.matches(old).count();
+            if count == 1 {
+                if matched.is_some() {
+                    ambiguous = true;
+                    break;
+                }
+                matched = Some(rel.as_str());
+            } else if count > 1 {
+                ambiguous = true;
+                break;
+            }
+        }
+        if !ambiguous
+            && let Some(path) = matched
+            && let Some(obj) = call.args.as_object_mut()
+        {
+            obj.insert("path".to_string(), Value::String(path.to_string()));
+            inferred_any = true;
+        }
+    }
+    inferred_any
 }
 
 fn post_write_verdict(

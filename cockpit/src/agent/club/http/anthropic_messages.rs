@@ -111,16 +111,17 @@ impl ThinkingCapture {
     }
 
     fn append(&mut self, index: u64, key: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
         let Some(block) = self.blocks.get_mut(&index).and_then(Value::as_object_mut) else {
             return;
         };
-        let mut joined = block
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        joined.push_str(text);
-        block.insert(key.to_string(), json!(joined));
+        if let Some(Value::String(existing)) = block.get_mut(key) {
+            existing.push_str(text);
+        } else {
+            block.insert(key.to_string(), Value::String(text.to_string()));
+        }
     }
 
     pub(super) fn thinking(&mut self, index: u64, text: &str) {

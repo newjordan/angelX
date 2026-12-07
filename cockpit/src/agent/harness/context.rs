@@ -462,10 +462,14 @@ fn prune_history_measured(history: &mut Vec<ChatMsg>, max_msgs: usize) -> bool {
             cut = next_cut;
             continue;
         }
-        history.splice(
-            sys_end..cut,
-            anchors.into_iter().map(ChatMsg::user).chain(turn_context),
-        );
+        let replacement = anchors
+            .into_iter()
+            .map(ChatMsg::user)
+            .chain(turn_context)
+            .collect::<Vec<_>>();
+        let tail_start = sys_end + replacement.len();
+        history.splice(sys_end..cut, replacement);
+        super::compact::clear_tail_responses_replay(history, tail_start);
         break;
     }
     true

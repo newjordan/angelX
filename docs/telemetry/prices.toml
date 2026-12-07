@@ -87,6 +87,34 @@ billing_month = "2026-09"
 observed_month_tokens = "unknown"
 month_complete = false
 
+[[prices]]
+provider = "openai-codex"
+model = "gpt-6.2-sol"
+price_date = "2026-12-06"
+source = "operator: nominal subscription"
+confirmed = false
+kind = "flat_rate"
+monthly_fee_usd = 200.0
+accounting_rule = "amortised per token over the billing month's observed tokens (ChatGPT plan used by the codex lanes)"
+marginal_usd = 0
+billing_month = "2026-12"
+observed_month_tokens = "unknown"
+month_complete = false
+
+[[prices]]
+provider = "openai-codex"
+model = "gpt-6.2-astra"
+price_date = "2026-12-06"
+source = "operator: nominal subscription"
+confirmed = false
+kind = "flat_rate"
+monthly_fee_usd = 200.0
+accounting_rule = "amortised per token over the billing month's observed tokens (ChatGPT plan used by the codex lanes)"
+marginal_usd = 0
+billing_month = "2026-12"
+observed_month_tokens = "unknown"
+month_complete = false
+
 # Anthropic list prices (claude-api skill table, cached 2026-10-06). Thinking
 # bills as output; cache writes (1.25x input) are not modelled here.
 [[prices]]

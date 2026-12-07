@@ -733,6 +733,68 @@ fn inspection_dedup_env_has_an_executable_off_control() {
 }
 
 #[test]
+fn tail_dedup_collapses_repeated_reads_without_mutating_cached_prefix_and_respects_mutations() {
+    let body = "pub fn excalibur() -> u32 { 42 }\n".repeat(16);
+    let mut history = vec![ChatMsg::user("inspect twice, then edit, then inspect again")];
+    semantic_tool_hop(
+        &mut history,
+        "read-1",
+        "read_file",
+        serde_json::json!({"path": "src/lib.rs"}),
+        &body,
+    );
+    let cached_prefix_len = history.len();
+    let cached_prefix_before: Vec<String> = history[..cached_prefix_len]
+        .iter()
+        .map(|m| m.content.to_string())
+        .collect();
+
+    // Second identical read appended in the new tail: must collapse ONLY the tail.
+    semantic_tool_hop(
+        &mut history,
+        "read-2",
+        "read_file",
+        serde_json::json!({"path": "src/lib.rs"}),
+        &body,
+    );
+    let tail_start = cached_prefix_len + 1;
+    let first_dedup = dedupe_tail_inspection_results(&mut history, tail_start, 200);
+    assert_eq!(first_dedup.results, 1);
+    assert!(first_dedup.bytes_saved > 200);
+    // Cached prefix is 100% byte-identical!
+    let cached_prefix_after: Vec<String> = history[..cached_prefix_len]
+        .iter()
+        .map(|m| m.content.to_string())
+        .collect();
+    assert_eq!(cached_prefix_before, cached_prefix_after);
+    assert!(history.last().unwrap().content.contains(TOOL_DUPLICATE_MARK));
+    assert!(history.last().unwrap().content.contains("earlier_call=read-1"));
+
+    // After a mutating write_file, effect_epoch advances so re-reading the same
+    // bytes MUST NOT collapse!
+    let edit_hop = history.len();
+    semantic_tool_hop(
+        &mut history,
+        "edit-1",
+        "write_file",
+        serde_json::json!({"path": "src/lib.rs", "content": "x"}),
+        "ok",
+    );
+    let post_edit_tail = history.len() + 1;
+    semantic_tool_hop(
+        &mut history,
+        "read-3",
+        "read_file",
+        serde_json::json!({"path": "src/lib.rs"}),
+        &body,
+    );
+    let after_edit = dedupe_tail_inspection_results(&mut history, post_edit_tail, 200);
+    assert_eq!(after_edit, InspectionDedup::default());
+    assert_eq!(history.last().unwrap().content.as_ref(), body.as_str());
+    assert!(edit_hop < post_edit_tail);
+}
+
+#[test]
 fn age_tool_results_skips_small_outputs() {
     let mut history = tool_hop_history(8, "short result");
     assert_eq!(

@@ -533,6 +533,7 @@ pub(crate) fn task_engineering_contract() -> Option<String> {
     let mut contract = String::from(
         "## Engineering contract\n\
          - Strict spec fidelity: work strictly from the prompt and workspace files. Translate only operations and constants explicitly written in the repository code or user request. NEVER add unstated preprocessing, standardization, normalization, rescaling, offset/gain adjustments, wrappers, or fallback heuristics—neither in code nor in exported config/data files—and NEVER download external datasets to guess undocumented behavior. Do not infer unstated transforms or magic constants from weight statistics, output magnitudes, or higher confidence on a sample input (rescaling inputs arbitrarily sharpens confidence without proving a transform belongs in the pipeline); include a transform only if its formula or constants appear verbatim in the repo or instructions.\n\
+         - Self-contained engineering: solve algorithmic, debugging, and security tasks from first principles using the workspace files and standard libraries. Never search or fetch external solutions, upstream patches, security advisories, or benchmark test suites from the internet, and never install external specialized solver binaries via package managers to shortcut an algorithmic problem instead of implementing the logic in code.\n\
          - Literal contract & verification: before finishing, re-read every explicit requirement in the prompt (exact file paths, verbatim literal commands/directives/strings including any leading punctuation or sigils even if an interpreter treats them as optional, output formats, generalization beyond sample inputs, and quantitative tolerances), print your final deliverable file(s), and mechanically verify every line on disk against the prompt. When configuring standard tools or log/output formats without a prescribed custom syntax, use the tool's idiomatic standard space-separated format rather than inventing brackets or custom key=value wrappers. When using standard libraries or CLI tools to evaluate constrained metrics, verify against their standard default parameters unless the prompt explicitly specifies non-default flags, and when choosing deterministic parameters subject to numerical bounds or pairwise tolerances, optimize well inside the interior margin (minimizing pairwise discrepancies toward zero) rather than sitting near a threshold edge. Any script evaluated on unseen test inputs must generalize across scale, duration, and appearance variations and fall back cleanly to its best candidate estimate rather than aborting on brittle sample-tuned thresholds.\n\
          - Deliver-first & atomic replacement: check CPU/RAM limits before heavy jobs, keep exploratory tests and benchmarks short (seconds, not minutes), verify every explicit accuracy/correctness constraint before writing a candidate to its exact required target path early, and NEVER delete or overwrite a valid passing deliverable before a replacement run has finished and passed (write new candidates to a temp path and move atomically on success). Before launching a multi-minute build, simulation, or sampling run, validate syntax and output schema with a quick tiny smoke run (seconds); once a healthy full run starts cleanly, never kill and restart it late unless it has definitively failed or diverged. Stop iterating and finish as soon as all explicit requirements pass.",
     );
@@ -730,9 +731,12 @@ pub(crate) fn apply_small_workspace_route(workspace: &Path) {
 
 pub(crate) const TEST_AFTER_WRITE_ENV: &str = "ANGEL_TASK_TEST_AFTER_WRITE";
 
-pub(crate) fn append_test_after_write(calls: &mut Vec<crate::agent::club::ToolCall>, hop: usize) {
+pub(crate) fn append_test_after_write(
+    calls: &mut Vec<crate::agent::club::ToolCall>,
+    hop: usize,
+) -> bool {
     if !super::env_flag(TEST_AFTER_WRITE_ENV, false) {
-        return;
+        return false;
     }
     let is_write = |name: &str| {
         matches!(
@@ -743,14 +747,16 @@ pub(crate) fn append_test_after_write(calls: &mut Vec<crate::agent::club::ToolCa
     if calls.iter().any(|call| is_write(&call.name))
         && calls
             .iter()
-            .all(|call| is_write(&call.name) || call.name == "read_file")
+            .all(|call| is_write(&call.name) || super::footprint::is_parallel_safe(&call.name))
     {
         calls.push(crate::agent::club::ToolCall {
             id: format!("call_autotest_{hop}"),
             name: "run_tests".to_string(),
             args: serde_json::json!({}),
         });
+        return true;
     }
+    false
 }
 
 pub(crate) const END_AT_GREEN_ENV: &str = "ANGEL_TASK_END_AT_GREEN";
@@ -798,10 +804,10 @@ pub(crate) fn preread_small_workspace(
     registry: &super::ToolRegistry,
     workspace: &Path,
     history: &mut Vec<crate::agent::club::ChatMsg>,
-) {
+) -> bool {
     use crate::agent::club::{ChatMsg, ToolCall};
     if !super::env_flag(SMALL_WORKSPACE_PREREAD_ENV, false) {
-        return;
+        return false;
     }
     let root = workspace
         .canonicalize()
@@ -822,7 +828,7 @@ pub(crate) fn preread_small_workspace(
         }
         total += text.len();
         if total > SMALL_WORKSPACE_PREREAD_BYTES {
-            return;
+            return false;
         }
         let id = format!("call_preread_{}", calls.len());
         calls.push(ToolCall {
@@ -833,7 +839,7 @@ pub(crate) fn preread_small_workspace(
         results.push(ChatMsg::tool(id, text));
     }
     if calls.is_empty() {
-        return;
+        return false;
     }
     if super::env_flag(PREREAD_AS_CONTEXT_ENV, false) {
         let mut text = String::new();
@@ -845,10 +851,11 @@ pub(crate) fn preread_small_workspace(
             ));
         }
         history.push(ChatMsg::user(text.trim_end().to_string()));
-        return;
+        return true;
     }
     history.push(ChatMsg::assistant_calls_with_reasoning(calls, None));
     history.extend(results);
+    true
 }
 
 fn read_remaining_pages(registry: &super::ToolRegistry, path: &str, first: String) -> String {

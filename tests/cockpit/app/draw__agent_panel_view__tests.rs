@@ -183,6 +183,46 @@ fn blocked_approval_owns_the_bay_caption_and_sampler_precedence() {
 }
 
 #[test]
+fn active_tool_updates_bay_title_and_renders_computer_subsystem_radar() {
+    use crate::agent::harness::ToolEventId;
+    use crate::app::App;
+    use crate::tests::{TestEnvGuard, env_lock};
+    use crate::ui::viewer::Viewer;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let _lock = env_lock();
+    let _off = TestEnvGuard::unset("ANGEL_COMP_MODE");
+    let _turbo = TestEnvGuard::unset("ANGEL_TURBO");
+    let _backdrop = TestEnvGuard::unset("ANGEL_BACKDROP");
+    crate::drive::comp_mode::invalidate_cache();
+    crate::ui::surfaces::invalidate_backdrop_cache();
+
+    let mut app = App::preview(Viewer::static_preview());
+    app.tool_strip
+        .call_event(ToolEventId("t-net".into()), "browser", "action=open, url=https://docs.rs");
+    let mut terminal = Terminal::new(TestBackend::new(64, 18)).expect("test terminal");
+    terminal
+        .draw(|frame| render_agent_bay(frame, &mut app, frame.area()))
+        .expect("render agent bay");
+    let rendered = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(
+        rendered.contains("Browsing"),
+        "active browser tool should title the bay 'Browsing': {rendered}"
+    );
+    assert!(
+        !rendered.contains("◉ NET") && !rendered.contains("READ"),
+        "subsystem radar slop must stay out of the clean agent bay: {rendered}"
+    );
+}
+
+#[test]
 fn active_stage_has_a_visible_round_table_card() {
     use crate::app::App;
     use crate::tests::{TestEnvGuard, env_lock};
@@ -483,8 +523,8 @@ fn host_metrics_spans_keep_borrowed_idle_cow() {
         "header telemetry must span the Cow directly"
     );
     assert!(
-        prod.contains("Line::from(Span::raw(metrics))"),
-        "bay metrics must span the Cow directly"
+        !prod.contains("Line::from(Span::raw(metrics))"),
+        "idle agent bay body must stay uncluttered without host metrics dump"
     );
 }
 
@@ -858,4 +898,288 @@ fn write_council_panel_shots() {
             .unwrap();
         }
     }
+}
+
+#[test]
+fn pareto_ui_surfaces_render_cleanly_and_dump_when_requested() {
+    use crate::app::App;
+    use crate::ui::viewer::Viewer;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+    use ratatui::style::Color;
+    use ratatui::Terminal;
+
+    fn color_rgb(c: Color, default: [u8; 3]) -> [u8; 3] {
+        match c {
+            Color::Rgb(r, g, b) => [r, g, b],
+            Color::Black => [10, 12, 16],
+            Color::White => [232, 236, 240],
+            Color::Gray => [160, 170, 180],
+            Color::DarkGray => [100, 110, 120],
+            Color::Red | Color::LightRed => [225, 108, 108],
+            Color::Green | Color::LightGreen => [124, 210, 152],
+            Color::Yellow | Color::LightYellow => [238, 198, 112],
+            Color::Blue | Color::LightBlue => [104, 170, 235],
+            Color::Cyan | Color::LightCyan => [86, 224, 188],
+            Color::Magenta | Color::LightMagenta => [198, 146, 236],
+            _ => default,
+        }
+    }
+
+    fn dump_buf(name: &str, buf: &ratatui::buffer::Buffer) {
+        let Ok(dir) = std::env::var("ANGEL_PARETO_VISUAL_DUMP_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let area = buf.area;
+        let mut rows = Vec::with_capacity(area.height as usize);
+        for y in area.y..area.y + area.height {
+            let mut row = Vec::with_capacity(area.width as usize);
+            for x in area.x..area.x + area.width {
+                let cell = &buf[(x, y)];
+                let fg = color_rgb(cell.fg, [224, 226, 230]);
+                let bg = color_rgb(cell.bg, [12, 15, 22]);
+                let bold = cell.modifier.contains(ratatui::style::Modifier::BOLD);
+                let dim = cell.modifier.contains(ratatui::style::Modifier::DIM);
+                row.push(serde_json::json!([cell.symbol(), fg, bg, bold, dim]));
+            }
+            rows.push(row);
+        }
+        let payload = serde_json::json!({
+            "name": name,
+            "width": area.width,
+            "height": area.height,
+            "rows": rows,
+        });
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            serde_json::to_vec(&payload).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn buf_text(buf: &ratatui::buffer::Buffer) -> String {
+        let mut out = String::new();
+        for y in buf.area.y..buf.area.y + buf.area.height {
+            for x in buf.area.x..buf.area.x + buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    // 1. Autonomous Loop Console (/loop) + Running Orbital Watch Ticker
+    {
+        let mut terminal = Terminal::new(TestBackend::new(104, 34)).unwrap();
+        let dialog = crate::drive::loop_dialog::LoopLaunchDialog::new(
+            "harden cache-stable dispatch and verify every gate",
+            25,
+            false,
+        );
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                crate::ui::loop_card::render_terminal(f.buffer_mut(), area, &dialog);
+            })
+            .unwrap();
+        let text = buf_text(terminal.backend().buffer());
+        assert!(text.contains("ITERATIONS"), "missing ITERATIONS:\n{text}");
+        assert!(text.contains("TIME LIMIT"), "missing TIME LIMIT:\n{text}");
+        assert!(text.contains("TOKEN CAP"), "missing TOKEN CAP:\n{text}");
+        assert!(text.contains("LAUNCH LOOP"), "missing LAUNCH LOOP:\n{text}");
+        assert!(text.contains("Autonomous loop"), "missing envelope:\n{text}");
+        dump_buf("loop_console", terminal.backend().buffer());
+    }
+    {
+        let mut terminal = Terminal::new(TestBackend::new(104, 4)).unwrap();
+        let race = crate::ui::loop_card::Race {
+            laps_done: 7,
+            laps: 25,
+            clock: Some((3180, 3600)),
+            fuel: Some((816_000, 1_000_000)),
+            rolls: false,
+            paused: false,
+            complete: false,
+            task: "harden cache-stable dispatch and verify every gate".to_string(),
+        };
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                crate::ui::loop_card::render_terminal_ticker(
+                    f.buffer_mut(),
+                    area,
+                    &race,
+                    Some(0.38),
+                    0.35,
+                );
+            })
+            .unwrap();
+        let text = buf_text(terminal.backend().buffer());
+        assert!(text.contains("L08/25"), "missing iteration ratio:\n{text}");
+        dump_buf("loop_ticker", terminal.backend().buffer());
+    }
+
+    // 2. Action Approval Card (semantic emerald/gold/crimson)
+    {
+        let mut terminal = Terminal::new(TestBackend::new(92, 22)).unwrap();
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                crate::ui::views::approval_view::paint_terminal(
+                    f.buffer_mut(),
+                    area,
+                    "Write cockpit/src/agent/harness/compact.rs (+108 lines)\nAdd cache-safe tail inspection dedup",
+                    Some("allow write_file for this turn"),
+                    0,
+                );
+            })
+            .unwrap();
+        let text = buf_text(terminal.backend().buffer());
+        assert!(text.contains("Approval needed"), "missing title:\n{text}");
+        assert!(text.contains("Approve"), "missing Approve:\n{text}");
+        assert!(text.contains("Deny"), "missing Deny:\n{text}");
+        dump_buf("approval_card", terminal.backend().buffer());
+    }
+
+    // 3. Floating Slash Command Palette above Composer
+    {
+        let mut terminal = Terminal::new(TestBackend::new(96, 18)).unwrap();
+        terminal
+            .draw(|f| {
+                let composer_area = Rect::new(2, 13, 88, 4);
+                let block = crate::ui::hud::hud_block(" A> command ");
+                f.render_widget(
+                    ratatui::widgets::Paragraph::new("/lo").block(block),
+                    composer_area,
+                );
+                crate::ui::draw::render_slash_palette(f, composer_area, "/lo", 1);
+            })
+            .unwrap();
+        let text = buf_text(terminal.backend().buffer());
+        assert!(text.contains("Commands"), "missing palette title:\n{text}");
+        assert!(text.contains("/loop"), "missing /loop match:\n{text}");
+        assert!(text.contains("Tab complete"), "missing footer:\n{text}");
+        dump_buf("slash_palette", terminal.backend().buffer());
+    }
+
+    // 4. Agent Bay + Model's Computer Subsystem Radar (Online & Build states)
+    for (slug, tool_name, tool_arg, expected_lamp) in [
+        (
+            "agent_bay_online",
+            "web_fetch",
+            "https://docs.rs/ratatui",
+            "NET",
+        ),
+        (
+            "agent_bay_build",
+            "shell",
+            "cargo test --workspace",
+            "BUILD",
+        ),
+    ] {
+        let mut terminal = Terminal::new(TestBackend::new(48, 16)).unwrap();
+        let mut app = App::preview(Viewer::static_preview());
+        app.tool_strip.call_event(
+            crate::agent::harness::ToolEventId("visual-1".into()),
+            tool_name,
+            tool_arg,
+        );
+        terminal
+            .draw(|f| {
+                render_agent_bay(f, &mut app, f.area());
+            })
+            .unwrap();
+        let text = buf_text(terminal.backend().buffer());
+        assert!(
+            !text.contains(expected_lamp) && !text.contains("READ") && !text.contains("C>"),
+            "agent bay must stay clean without radar or host-metrics clutter in {slug}:\n{text}"
+        );
+        dump_buf(slug, terminal.backend().buffer());
+    }
+}
+
+#[test]
+fn interactive_slash_palette_moves_with_arrows_and_commits_on_tab() {
+    use crate::app::App;
+    use crate::ui::viewer::Viewer;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::preview(Viewer::static_preview());
+    for ch in "/lo".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(app.input, "/lo");
+    assert_eq!(app.slash_palette_cursor, None);
+
+    // Down selects row 1 (/loop), Tab commits /loop and clears cursor.
+    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.slash_palette_cursor, Some(1));
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input, "/loop");
+    assert_eq!(app.slash_palette_cursor, None);
+
+    // Typing resets palette selection cleanly.
+    app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert!(app.slash_palette_cursor.is_some());
+    app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(app.slash_palette_cursor, None);
+
+    // Pressing Enter on an incomplete prefix (`/st`) commits the highlighted row 0
+    // (`/status`) instead of sending literal `/st` to the model.
+    app.input.clear();
+    app.cursor = 0;
+    for ch in "/st".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(app.input, "/st");
+    let before_msgs = app.messages.len();
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        !app.messages[before_msgs..]
+            .iter()
+            .any(|m| m.text.as_ref() == "/st"),
+        "incomplete /st must commit the palette row rather than submitting literal /st as chat"
+    );
+}
+
+#[test]
+fn semantic_diff_transcript_and_palette_count_render_cleanly() {
+    use crate::ui::hud::{HUD_BLUE, HUD_DANGER, HUD_GOLD, HUD_VERIFIED};
+    use crate::ui::transcript::{Message, Role};
+
+    let diff_msg = Message::new(
+        Role::System,
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n-let slow = true;\n+let fast = true;\n context",
+    );
+    let msgs = [diff_msg];
+    let mut renders = Vec::new();
+    let lines = crate::ui::transcript::lines(&msgs, "", false, 80, &mut renders);
+    assert_eq!(lines[0].spans[1].style.fg, Some(HUD_BLUE));
+    assert_eq!(lines[3].spans[0].style.fg, Some(HUD_GOLD));
+    assert_eq!(lines[4].spans[0].style.fg, Some(HUD_DANGER));
+    assert_eq!(lines[5].spans[0].style.fg, Some(HUD_VERIFIED));
+
+    // Bare `/` palette shows total match count `(6 of N)` in title.
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+    let mut terminal = Terminal::new(TestBackend::new(100, 18)).unwrap();
+    terminal
+        .draw(|f| {
+            let composer = Rect::new(2, 14, 72, 3);
+            crate::ui::draw::render_slash_palette(f, composer, "/", 0);
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            text.push_str(buf[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    assert!(
+        text.contains("Commands (6 of "),
+        "expected truncated match count in palette title:\n{text}"
+    );
 }

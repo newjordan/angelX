@@ -385,3 +385,76 @@ fn observe_keeps_disjoint_write_parallelism_but_approve_serializes_modals() {
         &calls
     ));
 }
+
+#[test]
+fn approve_mode_parallelizes_read_only_batches_and_segments_around_writes() {
+    let boundary = WorkspaceBoundary::new(Path::new("."));
+    let read_batch = vec![
+        call("read_file", serde_json::json!({"path":"a.rs"})),
+        call("web_fetch", serde_json::json!({"url":"https://example.com"})),
+        call(
+            "http_request",
+            serde_json::json!({"method":"GET","url":"https://example.com/api"}),
+        ),
+        call("self_map", serde_json::json!({})),
+        call("browser", serde_json::json!({"action":"snapshot"})),
+        call("desktop", serde_json::json!({"action":"windows"})),
+    ];
+    assert!(
+        parallel_allowed(ActionCapsuleMode::Approve, &boundary, &read_batch),
+        "pure approval-free read batches carry zero modals and must parallelize in Approve mode"
+    );
+
+    // Pure read-only shell inspections still require approval in Approve mode,
+    // while parallelizing freely in Observe/Off modes.
+    let shell_reads = vec![
+        call("shell", serde_json::json!({"cmd":"rg foo src"})),
+        call("read_file", serde_json::json!({"path":"a.rs"})),
+    ];
+    assert!(!parallel_allowed(
+        ActionCapsuleMode::Approve,
+        &boundary,
+        &shell_reads
+    ));
+    assert!(parallel_allowed(
+        ActionCapsuleMode::Observe,
+        &boundary,
+        &shell_reads
+    ));
+
+    // Mutating HTTP POST must still serialize in Approve mode.
+    let mutating_http = vec![
+        call("read_file", serde_json::json!({"path":"a.rs"})),
+        call(
+            "http_request",
+            serde_json::json!({"method":"POST","url":"https://example.com/api"}),
+        ),
+    ];
+    assert!(!parallel_allowed(
+        ActionCapsuleMode::Approve,
+        &boundary,
+        &mutating_http
+    ));
+
+    // Mixed batch: [read, read, write, write, read, read] ->
+    // read bursts parallelize while writes serialize in Approve mode.
+    let mixed = vec![
+        call("read_file", serde_json::json!({"path":"a.rs"})),
+        call("grep", serde_json::json!({"pattern":"foo"})),
+        call(
+            "write_file",
+            serde_json::json!({"path":"c.rs","content":"1"}),
+        ),
+        call(
+            "write_file",
+            serde_json::json!({"path":"d.rs","content":"2"}),
+        ),
+        call("web_fetch", serde_json::json!({"url":"https://a.example"})),
+        call("web_fetch", serde_json::json!({"url":"https://b.example"})),
+    ];
+    assert_eq!(
+        batch_segments_for_dispatch(ActionCapsuleMode::Approve, &boundary, &mixed),
+        vec![0..2, 2..3, 3..4, 4..6],
+        "Approve mode must parallelize read-only bursts before and after serialized writes"
+    );
+}

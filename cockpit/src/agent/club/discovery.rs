@@ -583,23 +583,31 @@ pub(crate) fn optional_openrouter_http_clubs() -> Vec<(String, Arc<dyn Club>, Ar
 }
 
 fn openai_gpt6_family(model: &str) -> Option<&'static str> {
-    ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna"]
-        .into_iter()
-        .find(|base| {
-            model == *base
-                || model
-                    .strip_prefix(&format!("{base}-"))
-                    .is_some_and(|suffix| {
-                        suffix.len() == 10
-                            && suffix.bytes().enumerate().all(|(i, ch)| {
-                                if i == 4 || i == 7 {
-                                    ch == b'-'
-                                } else {
-                                    ch.is_ascii_digit()
-                                }
-                            })
-                    })
-        })
+    [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+    ]
+    .into_iter()
+    .find(|base| {
+        model == *base
+            || model
+                .strip_prefix(&format!("{base}-"))
+                .is_some_and(|suffix| {
+                    suffix.len() == 10
+                        && suffix.bytes().enumerate().all(|(i, ch)| {
+                            if i == 4 || i == 7 {
+                                ch == b'-'
+                            } else {
+                                ch.is_ascii_digit()
+                            }
+                        })
+                })
+    })
 }
 
 pub(crate) fn openai_api_uses_responses(
@@ -666,10 +674,36 @@ pub(crate) fn optional_openai_api_for_launch(
             Arc::new(AtomicBool::new(true)),
         ));
     }
-    let levels = if openai_gpt6_family(&model) == Some("gpt-6-astra") {
+    let family = openai_gpt6_family(&model);
+    let rejects_none_effort = matches!(
+        family,
+        Some("gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6-astra")
+    );
+    let levels = if rejects_none_effort {
         vec!["low", "medium", "high", "xhigh", "max"]
     } else {
         vec!["none", "low", "medium", "high", "xhigh", "max"]
+    };
+    let is_gpt6_latest = matches!(
+        family,
+        Some("gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6.1-sol" | "gpt-6.1-terra")
+    );
+    let api_verbosity = env_first(&["ANGEL_OPENAI_VERBOSITY"])
+        .or_else(|| is_gpt6_latest.then(|| "low".to_string()));
+    let api_service_tier = env_first(&["ANGEL_OPENAI_SERVICE_TIER"]);
+    let api_context_window = match family {
+        Some("gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6.1-terra") => Some(500_000),
+        Some("gpt-6.2-astra" | "gpt-6-astra" | "gpt-6-sol" | "gpt-6-luna") => Some(272_000),
+        _ => None,
+    };
+    let api_metadata = RouteMetadata {
+        context_window: api_context_window,
+        input_modalities: if family.is_some() {
+            vec!["text".to_string(), "image".to_string()]
+        } else {
+            Vec::new()
+        },
+        ..RouteMetadata::default()
     };
     let club = crate::agent::openai_codex::CodexClub::api_key_seat(
         "openai-api",
@@ -678,9 +712,19 @@ pub(crate) fn optional_openai_api_for_launch(
         key,
         None,
         levels.into_iter().map(str::to_string).collect(),
-        RouteMetadata::default(),
+        api_metadata,
     )
     .with_openai_api_controls(selection.err())
+    .with_prompt_cache_key_enabled(crate::agent::harness::env_flag(
+        "ANGEL_OPENAI_PROMPT_CACHE_KEY",
+        true,
+    ))
+    .with_reasoning_replay(crate::agent::harness::env_flag("ANGEL_OPENAI_REPLAY", true))
+    .with_reasoning_summary(crate::agent::openai_codex::configured_openai_reasoning_summary())
+    .with_verbosity(api_verbosity)
+    .with_service_tier(api_service_tier)
+    .with_image_detail_original(is_gpt6_latest)
+    .with_effective_context_window_percent(is_gpt6_latest.then_some(95))
     .sota_tuned();
     let club = if model_cli {
         club.with_cli_model()

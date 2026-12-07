@@ -29,6 +29,9 @@
 //!   lives on 8-dot shelves: ⡞ ⢞ ⣞ (dots 7, 8 and 7+8 on ⠞) and ⡯ (dot 7 on ⠯).
 //!   A library: nothing in it is sent to a seat until a driver is wired to it,
 //!   and one page is: an OpenAI seat stands on ⡞⠙⠓.
+//! - **Volume X, the combos ⣿:** compound multi-discipline chords (`⣿⠁`..`⣿⠓`)
+//!   that compose live book routes into single-stamp speed, precision, cache-lock,
+//!   and recovery plays.
 //!
 //! Volume I:
 //!
@@ -191,6 +194,7 @@ pub(crate) mod ch_edits;
 pub(crate) mod claude_seat;
 pub(crate) mod connect;
 pub(crate) mod continuity;
+pub(crate) mod d12345678_combos;
 pub(crate) mod d12467_sloptomizer;
 pub(crate) mod d23457_codex_sol;
 pub(crate) mod d2467_research;
@@ -464,7 +468,7 @@ impl From<&'static Sub> for ResolvedSub {
     }
 }
 
-pub(crate) const TOC: [&Primary; 53] = [
+pub(crate) const TOC: [&Primary; 54] = [
     &k_competition::PRIMARY,
     &l_loops::PRIMARY,
     &m_method::PRIMARY,
@@ -514,6 +518,7 @@ pub(crate) const TOC: [&Primary; 53] = [
     &k_competition::SHELF,
     &labyrinth_campaign::PRIMARY,
     &labyrinth_campaign::SHELF,
+    &d12345678_combos::PRIMARY,
     &d23457_codex_sol::PRIMARY,
     &d23457_codex_sol::SHELF_II,
     &d23457_codex_sol::SHELF_III,

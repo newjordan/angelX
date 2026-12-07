@@ -1132,9 +1132,120 @@ pub(crate) fn render_message_composer(frame: &mut Frame, app: &mut App, area: Re
         .style(panel_style())
         .block(block);
     frame.render_widget(input, area);
+    if cursor_position.is_some()
+        && app.tutor_draft.is_none()
+        && app.input.starts_with('/')
+        && cursor == app.input.chars().count()
+        && !app.input.chars().any(char::is_whitespace)
+    {
+        render_slash_palette(
+            frame,
+            area,
+            app.input.as_str(),
+            app.slash_palette_cursor.unwrap_or(0),
+        );
+    }
     if let Some(position) = cursor_position {
         frame.set_cursor_position(position);
     }
+}
+
+/// Floating slash-command palette anchored cleanly above the composer while
+/// typing a bare `/...` prefix. Uses the unified modal HUD palette and yields
+/// naturally to any higher z-order modal (setup, loop console, approval).
+pub(crate) fn render_slash_palette(
+    frame: &mut Frame,
+    composer_area: Rect,
+    input: &str,
+    selected_idx: usize,
+) {
+    use crate::ui::hud::{HUD_MODAL_BG, HUD_PICK_BG, HUD_TEXT, hud_modal_block};
+    let entries = crate::ui::input::slash_palette_entries(input, 6);
+    if entries.is_empty() || composer_area.width < 40 || composer_area.y < 8 {
+        return;
+    }
+    let max_rows = (composer_area.y.saturating_sub(4) as usize).min(entries.len());
+    if max_rows == 0 {
+        return;
+    }
+    let height = (max_rows + 3) as u16; // borders + rows + footer hint
+    let width = composer_area.width.min(72);
+    let popup = Rect {
+        x: composer_area.x,
+        y: composer_area.y.saturating_sub(height),
+        width,
+        height,
+    };
+    let inner_w = width.saturating_sub(2) as usize;
+    let total_matches = crate::ui::input::slash_command_matches(input).len();
+    let typed = input.trim_start_matches('/');
+    let count_suffix = if total_matches > max_rows {
+        format!(" ({max_rows} of {total_matches})")
+    } else {
+        String::new()
+    };
+    let title = if typed.is_empty() {
+        format!(" Commands{count_suffix} ")
+    } else {
+        format!(" Commands · /{typed}{count_suffix} ")
+    };
+    let cmd_col = entries[..max_rows]
+        .iter()
+        .map(|(name, _)| name.len() + 2)
+        .max()
+        .unwrap_or(10)
+        .clamp(10, 18);
+    let selected_row = selected_idx.min(max_rows.saturating_sub(1));
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(max_rows + 1);
+    for (idx, (name, desc)) in entries.into_iter().take(max_rows).enumerate() {
+        let selected = idx == selected_row;
+        let cmd_text = format!("/{name:<w$}", w = cmd_col.saturating_sub(1));
+        let prefix = if selected { " ▸ " } else { "   " };
+        let desc_budget = inner_w.saturating_sub(prefix.chars().count() + cmd_text.chars().count() + 1);
+        let desc_clipped: String = if desc.chars().count() > desc_budget && desc_budget > 1 {
+            format!("{}…", desc.chars().take(desc_budget - 1).collect::<String>())
+        } else {
+            desc.chars().take(desc_budget).collect()
+        };
+        let row_bg = if selected { HUD_PICK_BG } else { HUD_MODAL_BG };
+        let used = prefix.chars().count() + cmd_text.chars().count() + desc_clipped.chars().count();
+        let pad = " ".repeat(inner_w.saturating_sub(used));
+        lines.push(Line::from(vec![
+            Span::styled(
+                prefix,
+                Style::new()
+                    .fg(if selected { HUD_PHOSPHOR } else { HUD_DIM })
+                    .bg(row_bg)
+                    .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
+            ),
+            Span::styled(
+                cmd_text,
+                Style::new()
+                    .fg(if selected { HUD_TEXT } else { HUD_BLUE })
+                    .bg(row_bg)
+                    .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
+            ),
+            Span::styled(
+                format!("{desc_clipped}{pad}"),
+                Style::new().fg(HUD_DIM).bg(row_bg),
+            ),
+        ]));
+    }
+    let footer = " ↑↓ select · Tab complete · Enter run · /help all";
+    let footer_clipped: String = footer.chars().take(inner_w).collect();
+    let footer_pad = " ".repeat(inner_w.saturating_sub(footer_clipped.chars().count()));
+    lines.push(Line::from(Span::styled(
+        format!("{footer_clipped}{footer_pad}"),
+        Style::new().fg(HUD_DIM).bg(HUD_MODAL_BG),
+    )));
+    frame.render_widget(Clear, popup);
+    let block = hud_modal_block(title);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::new().fg(HUD_TEXT).bg(HUD_MODAL_BG))
+            .block(block),
+        popup,
+    );
 }
 
 /// Publish a caret only while the composer owns text input. Ratatui hides the
@@ -2058,11 +2169,7 @@ fn render_moa_model_picker(
         width,
         height,
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" Assign model · {slot_label} "))
-        .border_style(HUD_BLUE_BORDER_STYLE)
-        .style(panel_style());
+    let block = crate::ui::hud::hud_modal_block(format!(" Assign model · {slot_label} "));
     let inner = block.inner(popup);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
@@ -2134,7 +2241,11 @@ fn render_moa_model_picker(
         1,
     );
     frame.render_widget(
-        Paragraph::new("↑↓ route · Enter assign · Esc graph").style(Style::new().fg(HUD_DIM)),
+        Paragraph::new(truncate_control_value(
+            "↑↓ route · Enter assign · Esc back",
+            inner.width as usize,
+        ))
+        .style(Style::new().fg(HUD_DIM)),
         footer,
     );
 }
@@ -2205,11 +2316,7 @@ fn render_moa_effort_picker(
         width,
         height,
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" THINK · {slot_label} "))
-        .border_style(HUD_BLUE_BORDER_STYLE)
-        .style(panel_style());
+    let block = crate::ui::hud::hud_modal_block(format!(" THINK · {slot_label} "));
     let inner = block.inner(popup);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
@@ -2220,11 +2327,27 @@ fn render_moa_effort_picker(
     // Rows map onto picker option indices; the n/a note line on ladder-less
     // routes offsets them by 1 and is not clickable.
     let note_rows = usize::from(efforts.is_empty());
-    for (row, line) in lines.into_iter().take(visible).enumerate() {
+    let focused_line = selected_effort
+        .min(efforts.len())
+        .saturating_add(note_rows)
+        .min(lines.len().saturating_sub(1));
+    let start = focused_line
+        .saturating_sub(visible / 2)
+        .min(lines.len().saturating_sub(visible));
+    for (row, (line_index, line)) in lines
+        .into_iter()
+        .enumerate()
+        .skip(start)
+        .take(visible)
+        .enumerate()
+    {
         let row_area = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
         frame.render_widget(Paragraph::new(line), row_area);
-        if row >= note_rows {
-            world_buttons.push((row_area, WorldButton::StageFormationEffort(row - note_rows)));
+        if line_index >= note_rows {
+            world_buttons.push((
+                row_area,
+                WorldButton::StageFormationEffort(line_index - note_rows),
+            ));
         }
     }
     let footer = Rect::new(
@@ -2234,7 +2357,11 @@ fn render_moa_effort_picker(
         1,
     );
     frame.render_widget(
-        Paragraph::new("↑↓ level · Enter stage · Esc graph").style(Style::new().fg(HUD_DIM)),
+        Paragraph::new(truncate_control_value(
+            "↑↓ level · Enter stage · Esc back",
+            inner.width as usize,
+        ))
+        .style(Style::new().fg(HUD_DIM)),
         footer,
     );
 }
@@ -2266,11 +2393,7 @@ fn render_browser_picker(frame: &mut Frame, app: &mut App) {
         width,
         height,
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" BROWSER · choose ")
-        .border_style(HUD_BLUE_BORDER_STYLE)
-        .style(panel_style());
+    let block = crate::ui::hud::hud_modal_block(" BROWSER · choose ");
     let inner = block.inner(popup);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
@@ -2279,18 +2402,33 @@ fn render_browser_picker(frame: &mut Frame, app: &mut App) {
     }
     let intro = Rect::new(inner.x, inner.y, inner.width, 1);
     frame.render_widget(
-        Paragraph::new("Which browser should angel drive?  ● = launches today")
-            .style(Style::new().fg(HUD_DIM)),
+        Paragraph::new(truncate_control_value(
+            "Which browser should angel drive?  ● = active browser",
+            inner.width as usize,
+        ))
+        .style(Style::new().fg(HUD_DIM)),
         intro,
     );
+    let visible = inner.height.saturating_sub(2) as usize;
+    let focused = picker.selected.min(picker.rows.len().saturating_sub(1));
+    let start = focused
+        .saturating_sub(visible / 2)
+        .min(picker.rows.len().saturating_sub(visible));
     let mut hits: Vec<(Rect, usize)> = Vec::new();
-    for (index, row) in picker.rows.iter().enumerate() {
-        let y = inner.y + 1 + index as u16;
-        if y >= inner.y + inner.height.saturating_sub(1) {
-            break;
-        }
+    for (row_offset, (index, row)) in picker
+        .rows
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(visible)
+        .enumerate()
+    {
+        let y = inner.y + 1 + row_offset as u16;
         let marker = if row.current { "●" } else { "○" };
-        let text = format!(" {marker} {} {} — {}", index + 1, row.label, row.detail);
+        let text = truncate_control_value(
+            &format!(" {marker} {} {} — {}", index + 1, row.label, row.detail),
+            inner.width as usize,
+        );
         let style = if index == picker.selected {
             selected_style
         } else if row.current {
@@ -2301,7 +2439,10 @@ fn render_browser_picker(frame: &mut Frame, app: &mut App) {
             Style::new().fg(HUD_BLUE)
         };
         let row_area = Rect::new(inner.x, y, inner.width, 1);
-        frame.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), row_area);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(text, style))),
+            row_area,
+        );
         hits.push((row_area, index));
     }
     let footer = Rect::new(
@@ -2311,8 +2452,11 @@ fn render_browser_picker(frame: &mut Frame, app: &mut App) {
         1,
     );
     frame.render_widget(
-        Paragraph::new("↑↓ choose · 1-9 pick · Enter use · Esc cancel")
-            .style(Style::new().fg(HUD_DIM)),
+        Paragraph::new(truncate_control_value(
+            "↑↓ choose · 1-9 pick · Enter use · Esc cancel",
+            inner.width as usize,
+        ))
+        .style(Style::new().fg(HUD_DIM)),
         footer,
     );
     for (row_area, index) in hits {

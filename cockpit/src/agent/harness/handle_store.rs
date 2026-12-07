@@ -40,7 +40,7 @@ impl std::fmt::Display for HandleId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum HandleKind {
     ToolResult,
     CodeMode,
@@ -148,6 +148,7 @@ struct HandleEntry {
 #[derive(Debug, Default)]
 pub(crate) struct HandleStore {
     entries: HashMap<String, HandleEntry>,
+    sha_index: HashMap<(HandleKind, String), String>,
     order: VecDeque<String>,
     next_id: u64,
     total_bytes: usize,
@@ -230,6 +231,7 @@ impl HandleStore {
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.sha_index.clear();
         self.order.clear();
         self.total_bytes = 0;
     }
@@ -279,14 +281,32 @@ impl HandleStore {
             ));
         }
 
-        self.evict_for(bytes, limits);
-
-        let id = self.alloc_id();
+        let content_sha256 = sha256_hex(body.as_bytes());
         let producer = bound_token(meta.producer, 64);
         let identity = meta
             .identity
             .map(|s| bound_token(s, 200))
             .filter(|s| !s.is_empty());
+        let sha_key = (meta.kind, content_sha256.clone());
+        if let Some(existing_id) = self.sha_index.get(&sha_key).cloned()
+            && let Some(entry) = self.entries.get_mut(&existing_id)
+            && entry.body == body
+            && entry.receipt.producer == producer
+            && entry.receipt.identity == identity
+        {
+            entry.touch_ms = now_ms;
+            let receipt = entry.receipt.clone();
+            if let Some(pos) = self.order.iter().position(|id| id == &existing_id) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(existing_id);
+            self.puts = self.puts.saturating_add(1);
+            return Ok(receipt);
+        }
+
+        self.evict_for(bytes, limits);
+
+        let id = self.alloc_id();
         let paths = meta
             .paths
             .iter()
@@ -310,7 +330,6 @@ impl HandleStore {
             paths,
             preview,
         };
-        let content_sha256 = sha256_hex(body.as_bytes());
         self.entries.insert(
             id.clone(),
             HandleEntry {
@@ -321,6 +340,7 @@ impl HandleStore {
                 touch_ms: now_ms,
             },
         );
+        self.sha_index.insert(sha_key, id.clone());
         self.order.push_back(id);
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.puts = self.puts.saturating_add(1);
@@ -393,6 +413,10 @@ impl HandleStore {
                 break;
             };
             if let Some(entry) = self.entries.remove(&oldest) {
+                let sha_key = (entry.receipt.kind, entry.content_sha256);
+                if self.sha_index.get(&sha_key).is_some_and(|id| id == &oldest) {
+                    self.sha_index.remove(&sha_key);
+                }
                 self.total_bytes = self.total_bytes.saturating_sub(entry.body.len());
                 self.evictions = self.evictions.saturating_add(1);
             }

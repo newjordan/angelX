@@ -22,13 +22,13 @@ const MIN_ROWS: u16 = 12;
 pub(crate) const INSET: u16 = 3;
 const MOST_ITEMS: usize = 9;
 
-pub(crate) const TEXT: Color = Color::Rgb(176, 180, 188);
-pub(crate) const SOFT: Color = Color::Rgb(118, 123, 132);
-pub(crate) const BRIGHT: Color = Color::Rgb(224, 226, 230);
-pub(crate) const ACCENT: Color = Color::Rgb(196, 134, 92);
-const READY: Color = Color::Rgb(138, 172, 124);
-const EDGE: Color = Color::Rgb(62, 66, 74);
-const PICK_BG: Color = Color::Rgb(30, 33, 40);
+pub(crate) const TEXT: Color = crate::ui::hud::HUD_TEXT;
+pub(crate) const SOFT: Color = crate::ui::hud::HUD_DIM;
+pub(crate) const BRIGHT: Color = Color::Rgb(234, 246, 255);
+pub(crate) const ACCENT: Color = crate::ui::hud::HUD_PHOSPHOR;
+const READY: Color = crate::ui::hud::HUD_VERIFIED;
+const EDGE: Color = crate::ui::hud::HUD_BLUE;
+const PICK_BG: Color = crate::ui::hud::HUD_PICK_BG;
 
 pub(crate) struct Composed {
     pub(crate) buffer: Buffer,
@@ -252,26 +252,68 @@ pub(crate) fn paint(buf: &mut Buffer, area: Rect, card: &Buffer) {
 }
 
 pub(crate) fn paint_box(buf: &mut Buffer, area: Rect, title: &str, card: &Buffer) {
+    paint_box_tinted(buf, area, title, card, EDGE);
+}
+
+pub(crate) fn paint_box_tinted(
+    buf: &mut Buffer,
+    area: Rect,
+    title: &str,
+    card: &Buffer,
+    border_color: Color,
+) {
     Clear.render(area, buf);
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_bg(Color::Black);
+                cell.set_bg(crate::ui::hud::HUD_MODAL_BG);
             }
         }
     }
     paint(buf, area, card);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if let Some(cell) = buf.cell_mut((x, y))
+                && cell.bg == Color::Reset
+            {
+                cell.set_bg(crate::ui::hud::HUD_MODAL_BG);
+            }
+        }
+    }
     Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(EDGE))
+        .border_type(if crate::ui::glyphs::ascii_chrome_enabled() {
+            BorderType::Plain
+        } else {
+            BorderType::Rounded
+        })
+        .border_style(Style::default().fg(border_color))
         .render(area, buf);
+    let cap = crate::ui::hud::title_cap();
+    let mut tx = area.x + INSET;
+    let room = usize::from(area.width.saturating_sub(2 * INSET));
+    if room > 3 {
+        tx = buf
+            .set_stringn(
+                tx,
+                area.y + 1,
+                format!("{cap} "),
+                room,
+                Style::default()
+                    .fg(border_color)
+                    .bg(crate::ui::hud::HUD_MODAL_BG),
+            )
+            .0;
+    }
     buf.set_stringn(
-        area.x + INSET,
+        tx,
         area.y + 1,
         title,
-        usize::from(area.width.saturating_sub(2 * INSET)),
-        Style::default().fg(BRIGHT).add_modifier(Modifier::BOLD),
+        usize::from(area.right().saturating_sub(INSET).saturating_sub(tx)),
+        Style::default()
+            .fg(BRIGHT)
+            .bg(crate::ui::hud::HUD_MODAL_BG)
+            .add_modifier(Modifier::BOLD),
     );
 }
 

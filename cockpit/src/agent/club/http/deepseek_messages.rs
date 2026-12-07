@@ -387,12 +387,25 @@ impl StreamTranslator {
                         .and_then(|text| frame(json!({"reasoning_content": text}))),
                     "tool_use" => {
                         let ordinal = self.tools.len() as u64;
-                        self.tools.insert(index, (ordinal, false));
+                        let initial_args = block
+                            .get("input")
+                            .filter(|input| {
+                                !input.is_null()
+                                    && !input.as_object().is_some_and(Map::is_empty)
+                                    && !input.as_str().is_some_and(str::is_empty)
+                            })
+                            .and_then(|input| match input {
+                                Value::String(s) => Some(s.clone()),
+                                other => serde_json::to_string(other).ok(),
+                            })
+                            .unwrap_or_default();
+                        let has_initial = !initial_args.is_empty();
+                        self.tools.insert(index, (ordinal, has_initial));
                         frame(json!({"tool_calls": [{
                             "index": ordinal,
                             "id": block.get("id"),
                             "type": "function",
-                            "function": {"name": block.get("name"), "arguments": ""},
+                            "function": {"name": block.get("name"), "arguments": initial_args},
                         }]}))
                     }
                     _ => None,
@@ -419,11 +432,17 @@ impl StreamTranslator {
                     }
                     "input_json_delta" => {
                         let (ordinal, streamed) = self.tools.get_mut(&index)?;
-                        *streamed = true;
+                        let partial = delta
+                            .get("partial_json")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if !partial.is_empty() {
+                            *streamed = true;
+                        }
                         let ordinal = *ordinal;
                         frame(json!({"tool_calls": [{
                             "index": ordinal,
-                            "function": {"arguments": delta.get("partial_json")},
+                            "function": {"arguments": partial},
                         }]}))
                     }
                     _ => None,

@@ -602,7 +602,10 @@ fn moa_token_row_line(
     Line::from(vec![
         Span::styled(label, HUD_BLUE_STYLE),
         Span::raw(counts),
-        Span::styled(dotmax_meter_bar(frac, bar_w), Style::new().fg(Color::Cyan)),
+        Span::styled(
+            dotmax_meter_bar(frac, bar_w),
+            Style::new().fg(crate::ui::hud::HUD_PHOSPHOR),
+        ),
     ])
 }
 

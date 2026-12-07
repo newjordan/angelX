@@ -778,7 +778,24 @@ impl Bag {
                     }
                 };
                 let club = club
-                    .with_catalog_selection(route_selection, Arc::clone(&codex_startup.catalog));
+                    .with_catalog_selection(route_selection, Arc::clone(&codex_startup.catalog))
+                    .with_prompt_cache_key_enabled(crate::agent::harness::env_flag(
+                        "ANGEL_OPENAI_PROMPT_CACHE_KEY",
+                        true,
+                    ))
+                    .with_reasoning_replay(crate::agent::harness::env_flag(
+                        "ANGEL_OPENAI_REPLAY",
+                        true,
+                    ))
+                    .with_reasoning_summary(
+                        crate::agent::openai_codex::configured_openai_reasoning_summary(),
+                    )
+                    .with_verbosity(candidate.effective_verbosity())
+                    .with_service_tier(candidate.effective_service_tier())
+                    .with_image_detail_original(candidate.supports_image_detail_original)
+                    .with_effective_context_window_percent(
+                        candidate.effective_context_window_percent,
+                    );
                 let club: Arc<dyn Club> = Arc::new(club.sota_tuned());
                 if candidate.slug == model {
                     active = slots.len();
@@ -889,10 +906,28 @@ impl Bag {
                         effort_source,
                         error: None,
                     };
-                    let club = club.with_catalog_selection(
-                        route_selection,
-                        Arc::clone(&codex_startup.catalog),
-                    );
+                    let club = club
+                        .with_catalog_selection(
+                            route_selection,
+                            Arc::clone(&codex_startup.catalog),
+                        )
+                        .with_prompt_cache_key_enabled(crate::agent::harness::env_flag(
+                            "ANGEL_OPENAI_PROMPT_CACHE_KEY",
+                            true,
+                        ))
+                        .with_reasoning_replay(crate::agent::harness::env_flag(
+                            "ANGEL_OPENAI_REPLAY",
+                            true,
+                        ))
+                        .with_reasoning_summary(
+                            crate::agent::openai_codex::configured_openai_reasoning_summary(),
+                        )
+                        .with_verbosity(candidate.effective_verbosity())
+                        .with_service_tier(candidate.effective_service_tier())
+                        .with_image_detail_original(candidate.supports_image_detail_original)
+                        .with_effective_context_window_percent(
+                            candidate.effective_context_window_percent,
+                        );
                     slots.push(Slot {
                         label: candidate.slug.clone(),
                         club: Arc::new(club.sota_tuned()),

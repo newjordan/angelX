@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="268" height="44" viewBox="0 0 268 44" role="img" aria-label="1st Place — OpenRSI by Yukon">
+  <rect x="0.5" y="0.5" width="267" height="43" rx="2" fill="#050506" stroke="#3A3A44" stroke-width="1"/>
+  <!-- Left emblem cell -->
+  <line x1="42" y1="8" x2="42" y2="36" stroke="#26262D" stroke-width="1"/>
+  <!-- Monochrome minimalist Excalibur blade mark -->
+  <path d="M21 9 L22.6 13 L22.6 25.5 L27 25.5 L27 27.3 L22.3 27.3 L22.3 33.5 L19.7 33.5 L19.7 27.3 L15 27.3 L15 25.5 L19.4 25.5 L19.4 13 Z" fill="#F4F4F7"/>
+  <!-- Text block -->
+  <text x="53" y="17" fill="#A2A2AC" font-family="ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace" font-size="8.5" letter-spacing="1.4">YUKON · OPENRSI</text>
+  <text x="53" y="32" fill="#F4F4F7" font-family="Cinzel, Georgia, 'Times New Roman', serif" font-size="13.5" font-weight="700" letter-spacing="0.6">FIRST PLACE</text>
+  <!-- Right rank block -->
+  <line x1="224" y1="8" x2="224" y2="36" stroke="#26262D" stroke-width="1"/>
+  <text x="246" y="27" text-anchor="middle" fill="#F4F4F7" font-family="ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace" font-size="15" font-weight="700">#1</text>
+</svg>

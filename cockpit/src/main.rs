@@ -1723,16 +1723,7 @@ fn main() -> std::io::Result<()> {
             registry.enable_tool_search();
             crate::agent::hotload::start_headless();
             harness::note_task_startup_phase("registry_ms", registry_started.elapsed().as_millis());
-            let recon_started = std::time::Instant::now();
-            let task_recon = if custom_system_prompt.is_some() {
-                None
-            } else {
-                harness::task_recon_message(&registry, prompt)
-            };
-            harness::note_task_startup_phase(
-                "workspace_recon_ms",
-                recon_started.elapsed().as_millis(),
-            );
+            let raw_prompt_for_recon = prompt.to_string();
             // A per-task skill hint rides the prompt head, so it decides whether
             // hop 1 can share a prefix across a cohort of tasks.
             if harness::env_flag("ANGEL_DEBUG_SKILL_HINT", false) {
@@ -1807,12 +1798,22 @@ fn main() -> std::io::Result<()> {
                     atlas.build_lens(&atlas_query, std::iter::once(history[0].content.as_ref()));
                 crate::knowledge::atlas::replace_lens_message(&mut history, lens);
             }
-            if let Some(recon) = task_recon {
+            let preread_loaded = if custom_system_prompt.is_none() {
+                harness::preread_small_workspace(&registry, &workspace, &mut history)
+            } else {
+                false
+            };
+            let recon_started = std::time::Instant::now();
+            if custom_system_prompt.is_none()
+                && (!preread_loaded || harness::env_flag("ANGEL_TASK_RECON_WITH_PREREAD", false))
+                && let Some(recon) = harness::task_recon_message(&registry, &raw_prompt_for_recon)
+            {
                 history.push(recon);
             }
-            if custom_system_prompt.is_none() {
-                harness::preread_small_workspace(&registry, &workspace, &mut history);
-            }
+            harness::note_task_startup_phase(
+                "workspace_recon_ms",
+                recon_started.elapsed().as_millis(),
+            );
             let cancel = std::sync::atomic::AtomicBool::new(false);
             let max_hops = harness::configured_max_hops();
             let competition = harness::competition_mode_active(&history);

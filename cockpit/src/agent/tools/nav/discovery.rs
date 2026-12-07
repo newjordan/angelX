@@ -2,7 +2,7 @@
 //! inherited from an ancestor outside the configured workspace.
 use super::*;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct SearchOptions {
@@ -137,6 +137,7 @@ pub(super) struct Policy<'a> {
     root: &'a Path,
     options: SearchOptions,
     rules: RefCell<BTreeMap<PathBuf, Vec<Rule>>>,
+    dir_allowed: RefCell<HashMap<PathBuf, bool>>,
 }
 
 impl<'a> Policy<'a> {
@@ -145,6 +146,7 @@ impl<'a> Policy<'a> {
             root,
             options,
             rules: RefCell::new(BTreeMap::new()),
+            dir_allowed: RefCell::new(HashMap::new()),
         }
     }
 
@@ -176,12 +178,17 @@ impl<'a> Policy<'a> {
                 };
                 self.rules.borrow_mut().insert(dir.to_path_buf(), rules);
             }
+            let rules_map = self.rules.borrow();
+            let dir_rules = &rules_map[dir];
+            if dir_rules.is_empty() {
+                continue;
+            }
             let relative = path
                 .strip_prefix(dir)
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .replace('\\', "/");
-            for rule in &self.rules.borrow()[dir] {
+            for rule in dir_rules {
                 if (!rule.directory || is_dir) && rule.regex.is_match(&relative) {
                     ignored = !rule.negate;
                 }
@@ -191,20 +198,39 @@ impl<'a> Policy<'a> {
     }
 
     pub(super) fn allowed(&self, path: &Path, is_dir: bool) -> Result<bool, String> {
+        if is_dir
+            && let Some(&cached) = self.dir_allowed.borrow().get(path)
+        {
+            return Ok(cached);
+        }
         if !self.options.path_allowed(path) {
+            if is_dir {
+                self.dir_allowed
+                    .borrow_mut()
+                    .insert(path.to_path_buf(), false);
+            }
             return Ok(false);
         }
-        let mut ancestors = path
-            .ancestors()
-            .filter(|p| !p.as_os_str().is_empty())
-            .collect::<Vec<_>>();
-        ancestors.reverse();
-        for ancestor in ancestors {
-            if self.ignored(ancestor, ancestor != path || is_dir)? {
-                return Ok(false);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && !self.allowed(parent, true)?
+        {
+            if is_dir {
+                self.dir_allowed
+                    .borrow_mut()
+                    .insert(path.to_path_buf(), false);
             }
+            return Ok(false);
         }
-        Ok(true)
+        let ok = if path.as_os_str().is_empty() {
+            true
+        } else {
+            !self.ignored(path, is_dir)?
+        };
+        if is_dir {
+            self.dir_allowed.borrow_mut().insert(path.to_path_buf(), ok);
+        }
+        Ok(ok)
     }
 
     pub(super) fn check_scope(&self, path: &Path) -> Result<(), String> {

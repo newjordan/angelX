@@ -24,6 +24,7 @@ pub(crate) fn mark_stream_interrupted(text: &str) -> String {
 pub(crate) enum ToolArgRepairKind {
     FenceStripped,
     Balanced,
+    UnwrappedString,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +131,62 @@ pub(crate) fn invalid_tool_args_error(args: &serde_json::Value) -> Option<String
     ))
 }
 
+fn strip_markdown_fence(s: &str) -> &str {
+    let trimmed = s.trim();
+    let without_open = if let Some(rest) = trimmed.strip_prefix("```") {
+        // Strip optional info string (e.g. ```json, ```JSON, ```tool_args) up to newline or JSON start.
+        if let Some(nl) = rest.find('\n') {
+            let info = rest[..nl].trim();
+            if info.is_empty() || info.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+                &rest[nl + 1..]
+            } else {
+                rest
+            }
+        } else if let Some(after_json) = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+        {
+            after_json
+        } else {
+            rest
+        }
+    } else {
+        trimmed
+    };
+    let without_open = without_open.trim();
+    without_open
+        .strip_suffix("```")
+        .unwrap_or(without_open)
+        .trim()
+}
+
+fn unwrap_encoded_json_object(value: serde_json::Value) -> Option<serde_json::Value> {
+    let mut current = value;
+    let mut unwrapped = false;
+    for _ in 0..2 {
+        let serde_json::Value::String(inner) = current else {
+            break;
+        };
+        let inner_trimmed = inner.trim();
+        if !(inner_trimmed.starts_with('{') || inner_trimmed.starts_with("```")) {
+            return None;
+        }
+        let s2 = strip_markdown_fence(inner_trimmed);
+        let parsed = serde_json::from_str::<serde_json::Value>(s2).or_else(|_| {
+            let fixed = close_and_clean(s2);
+            serde_json::from_str::<serde_json::Value>(&fixed)
+        });
+        match parsed {
+            Ok(next) => {
+                current = next;
+                unwrapped = true;
+            }
+            Err(_) => return None,
+        }
+    }
+    (unwrapped && current.is_object()).then_some(current)
+}
+
 pub(crate) fn repair_tool_args(raw: &str) -> ToolArgsParse {
     let s = raw.trim();
     let digest = tool_args_digest(raw);
@@ -142,25 +199,27 @@ pub(crate) fn repair_tool_args(raw: &str) -> ToolArgsParse {
         };
     }
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(s) {
+        if let Some(unwrapped) = unwrap_encoded_json_object(v.clone()) {
+            return ToolArgsParse::Repaired {
+                value: unwrapped,
+                kind: ToolArgRepairKind::UnwrappedString,
+                digest,
+                length,
+            };
+        }
         return ToolArgsParse::Exact {
             value: v,
             digest,
             length,
         };
     }
-    let s2 = s
-        .strip_prefix("```json")
-        .or_else(|| s.strip_prefix("```"))
-        .unwrap_or(s)
-        .trim()
-        .strip_suffix("```")
-        .unwrap_or(s)
-        .trim();
+    let s2 = strip_markdown_fence(s);
     if s2 != s
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(s2)
     {
+        let value = unwrap_encoded_json_object(v.clone()).unwrap_or(v);
         return ToolArgsParse::Repaired {
-            value: v,
+            value,
             kind: ToolArgRepairKind::FenceStripped,
             digest,
             length,
@@ -170,8 +229,9 @@ pub(crate) fn repair_tool_args(raw: &str) -> ToolArgsParse {
     if fixed != s2
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&fixed)
     {
+        let value = unwrap_encoded_json_object(v.clone()).unwrap_or(v);
         return ToolArgsParse::Repaired {
-            value: v,
+            value,
             kind: ToolArgRepairKind::Balanced,
             digest,
             length,
@@ -187,13 +247,26 @@ pub(crate) fn close_and_clean(s: &str) -> String {
     let mut esc = false;
     for c in s.chars() {
         if in_str {
-            out.push(c);
             if esc {
+                out.push(c);
                 esc = false;
             } else if c == '\\' {
+                out.push(c);
                 esc = true;
             } else if c == '"' {
+                out.push(c);
                 in_str = false;
+            } else if c == '\n' {
+                out.push_str("\\n");
+            } else if c == '\r' {
+                out.push_str("\\r");
+            } else if c == '\t' {
+                out.push_str("\\t");
+            } else if (c as u32) < 0x20 {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            } else {
+                out.push(c);
             }
             continue;
         }
@@ -214,13 +287,25 @@ pub(crate) fn close_and_clean(s: &str) -> String {
                 trim_trailing_comma(&mut out);
                 if stack.last().copied() == Some(c) {
                     stack.pop();
+                    out.push(c);
+                } else if stack.contains(&c) {
+                    while let Some(close) = stack.pop() {
+                        out.push(close);
+                        if close == c {
+                            break;
+                        }
+                    }
                 }
-                out.push(c);
+                // Drop stray unmatched closing delimiters rather than leaving invalid JSON.
             }
             _ => out.push(c),
         }
     }
     if in_str {
+        if esc {
+            // Avoid escaping our synthesized closing quote when truncated mid-escape.
+            out.pop();
+        }
         out.push('"');
     }
     trim_trailing_comma(&mut out);
@@ -404,7 +489,10 @@ fn scavenged_call(
         return None;
     }
     let args = match SCAVENGE_ARG_KEYS.iter().find_map(|key| object.get(*key))? {
-        serde_json::Value::String(raw) => serde_json::from_str::<serde_json::Value>(raw).ok()?,
+        serde_json::Value::String(raw) => match repair_tool_args(raw) {
+            ToolArgsParse::Exact { value, .. } | ToolArgsParse::Repaired { value, .. } => value,
+            ToolArgsParse::Unrecoverable { .. } => return None,
+        },
         other => other.clone(),
     };
     if !args.is_object() {
@@ -549,7 +637,47 @@ pub(crate) fn tag_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn parse_xml_parameter_args(body: &str) -> Option<serde_json::Value> {
+fn xml_param_always_string(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "content"
+            | "old"
+            | "new"
+            | "old_string"
+            | "new_string"
+            | "path"
+            | "file"
+            | "file_path"
+            | "command"
+            | "cmd"
+            | "pattern"
+            | "query"
+            | "glob"
+            | "text"
+            | "code"
+            | "patch"
+            | "diff"
+            | "message"
+            | "prompt"
+            | "url"
+            | "name"
+    )
+}
+
+fn strip_xml_param_wrapper_newlines(raw: &str) -> &str {
+    let s = raw
+        .strip_prefix("\r\n")
+        .or_else(|| raw.strip_prefix('\n'))
+        .unwrap_or(raw);
+    s.strip_suffix("\r\n")
+        .or_else(|| s.strip_suffix('\n'))
+        .unwrap_or(s)
+}
+
+fn extract_xml_parameter_object(body: &str) -> Option<serde_json::Value> {
+    if !body.contains("<parameter=") {
+        return None;
+    }
     let mut map = serde_json::Map::new();
     let mut rest = body;
     while let Some(start) = rest.find("<parameter=") {
@@ -557,27 +685,33 @@ fn parse_xml_parameter_args(body: &str) -> Option<serde_json::Value> {
         let Some(gt) = after.find('>') else {
             break;
         };
-        let key = after[..gt].trim();
+        let key = after[..gt]
+            .trim()
+            .trim_matches(['"', '\''])
+            .trim();
         let val_start = &after[gt + 1..];
         let (raw_val, next) = match val_start.find("</parameter>") {
             Some(end) => (&val_start[..end], &val_start[end + "</parameter>".len()..]),
             None => (val_start, ""),
         };
         if !key.is_empty() {
-            // Qwen3.5/Qwen4 wraps parameter values with one leading and one trailing newline.
-            let stripped = raw_val
-                .strip_prefix("\r\n")
-                .or_else(|| raw_val.strip_prefix('\n'))
-                .unwrap_or(raw_val);
-            let stripped = stripped
-                .strip_suffix("\r\n")
-                .or_else(|| stripped.strip_suffix('\n'))
-                .unwrap_or(stripped);
-            let value = serde_json::from_str::<serde_json::Value>(stripped.trim())
-                .ok()
-                .filter(|v| !v.is_string())
-                .unwrap_or_else(|| serde_json::Value::String(stripped.to_string()));
-            map.insert(key.to_string(), value);
+            let trimmed = raw_val.trim();
+            let preserved = strip_xml_param_wrapper_newlines(raw_val);
+            let parsed = if !xml_param_always_string(key)
+                && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                    || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+                    || matches!(trimmed, "true" | "false" | "null")
+                    || trimmed.parse::<i64>().is_ok()
+                    || trimmed.parse::<f64>().is_ok_and(|n| n.is_finite()))
+            {
+                serde_json::from_str::<serde_json::Value>(trimmed)
+                    .unwrap_or_else(|_| serde_json::Value::String(preserved.to_string()))
+            } else {
+                // Preserve interior newlines and exact leading/trailing indentation
+                // for code/text parameters, stripping at most one wrapper newline.
+                serde_json::Value::String(preserved.to_string())
+            };
+            map.insert(key.to_string(), parsed);
         }
         rest = next;
         if rest.is_empty() {
@@ -588,12 +722,11 @@ fn parse_xml_parameter_args(body: &str) -> Option<serde_json::Value> {
 }
 
 pub(crate) fn push_named_prose_call(name: &str, body: &str, calls: &mut Vec<ToolCall>) {
-    if body.trim().is_empty() {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
         return;
     }
-    if body.contains("<parameter=")
-        && let Some(args) = parse_xml_parameter_args(body)
-    {
+    if let Some(args) = extract_xml_parameter_object(body) {
         calls.push(ToolCall {
             id: format!("prose_{}", calls.len()),
             name: name.to_string(),
@@ -601,13 +734,11 @@ pub(crate) fn push_named_prose_call(name: &str, body: &str, calls: &mut Vec<Tool
         });
         return;
     }
-    let fixed = close_and_clean(body.trim());
-    let args = serde_json::from_str::<serde_json::Value>(body)
-        .or_else(|_| serde_json::from_str::<serde_json::Value>(&fixed))
-        .unwrap_or_else(|_| serde_json::json!({}));
+    let id = format!("prose_{}", calls.len());
+    let args = parsed_tool_args(&id, trimmed);
     if args.is_object() {
         calls.push(ToolCall {
-            id: format!("prose_{}", calls.len()),
+            id,
             name: name.to_string(),
             args,
         });

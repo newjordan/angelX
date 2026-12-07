@@ -149,7 +149,11 @@ pub(crate) fn render(frame: &mut Frame, app: &mut App) {
     render_running(frame, app, root);
 }
 
-fn render_running(frame: &mut Frame, app: &mut App, root: Rect) {
+fn render_running(
+    frame: &mut Frame,
+    app: &mut App,
+    #[cfg_attr(not(feature = "glass"), allow(unused_variables))] root: Rect,
+) {
     let now = Instant::now();
     let race = app
         .loop_card

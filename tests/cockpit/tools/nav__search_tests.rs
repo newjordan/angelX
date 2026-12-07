@@ -622,3 +622,34 @@ fn nav_tools_refuse_outside_escape_nul_and_overlong_targets() {
         .unwrap();
     assert!(listed.contains("src/lib.rs"), "{listed}");
 }
+
+#[test]
+fn fuzzy_score_handles_expanding_unicode_and_grep_prefilter_matches_multiline() {
+    // Turkish capital 'İ' (U+0130) expands to 2 chars under to_lowercase(); must never panic.
+    let unicode_paths = vec![
+        "src/İndex/İnitCamel.rs".to_string(),
+        "src/ordinary/init.rs".to_string(),
+    ];
+    assert!(fuzzy_score("init", &unicode_paths[0]).is_some());
+    assert!(fuzzy_score("camel", &unicode_paths[0]).is_some());
+    let ranked = rank_paths("init", &unicode_paths, 5);
+    assert_eq!(ranked.len(), 2);
+
+    // Whole-file SIMD prefilter + zero-alloc context=0 grep matches ^/$ and ignores non-matching files.
+    let ws = TestWorkspace::new("prefilter");
+    ws.write("src/miss.rs", "fn unrelated() {}\n");
+    ws.write("src/hit.rs", "alpha\r\npub fn target_fn() {}\r\nomega\n");
+    let out = grep_confined_many(
+        &ws.0,
+        &[PathBuf::from(".")],
+        &BTreeSet::new(),
+        None,
+        "^pub fn target_fn\\(\\) \\{\\}$",
+        false,
+        true,
+        0,
+    )
+    .unwrap();
+    assert!(out.contains("src/hit.rs:2:pub fn target_fn() {}"), "{out}");
+    assert!(!out.contains("miss.rs"), "{out}");
+}

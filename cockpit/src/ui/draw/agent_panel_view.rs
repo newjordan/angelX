@@ -5,6 +5,7 @@
 //! provider-exposed reasoning surfaces.
 
 use super::*;
+use crate::ui::hud::{HUD_GOLD, HUD_TEXT, HUD_VERIFIED};
 
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
@@ -209,10 +210,10 @@ pub(crate) fn render_agent_header_info(frame: &mut Frame, app: &mut App, area: R
         let capability_style = match context_pressure {
             ContextPressure::Normal => Style::new().fg(HUD_BLUE),
             ContextPressure::Warning(_) => Style::new()
-                .fg(ratatui::style::Color::Yellow)
+                .fg(HUD_GOLD)
                 .add_modifier(Modifier::BOLD),
             ContextPressure::Critical(_) => Style::new()
-                .fg(ratatui::style::Color::Red)
+                .fg(crate::ui::hud::HUD_DANGER)
                 .add_modifier(Modifier::BOLD),
         };
         route.push(Span::styled(capability, capability_style));
@@ -1117,15 +1118,15 @@ fn council_roll(
         .take(shown)
         .map(|seat| {
             let (mark, ink) = match seat.state {
-                SeatState::Running => ("●", ratatui::style::Color::Rgb(0xec, 0xb6, 0x4a)),
-                SeatState::Returned => ("✓", ratatui::style::Color::Rgb(0xe3, 0xd2, 0xc3)),
-                SeatState::Failed => ("✗", ratatui::style::Color::Rgb(0xd8, 0x5a, 0x44)),
+                SeatState::Running => ("●", HUD_GOLD),
+                SeatState::Returned => ("✓", HUD_VERIFIED),
+                SeatState::Failed => ("✗", crate::ui::hud::HUD_DANGER),
                 SeatState::Cut => ("·", HUD_DIM),
             };
             let name_ink = if seat.state == SeatState::Cut {
                 HUD_DIM
             } else {
-                ratatui::style::Color::Rgb(0xb0, 0xb2, 0xa8)
+                HUD_TEXT
             };
             Line::from(vec![
                 Span::styled(format!("{mark} "), Style::new().fg(ink)),
@@ -1255,6 +1256,17 @@ fn render_avatar_frame(
     }
 }
 
+fn active_computer_activity(
+    app: &App,
+) -> Option<crate::ui::views::agent_view::ComputerActivity> {
+    app.tool_strip
+        .current()
+        .filter(|entry| !entry.done)
+        .map(|entry| {
+            crate::ui::views::agent_view::classify_computer_activity(&entry.name, &entry.args)
+        })
+}
+
 pub(crate) fn render_agent_bay_in(
     frame: &mut Frame,
     app: &mut App,
@@ -1267,8 +1279,11 @@ pub(crate) fn render_agent_bay_in(
     let profile = app.active_profile();
     let active = portrait_active(app);
     let _header_owns_card = app.header_card_area.is_some();
+    let live_activity = active_computer_activity(app);
     let title = if app.pending_approval.is_some() {
         format!(" {} · Approval needed ", profile.name)
+    } else if let Some(act) = live_activity {
+        format!(" {} · {} ", profile.name, act.bay_verb)
     } else if app.bg_job.is_some() {
         format!(" {} · Working ", profile.name)
     } else if app.thinking.is_some() {
@@ -1354,75 +1369,54 @@ pub(crate) fn render_agent_bay_in(
         return;
     }
 
-    let token_capacity = if body_area.height >= 13 {
-        5
-    } else if body_area.height >= 10 {
-        3
-    } else if body_area.height >= 9 {
-        1
-    } else {
-        0
-    };
-    let token_lines = agent_token_lines(app, body_area.width, token_capacity);
-    let (context_pressure, capability_line) = if body_area.height >= 8 {
-        // The bay inherits the retired info header's capability line: ctx
-        // first, no default output-budget noise, pre-truncated to fit.
-        agent_route_capability_paint(app, body_area.width as usize)
+    let route_receipt = fresh_brain_route_receipt(app).map(|label| format!("route set · {label}"));
+    let (context_pressure, pressure_alert) = if body_area.height >= 8 {
+        let (p, line) = agent_route_capability_paint(app, body_area.width as usize);
+        if matches!(p, ContextPressure::Warning(_) | ContextPressure::Critical(_)) {
+            (p, line)
+        } else {
+            (ContextPressure::Normal, None)
+        }
     } else {
         (ContextPressure::Normal, None)
     };
-    // One bounded pulse serves both the row budget and the paint below — the
-    // metrics strip shares `body_area`'s width, so building the full pulse a
-    // second time just to test presence was pure double work.
-    let route_receipt = fresh_brain_route_receipt(app).map(|label| format!("route set · {label}"));
-    let host_metrics = agent_host_metrics_line(app, active);
-    let metrics_h = if body_area.height >= 6 {
-        u16::from(host_metrics.is_some())
-            + u16::from(route_receipt.is_some())
-            + u16::from(capability_line.is_some())
-            + token_lines.len() as u16
+    let footer_h = if body_area.height >= 6 {
+        u16::from(route_receipt.is_some()) + u16::from(pressure_alert.is_some())
     } else {
         0
     };
     let shape = avatar_rows_per_column(app, profile);
     let (upper_area, avatar_area) =
         agent_bay_flow_layout(body_area, inner, !header_owns_portrait, shape);
-    let [notice_area, metrics_area] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(metrics_h)]).areas(upper_area);
+    let [notice_area, footer_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(footer_h)]).areas(upper_area);
     render_reasoning_body(frame, app, notice_area);
     let label = agent_profile_caption_label(app);
     if let Some(avatar_area) = avatar_area {
         render_avatar_frame(frame, app, avatar_area, profile, chrome, &label, active);
     }
 
-    if metrics_h > 0 {
+    if footer_h > 0 {
         let mut lines = Vec::new();
-        if let Some(metrics) = host_metrics {
-            lines.push(Line::from(Span::raw(metrics)));
-        }
         if let Some(receipt) = route_receipt {
             lines.push(Line::from(Span::styled(
-                truncate_control_value(&receipt, metrics_area.width as usize),
+                truncate_control_value(&receipt, footer_area.width as usize),
                 Style::new().fg(HUD_PHOSPHOR).add_modifier(Modifier::BOLD),
             )));
         }
-        if let Some(capability) = capability_line {
-            let capability_style = match context_pressure {
-                ContextPressure::Normal => Style::new().fg(HUD_BLUE),
-                ContextPressure::Warning(_) => Style::new()
-                    .fg(ratatui::style::Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
+        if let Some(alert) = pressure_alert {
+            let style = match context_pressure {
                 ContextPressure::Critical(_) => Style::new()
-                    .fg(ratatui::style::Color::Red)
+                    .fg(crate::ui::hud::HUD_DANGER)
                     .add_modifier(Modifier::BOLD),
+                _ => Style::new().fg(HUD_GOLD).add_modifier(Modifier::BOLD),
             };
             lines.push(Line::from(Span::styled(
-                truncate_control_value(&capability, metrics_area.width as usize),
-                capability_style,
+                truncate_control_value(&alert, footer_area.width as usize),
+                style,
             )));
         }
-        lines.extend(token_lines);
-        frame.render_widget(Paragraph::new(lines).style(dim_panel_style()), metrics_area);
+        frame.render_widget(Paragraph::new(lines).style(dim_panel_style()), footer_area);
     }
 }
 
@@ -1565,7 +1559,13 @@ pub(crate) fn render_reasoning_body(frame: &mut Frame, app: &mut App, area: Rect
             .viewport_content_length(body.height as usize)
             .position(y);
         frame.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::VerticalRight),
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some("·"))
+                .thumb_symbol("●")
+                .track_style(Style::new().fg(HUD_DIM))
+                .thumb_style(Style::new().fg(HUD_GOLD)),
             scroll_area,
             &mut sb,
         );

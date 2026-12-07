@@ -79,9 +79,10 @@ fn idle_agent_bay_keeps_compact_trusted_route_capabilities_visible() {
     let mut app = seed_preview_app();
     app.bag = Bag::for_reasoning_render_test();
     let text = render_app_text(&mut app, 144, 48);
-    assert!(text.contains("M>00%"), "{text}");
-    assert!(text.contains("brain · 372k ctx"), "{text}");
-    assert!(text.contains("speed fast available"), "{text}");
+    assert!(
+        !text.contains("M>00%") && !text.contains("tok in") && !text.contains("brain · 372k ctx"),
+        "idle agent bay must stay uncluttered without telemetry dump\n{text}"
+    );
     assert!(
         !text.contains("Latest frontier agentic coding model."),
         "long descriptions belong in the Brain Route popup, not the persistent bay\n{text}"
@@ -110,12 +111,8 @@ fn idle_agent_bay_keeps_compact_trusted_route_capabilities_visible() {
         .store(93_000, std::sync::atomic::Ordering::Relaxed);
     let occupied_text = render_app_text(&mut occupied, 144, 48);
     assert!(
-        occupied_text.contains("brain · ctx ~93k/372k"),
-        "{occupied_text}"
-    );
-    assert!(
-        occupied_text.contains("speed fast available"),
-        "{occupied_text}"
+        !occupied_text.contains("brain · ctx ~93k/372k"),
+        "normal-pressure occupancy should not clutter the agent bay\n{occupied_text}"
     );
 
     occupied

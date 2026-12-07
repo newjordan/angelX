@@ -130,6 +130,53 @@ fn repair_tool_args_salvages_malformed_calls() {
         value(repair_tool_args(r#"{"msg":"a } b"#)),
         serde_json::json!({"msg":"a } b"})
     );
+    // Unclosed opening fence (no trailing ```)
+    assert_eq!(
+        value(repair_tool_args("```json\n{\"path\":\"a.rs\"}")),
+        serde_json::json!({"path":"a.rs"})
+    );
+    // Truncated trailing backslash inside string
+    assert_eq!(
+        value(repair_tool_args(r#"{"content":"foo\"#)),
+        serde_json::json!({"content":"foo"})
+    );
+    // Extra stray closing brace
+    assert_eq!(
+        value(repair_tool_args(r#"{"path":"a.rs"}}"#)),
+        serde_json::json!({"path":"a.rs"})
+    );
+    // Raw unescaped newline/tab inside string
+    assert_eq!(
+        value(repair_tool_args("{\"cmd\":\"echo hi\n\techo bye\"}")),
+        serde_json::json!({"cmd":"echo hi\n\techo bye"})
+    );
+    // Double-encoded JSON string argument payload
+    assert_eq!(
+        value(repair_tool_args(r#""{\"path\":\"src/lib.rs\"}""#)),
+        serde_json::json!({"path":"src/lib.rs"})
+    );
+    // XML <parameter=k>v</parameter> inside <function=...>
+    let xml = extract_prose_tool_calls(
+        "<function=read_file><parameter=path>src/main.rs</parameter><parameter=limit>50</parameter></function>",
+    );
+    assert_eq!(xml.len(), 1);
+    assert_eq!(xml[0].name, "read_file");
+    assert_eq!(
+        xml[0].args,
+        serde_json::json!({"path": "src/main.rs", "limit": 50})
+    );
+    // Scavenged tool call with malformed JSON arguments string
+    let offered = vec![ToolDef {
+        name: "read_file".into(),
+        description: String::new(),
+        params: serde_json::json!({}),
+    }];
+    let scav = scavenge_stranded_tool_calls(
+        r#"{"name":"read_file","arguments":"{\"path\":\"a.rs\",}"}"#,
+        &offered,
+    );
+    assert_eq!(scav.len(), 1);
+    assert_eq!(scav[0].args, serde_json::json!({"path": "a.rs"}));
 }
 
 #[test]
@@ -4752,6 +4799,48 @@ fn retry_after_parses_delta_seconds_and_clamps() {
     );
     assert_eq!(retry_after(Some("soon"), cap), None);
     assert_eq!(retry_after(None, cap), None);
+    assert_eq!(
+        retry_after(Some("0.25"), cap),
+        Some(Duration::from_millis(250))
+    );
+}
+
+#[test]
+fn retry_after_headers_and_anthropic_rate_limits_parse_subsecond() {
+    let cap = Duration::from_secs(10);
+    // retry-after-ms takes precedence over coarser retry-after seconds.
+    let wait = super::retry::retry_after_from_headers(
+        |k| match k {
+            "retry-after-ms" => Some("175"),
+            "retry-after" => Some("4"),
+            _ => None,
+        },
+        cap,
+    );
+    assert_eq!(wait, Some(Duration::from_millis(175)));
+
+    // Anthropic RFC 3339 reset + remaining requests headers are recognized.
+    let mut ah = std::collections::HashMap::new();
+    ah.insert(
+        "anthropic-ratelimit-requests-remaining".to_string(),
+        "2".to_string(),
+    );
+    ah.insert(
+        "anthropic-ratelimit-requests-reset".to_string(),
+        "2099-01-01T00:00:00Z".to_string(),
+    );
+    let parsed = parse_rate_limit_headers(|k| ah.get(k).cloned()).unwrap();
+    assert_eq!(parsed.0, 2);
+    assert!(parsed.1 > Duration::from_secs(60));
+
+    // Token-bucket rate-limit headers are recognized even without request headers.
+    let mut th = std::collections::HashMap::new();
+    th.insert("x-ratelimit-remaining-tokens".to_string(), "0".to_string());
+    th.insert("x-ratelimit-reset-tokens".to_string(), "250ms".to_string());
+    assert_eq!(
+        parse_rate_limit_headers(|k| th.get(k).cloned()),
+        Some((0, Duration::from_millis(250)))
+    );
 }
 
 #[test]
@@ -8429,6 +8518,11 @@ fn model_choices_collapse_shared_aliases_but_preserve_distinct_connections() {
 #[test]
 fn openai_api_transport_selection_is_narrow_and_invalid_config_is_visible() {
     for model in [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol-2026-11-17",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
         "gpt-6-astra",
         "gpt-6-sol",
         "gpt-6-luna",

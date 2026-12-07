@@ -9,6 +9,8 @@ use ratatui::{
 pub use angel_plug::palette::{
     HUD_BLUE, HUD_DANGER, HUD_DIM, HUD_GOLD, HUD_PHOSPHOR, HUD_PURPLE, HUD_TEXT, HUD_VERIFIED,
 };
+pub const HUD_MODAL_BG: ratatui::style::Color = ratatui::style::Color::Rgb(4, 10, 18);
+pub const HUD_PICK_BG: ratatui::style::Color = ratatui::style::Color::Rgb(16, 44, 68);
 const PANEL_STYLE: Style = Style::new().fg(HUD_TEXT);
 const DIM_PANEL_STYLE: Style = Style::new().fg(HUD_DIM);
 const CHROME_STYLE: Style = Style::new().fg(HUD_TEXT);
@@ -73,6 +75,23 @@ where
         })
         .style(PANEL_STYLE)
         .border_style(BORDER_STYLE)
+        .title_style(TITLE_STYLE)
+        .title(node_title(title))
+}
+
+pub fn hud_modal_block<'a, T>(title: T) -> Block<'a>
+where
+    T: Into<Line<'a>>,
+{
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(if crate::ui::glyphs::ascii_chrome_enabled() {
+            BorderType::Plain
+        } else {
+            BorderType::Rounded
+        })
+        .style(Style::new().fg(HUD_TEXT).bg(HUD_MODAL_BG))
+        .border_style(Style::new().fg(HUD_BLUE))
         .title_style(TITLE_STYLE)
         .title(node_title(title))
 }

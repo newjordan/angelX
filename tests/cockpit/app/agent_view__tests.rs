@@ -103,3 +103,54 @@ fn compact_profile_lines_borrow_the_route_label() {
         "caption must span the borrowed label: {body}"
     );
 }
+
+#[test]
+fn computer_activity_classifier_maps_modern_tools_to_subsystems_and_landmarks() {
+    let cases = [
+        ("browser", "action=open, url=https://docs.rs", ComputerSubsystem::Online, "Browsing", "ONLINE", "Gatehouse"),
+        ("web_fetch", "url=https://example.com", ComputerSubsystem::Online, "Online", "ONLINE", "Gatehouse"),
+        ("desktop", "action=screenshot", ComputerSubsystem::Vision, "Desktop", "DESKTOP", "Observatory"),
+        ("vision_look", "path=shot.png", ComputerSubsystem::Vision, "Vision", "VISION", "Observatory"),
+        ("grep", "pattern=loop_card", ComputerSubsystem::Read, "Searching", "SEARCHING", "Scriptorium"),
+        ("shell", "rg loop_card cockpit/src", ComputerSubsystem::Read, "Searching", "SEARCHING", "Scriptorium"),
+        ("str_replace", "path=src/lib.rs", ComputerSubsystem::Build, "Editing", "EDITING", "Smithy"),
+        ("shell", "cargo test --lib", ComputerSubsystem::Build, "Testing", "TESTING", "Smithy"),
+        ("code_mode", "script=...", ComputerSubsystem::Build, "Building", "BUILDING", "Smithy"),
+        ("consult_model", "question=review", ComputerSubsystem::Council, "Council", "COUNCIL", "Round Table"),
+        ("memory_recall", "query=bench", ComputerSubsystem::Memory, "Memory", "MEMORY", "Chapel"),
+        ("git_status", "", ComputerSubsystem::Memory, "Git", "GIT", "Rookery"),
+    ];
+    for (tool, args, sub, verb, badge, landmark) in cases {
+        let act = classify_computer_activity(tool, args);
+        assert_eq!(
+            (act.subsystem, act.bay_verb, act.world_badge, act.landmark),
+            (sub, verb, badge, landmark),
+            "tool={tool} args={args}"
+        );
+    }
+}
+
+#[test]
+fn computer_radar_lights_active_subsystem_and_explains_state() {
+    let active = classify_computer_activity("browser", "action=open, url=https://docs.rs");
+    let touched = ComputerSubsystem::Read.bit() | active.subsystem.bit();
+    let lines = computer_radar_lines(
+        PortraitState::Tool,
+        Some(active),
+        touched,
+        "Browsing docs.rs",
+        Some(Duration::from_millis(1200)),
+        2,
+        64,
+    );
+    let top = flatten(&lines[0..1]);
+    let bot = flatten(&lines[1..2]);
+    assert!(top.contains("◉ NET") && top.contains("· READ") && top.contains("○ BUILD"), "{top}");
+    assert!(bot.contains("Browsing docs.rs") && bot.contains("Gatehouse") && bot.contains("1.2s"), "{bot}");
+
+    let blocked = computer_radar_lines(PortraitState::Blocked, None, touched, "", None, 2, 64);
+    assert!(flatten(&blocked[1..2]).contains("awaiting your approval"));
+
+    let idle = computer_radar_lines(PortraitState::Idle, None, 0, "", None, 0, 64);
+    assert!(flatten(&idle[1..2]).contains("ready for instructions"));
+}

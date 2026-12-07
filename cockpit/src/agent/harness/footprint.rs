@@ -12,9 +12,11 @@ pub(crate) fn is_parallel_safe(name: &str) -> bool {
             | "semantic_read"
             | "vision_look"
             | "web_search"
+            | "web_fetch"
             | "outline"
             | "defs"
             | "list_dir"
+            | "self_map"
             | "git_diff"
             | "git_status"
             | "git_log"
@@ -24,6 +26,11 @@ pub(crate) fn is_parallel_safe(name: &str) -> bool {
             | "lsp_hover"
             | "lsp_symbols"
             | "lsp_workspace_symbol"
+            | "proc_list"
+            | "proc_status"
+            | "gpu_stat"
+            | "fleet_status"
+            | "vast_instances"
             | "word_count"
             | "benchmark_compare"
             | "reverse"
@@ -97,11 +104,37 @@ enum FootprintClass {
     Effect,
 }
 
-fn classify_footprint(name: &str, allow_writes: bool) -> FootprintClass {
+fn is_read_only_dynamic_call(name: &str, args: &Value) -> bool {
+    match name {
+        "http_request" => matches!(
+            args.get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET")
+                .trim()
+                .to_ascii_uppercase()
+                .as_str(),
+            "GET" | "HEAD"
+        ),
+        "desktop" => matches!(
+            args.get("action").and_then(Value::as_str).unwrap_or(""),
+            "status" | "windows" | "cursor"
+        ),
+        "browser" => matches!(
+            args.get("action").and_then(Value::as_str).unwrap_or(""),
+            "status" | "snapshot"
+        ),
+        "shell" => shell_inspection_identity_args(args).is_some(),
+        _ => false,
+    }
+}
+
+fn classify_footprint(name: &str, args: &Value, allow_writes: bool) -> FootprintClass {
     match name {
         "read_file" => FootprintClass::ScopedRead,
         "write_file" | "str_replace" | "multi_edit" if allow_writes => FootprintClass::ScopedWrite,
-        _ if is_parallel_safe(name) => FootprintClass::BroadRead,
+        _ if is_parallel_safe(name) || is_read_only_dynamic_call(name, args) => {
+            FootprintClass::BroadRead
+        }
         _ => FootprintClass::Effect,
     }
 }
@@ -113,7 +146,7 @@ fn footprint_with(
     resolve_read: impl FnOnce(&str) -> Option<PathBuf>,
     resolve_write: impl FnOnce(&str) -> Option<PathBuf>,
 ) -> Footprint {
-    match classify_footprint(name, allow_writes) {
+    match classify_footprint(name, args, allow_writes) {
         FootprintClass::ScopedRead => Footprint::Read {
             path: args
                 .get("path")
@@ -187,9 +220,15 @@ fn shell_inspection_identity(call: &ToolCall) -> Option<String> {
     if call.name != "shell" {
         return None;
     }
-    let command = crate::agent::tools::shell::shell_command_arg(&call.args)?.trim();
+    shell_inspection_identity_args(&call.args)
+}
+
+fn shell_inspection_identity_args(args: &Value) -> Option<String> {
+    let command = crate::agent::tools::shell::shell_command_arg(args)?.trim();
     if command.is_empty()
-        || [";", "&&", "||", ">", "<", "`", "$("]
+        || command.contains('\n')
+        || command.contains('\r')
+        || [";", "&", "||", ">", "<", "`", "$("]
             .iter()
             .any(|operator| command.contains(operator))
     {
@@ -205,17 +244,33 @@ fn shell_inspection_identity(call: &ToolCall) -> Option<String> {
             return false;
         };
         match program {
-            "rg" | "grep" | "ls" | "head" | "tail" | "wc" | "pwd" | "stat" | "file" | "tree"
+            "cat" | "grep" | "ls" | "head" | "tail" | "wc" | "pwd" | "stat" | "file" | "tree"
             | "which" => true,
-            "sed" => !words
+            "rg" => !words
                 .iter()
-                .any(|word| *word == "-i" || word.starts_with("-i") || *word == "--in-place"),
-            "find" => !words
-                .iter()
-                .any(|word| matches!(*word, "-delete" | "-exec" | "-execdir")),
-            "git" => words.get(1).is_some_and(|subcommand| {
-                matches!(*subcommand, "status" | "diff" | "log" | "show")
+                .any(|word| *word == "--pre" || word.starts_with("--pre=")),
+            "sed" => !words.iter().any(|word| {
+                *word == "-i"
+                    || word.starts_with("-i")
+                    || word.starts_with("--in-place")
+                    || *word == "-f"
+                    || word.starts_with("--file")
+                    || word.contains("w ")
             }),
+            "find" => !words.iter().any(|word| {
+                matches!(
+                    *word,
+                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf"
+                        | "-fls"
+                )
+            }),
+            "git" => {
+                words.get(1).is_some_and(|subcommand| {
+                    matches!(*subcommand, "status" | "diff" | "log" | "show")
+                }) && !words
+                    .iter()
+                    .any(|word| *word == "--output" || word.starts_with("--output="))
+            }
             _ => false,
         }
     });
@@ -357,6 +412,34 @@ pub(crate) fn batch_segments_in(
     calls: &[ToolCall],
 ) -> Vec<std::ops::Range<usize>> {
     batch_segments_in_with(boundary, calls, env_flag("ANGEL_PARALLEL_WRITES", true))
+}
+
+/// Segment a tool batch for execution under the active action-capsule mode.
+/// In `Approve` mode, calls that carry an action capsule serialize as `Effect`
+/// barriers while pure read-only bursts before or between them still execute in
+/// parallel.
+pub(crate) fn batch_segments_for_dispatch(
+    mode: ActionCapsuleMode,
+    boundary: &WorkspaceBoundary,
+    calls: &[ToolCall],
+) -> Vec<std::ops::Range<usize>> {
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    if !mode.needs_approval() {
+        return batch_segments_in(boundary, calls);
+    }
+    let footprints = calls
+        .iter()
+        .map(|call| {
+            if ActionPreview::from_call(call).is_some() {
+                Footprint::Effect
+            } else {
+                footprint_in(boundary, &call.name, &call.args, false)
+            }
+        })
+        .collect::<Vec<_>>();
+    segment_footprints(&footprints)
 }
 
 pub(crate) fn batch_segments_in_with(

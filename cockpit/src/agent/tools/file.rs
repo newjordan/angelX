@@ -1389,12 +1389,16 @@ fn apply_freeform_patch(root: &Path, text: &str) -> Result<String, String> {
     let _exit_guard = exit_safe_patch::Guard::enter()?;
     let (mut added, mut updated, mut deleted) = (0u32, 0u32, 0u32);
     let mut undo = Vec::with_capacity(planned.len());
+    let mut recorded_snapshots: Vec<(String, String)> = Vec::with_capacity(planned.len());
     for op in planned {
         let result = (|| -> Result<(), String> {
             match op {
                 PlannedFileOp::Add { path, content } => {
                     confined_create_new(root, Path::new(&path), &content)
                         .map_err(|error| format!("add file {path}: {error}"))?;
+                    if let Ok(text) = std::str::from_utf8(&content) {
+                        recorded_snapshots.push((path.clone(), text.to_string()));
+                    }
                     undo.push(UndoFileOp::Remove { path });
                     added += 1;
                     Ok(())
@@ -1444,6 +1448,9 @@ fn apply_freeform_patch(root: &Path, text: &str) -> Result<String, String> {
                                     ),
                                 });
                             }
+                            if let Ok(text) = std::str::from_utf8(&content) {
+                                recorded_snapshots.push((dest.clone(), text.to_string()));
+                            }
                             undo.push(UndoFileOp::UndoMove {
                                 source: path,
                                 destination: dest,
@@ -1451,6 +1458,7 @@ fn apply_freeform_patch(root: &Path, text: &str) -> Result<String, String> {
                             });
                         }
                         None => {
+                            let snapshot_text = std::str::from_utf8(&content).ok().map(str::to_string);
                             confined_edit(root, Path::new(&path), |bytes| {
                                 if bytes != original {
                                     return Err(format!(
@@ -1459,6 +1467,9 @@ fn apply_freeform_patch(root: &Path, text: &str) -> Result<String, String> {
                                 }
                                 Ok((content, ()))
                             })?;
+                            if let Some(text) = snapshot_text {
+                                recorded_snapshots.push((path.clone(), text));
+                            }
                             undo.push(UndoFileOp::Restore {
                                 path,
                                 content: original,
@@ -1478,6 +1489,9 @@ fn apply_freeform_patch(root: &Path, text: &str) -> Result<String, String> {
                 }
             });
         }
+    }
+    for (path, text) in recorded_snapshots {
+        crate::agent::hashline::record_snapshot(&path, &text);
     }
     Ok(format!(
         "applied freeform patch: {added} added, {updated} updated, {deleted} deleted"

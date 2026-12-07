@@ -642,6 +642,33 @@ impl Walker {
         let source = self.code_lines.concat();
         let physical_lines = physical_code_lines(&source);
 
+        let is_diff = lang_str.is_some_and(|l| {
+            l.eq_ignore_ascii_case("diff") || l.eq_ignore_ascii_case("patch")
+        });
+        if is_diff {
+            for raw_line in &physical_lines {
+                let style = if raw_line.starts_with("diff --git ")
+                    || raw_line.starts_with("+++ ")
+                    || raw_line.starts_with("--- ")
+                {
+                    Style::new().fg(HUD_BLUE).add_modifier(Modifier::BOLD)
+                } else if raw_line.starts_with("@@ ") {
+                    Style::new().fg(crate::ui::hud::HUD_GOLD)
+                } else if raw_line.starts_with('+') && !raw_line.starts_with("+++") {
+                    Style::new().fg(crate::ui::hud::HUD_VERIFIED)
+                } else if raw_line.starts_with('-') && !raw_line.starts_with("---") {
+                    Style::new().fg(crate::ui::hud::HUD_DANGER)
+                } else {
+                    DIM_STYLE
+                };
+                self.lines
+                    .extend(wrap_code_spans(vec![Span::styled(raw_line.clone(), style)], self.width));
+            }
+            self.lines.push(code_frame_bottom(self.width));
+            self.blank_line();
+            return;
+        }
+
         let mut highlighted: Vec<Vec<(syntect::highlighting::Style, String)>> = Vec::new();
 
         if let (Some(st), Some(syntax)) = (syntax_state, syntax) {
@@ -720,7 +747,7 @@ fn expand_code_tabs(line: &str) -> String {
 }
 
 fn code_frame_top(width: usize, label: &str) -> Line<'static> {
-    let frame_width = width.min(58);
+    let frame_width = width.min(96);
     if frame_width == 0 {
         return Line::raw("");
     }
@@ -748,7 +775,7 @@ fn code_frame_top(width: usize, label: &str) -> Line<'static> {
 }
 
 fn code_frame_bottom(width: usize) -> Line<'static> {
-    let frame_width = width.min(58);
+    let frame_width = width.min(96);
     let text = match frame_width {
         0 => String::new(),
         1 => "╰".to_string(),

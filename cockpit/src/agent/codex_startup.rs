@@ -81,6 +81,7 @@ impl CodexStartup {
                 .collect(),
             spec.route_metadata(),
         )
-        .with_catalog_selection(selection.clone(), Arc::clone(&self.catalog)))
+        .with_catalog_selection(selection.clone(), Arc::clone(&self.catalog))
+        .with_image_detail_original(spec.supports_image_detail_original))
     }
 }

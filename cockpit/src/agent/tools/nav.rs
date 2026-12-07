@@ -438,6 +438,31 @@ fn grep_file_results(
     match_cap: usize,
     result_line_cap: usize,
 ) -> (Vec<String>, bool) {
+    if context == 0 {
+        let mut results = Vec::new();
+        let mut truncated = false;
+        let mut match_count = 0usize;
+        for (index, line) in text.lines().enumerate() {
+            if !regex.is_match(line) {
+                continue;
+            }
+            match_count += 1;
+            if match_count > match_cap {
+                truncated = true;
+                break;
+            }
+            if results.len() >= result_line_cap {
+                truncated = true;
+                break;
+            }
+            let (formatted, line_truncated) =
+                truncate_grep_line(format!("{}:{}:{}", rel.display(), index + 1, line.trim_end()));
+            truncated |= line_truncated;
+            results.push(formatted);
+        }
+        return (results, truncated);
+    }
+
     let lines = text.lines().collect::<Vec<_>>();
     let mut matches = lines
         .iter()
@@ -462,19 +487,6 @@ fn grep_file_results(
         results.push(line);
         true
     };
-    if context == 0 {
-        for index in matches {
-            if !push(format!(
-                "{}:{}:{}",
-                rel.display(),
-                index + 1,
-                lines[index].trim_end()
-            )) {
-                break;
-            }
-        }
-        return (results, truncated);
-    }
 
     let mut windows = Vec::<(usize, usize)>::new();
     for index in &matches {
@@ -582,6 +594,19 @@ fn grep_confined_many_with_options(
         .case_insensitive(ignore_case)
         .build()
         .map_err(|e| format!("grep error: {e}"))?;
+    let prefilter = (!pattern.contains("(?")
+        && !pattern.contains(r"\A")
+        && !pattern.contains(r"\z")
+        && !pattern.contains(r"\r"))
+    .then(|| {
+        RegexBuilder::new(pattern)
+            .case_insensitive(ignore_case)
+            .multi_line(true)
+            .crlf(true)
+            .build()
+            .ok()
+    })
+    .flatten();
     let files = collect_grep_files(root, starts, allow_file_scope, options)?;
     let input_skipped = files
         .iter()
@@ -616,6 +641,12 @@ fn grep_confined_many_with_options(
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
+        if let Some(pf) = &prefilter
+            && !bytes.contains(&b'\r')
+            && !pf.is_match(&text)
+        {
+            continue;
+        }
         let (file_hits, locally_truncated) =
             grep_file_results(&rel, &text, &regex, context, match_cap, result_line_cap);
         if file_hits.is_empty() {
@@ -1018,18 +1049,22 @@ impl Tool for FindFilesTool {
     }
 }
 
-pub(crate) fn fuzzy_score(query: &str, path: &str) -> Option<i32> {
-    let qstr: String = query
-        .to_lowercase()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    let q: Vec<char> = qstr.chars().collect();
+fn fuzzy_score_prepared(qstr: &str, q: &[char], path: &str) -> Option<i32> {
     if q.is_empty() {
         return Some(0);
     }
-    let chars: Vec<char> = path.chars().collect();
-    let lchars: Vec<char> = path.to_lowercase().chars().collect();
+    let mut lchars: Vec<(char, bool)> = Vec::with_capacity(path.len());
+    let mut prev_upper = false;
+    for (idx, ch) in path.chars().enumerate() {
+        let is_upper = ch.is_uppercase();
+        let camel_here = idx > 0 && is_upper && !prev_upper;
+        let mut first = true;
+        for lc in ch.to_lowercase() {
+            lchars.push((lc, camel_here && first));
+            first = false;
+        }
+        prev_upper = is_upper;
+    }
 
     let mut score = 0i32;
     let mut qi = 0usize;
@@ -1038,9 +1073,9 @@ pub(crate) fn fuzzy_score(query: &str, path: &str) -> Option<i32> {
         if qi >= q.len() {
             break;
         }
-        if lchars[i] == q[qi] {
-            let prev_sep = i == 0 || matches!(lchars[i - 1], '/' | '_' | '-' | '.' | ' ');
-            let camel = i > 0 && chars[i].is_uppercase() && !chars[i - 1].is_uppercase();
+        let (lc, camel) = lchars[i];
+        if lc == q[qi] {
+            let prev_sep = i == 0 || matches!(lchars[i - 1].0, '/' | '_' | '-' | '.' | ' ');
             if prev_sep || camel {
                 score += 12;
             }
@@ -1060,21 +1095,37 @@ pub(crate) fn fuzzy_score(query: &str, path: &str) -> Option<i32> {
         return None;
     }
 
-    let pl = path.to_lowercase();
+    let pl: String = lchars.iter().map(|(c, _)| *c).collect();
     let base = pl.rsplit('/').next().unwrap_or(&pl);
-    if base.starts_with(&qstr) {
+    if base.starts_with(qstr) {
         score += 100;
-    } else if base.contains(&qstr) {
+    } else if base.contains(qstr) {
         score += 50;
     }
     score -= (lchars.len() as i32) / 16;
     Some(score)
 }
 
+pub(crate) fn fuzzy_score(query: &str, path: &str) -> Option<i32> {
+    let qstr: String = query
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let q: Vec<char> = qstr.chars().collect();
+    fuzzy_score_prepared(&qstr, &q, path)
+}
+
 pub(crate) fn rank_paths(query: &str, paths: &[String], limit: usize) -> Vec<String> {
+    let qstr: String = query
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let q: Vec<char> = qstr.chars().collect();
     let mut scored: Vec<(i32, &str)> = paths
         .iter()
-        .filter_map(|p| fuzzy_score(query, p).map(|s| (s, p.as_str())))
+        .filter_map(|p| fuzzy_score_prepared(&qstr, &q, p).map(|s| (s, p.as_str())))
         .collect();
     scored.sort_by(|a, b| {
         b.0.cmp(&a.0)

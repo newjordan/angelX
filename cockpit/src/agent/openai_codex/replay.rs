@@ -37,6 +37,16 @@ pub(crate) struct ResponseReplay {
 }
 
 impl ResponseReplay {
+    #[cfg(test)]
+    pub(crate) fn test_stub() -> Arc<Self> {
+        Arc::new(Self {
+            route: "test-route".to_string(),
+            through_assistant: [0u8; 32],
+            items: vec![serde_json::json!({"type": "reasoning", "encrypted_content": "stub"})],
+            extra_bytes: 0,
+        })
+    }
+
     pub(super) fn new(
         route: &str,
         prefix: &[ChatMsg],
@@ -73,7 +83,7 @@ impl ResponseReplay {
         }
         let extra_bytes = items
             .iter()
-            .filter(|item| item["type"] == "reasoning")
+            .filter(|item| matches!(item["type"].as_str(), Some("reasoning" | "compaction")))
             .map(|item| item.to_string().len())
             .sum();
         let assistant =
@@ -94,6 +104,34 @@ impl ResponseReplay {
     ) -> Option<&'a [Value]> {
         (self.route == route && self.through_assistant == *through_assistant)
             .then_some(self.items.as_slice())
+    }
+
+    pub(crate) fn with_appended_call(
+        &self,
+        prefix: &[ChatMsg],
+        updated_calls: &[ToolCall],
+        content: &str,
+        added: &ToolCall,
+    ) -> Arc<Self> {
+        let mut items = self.items.clone();
+        items.push(serde_json::json!({
+            "type": "function_call",
+            "call_id": added.id,
+            "name": added.name,
+            "arguments": added.args.to_string(),
+        }));
+        let assistant = ChatMsg::assistant_calls_full(
+            updated_calls.to_vec(),
+            None,
+            (!content.trim().is_empty()).then(|| content.to_string()),
+        );
+        let through_assistant = extend_digest(prefix_digests(prefix).last().unwrap(), &assistant);
+        Arc::new(Self {
+            route: self.route.clone(),
+            through_assistant,
+            items,
+            extra_bytes: self.extra_bytes,
+        })
     }
 
     pub(crate) fn extra_bytes(&self) -> usize {
@@ -157,8 +195,12 @@ impl ReplayItems {
                 .is_some_and(|status| status != "completed")
                 || !matches!(
                     item["type"].as_str(),
-                    Some("reasoning" | "message" | "function_call")
+                    Some("reasoning" | "message" | "function_call" | "compaction")
                 )
+                || (item["type"] == "compaction"
+                    && item["encrypted_content"]
+                        .as_str()
+                        .is_none_or(|value| value.is_empty()))
         }) {
             return Vec::new();
         }

@@ -683,6 +683,12 @@ pub(crate) fn static_model_window(model_l: &str) -> Option<(usize, bool)> {
         // OpenAI-style body key, so keep that separate capability conservative.
         return Some((500_000, false));
     }
+    if m.contains("gpt-6.2-sol") || m.contains("gpt-6.1-sol") || m.contains("gpt-6.1-terra") {
+        return Some((500_000, true));
+    }
+    if m.contains("gpt-6") {
+        return Some((272_000, true));
+    }
     if m.contains("gpt-5") || m.contains("codex") {
         return Some((400_000, true));
     }
@@ -888,9 +894,9 @@ pub(crate) fn is_qwen4_model(model_l: &str) -> bool {
         .split(|c: char| matches!(c, '/' | ':' | ',' | ' ' | '\t'))
         .any(|part| {
             part == "qwen4"
-                || part
-                    .strip_prefix("qwen4")
-                    .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('.') || rest.starts_with('_'))
+                || part.strip_prefix("qwen4").is_some_and(|rest| {
+                    rest.starts_with('-') || rest.starts_with('.') || rest.starts_with('_')
+                })
         })
 }
 
@@ -993,7 +999,11 @@ pub(crate) fn catalog_capabilities(
         .or_else(|| v.pointer("/data/0/meta/n_ctx").and_then(|x| x.as_u64()))
         .or_else(|| {
             by_id
-                .and_then(|e| e.get("context_length"))
+                .and_then(|e| {
+                    e.get("context_length")
+                        .or_else(|| e.get("context_window"))
+                        .or_else(|| e.get("max_model_len"))
+                })
                 .and_then(|x| x.as_u64())
         })
         .filter(|&n| n > 0)
@@ -1794,6 +1804,57 @@ fn glm_reasoning_loop_guard_enabled() -> bool {
     glm_reasoning_loop_guard_from_env()
 }
 
+/// Universal streaming verbatim repetition-loop guard for non-GLM reasoning
+/// models (default ON; `ANGEL_REASONING_LOOP_GUARD=0` disables). Only trips
+/// after 16 KiB of pure reasoning when an 80-byte non-whitespace slice repeats
+/// >= 6 times in the trailing 8 KiB, so genuine derivations never false-positive.
+fn universal_reasoning_loop_guard_enabled() -> bool {
+    std::env::var("ANGEL_REASONING_LOOP_GUARD")
+        .ok()
+        .map(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off" | "disabled"
+            )
+        })
+        .unwrap_or(true)
+}
+
+/// Streaming pure-reasoning abort ceiling (seconds) for Qwen4 at `low` or
+/// `none` effort when zero content and zero tool calls have been emitted.
+/// Prevents 5–10 minute `<think>` spirals on local vLLM serves while never
+/// throttling explicit `high` / `xhigh` thinking runs.
+/// Override via `ANGEL_QWEN4_THINK_ABORT_SECS` (`0` disables).
+fn qwen4_low_effort_think_abort_secs(is_hop1: bool, body: &serde_json::Value) -> u64 {
+    let effort = body
+        .get("reasoning_effort")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase());
+    let is_low_or_none = matches!(effort.as_deref(), Some("low") | Some("none") | Some("off"));
+    if !is_low_or_none {
+        return 0;
+    }
+    if let Ok(raw) = std::env::var("ANGEL_QWEN4_THINK_ABORT_SECS")
+        && let Ok(secs) = raw.trim().parse::<u64>()
+    {
+        return secs;
+    }
+    if is_hop1 { 120 } else { 150 }
+}
+
+/// Maximum `reasoning_content` bytes replayed into subsequent turns for Qwen4.
+/// Defaults to `4096` bytes (bounded replay): keeps focused multi-turn debugging
+/// memory across hops (preventing amnesia/hop-thrashing on hard tasks) while
+/// still omitting bloated `> 4 KiB` `<think>` spirals so follow-up hops do not
+/// imitate runaway reasoning length. Set `ANGEL_QWEN4_REPLAY_REASONING_MAX_BYTES=0`
+/// to disable replay completely.
+fn qwen4_replay_reasoning_max_bytes() -> usize {
+    std::env::var("ANGEL_QWEN4_REPLAY_REASONING_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(4_096)
+}
+
 /// Detect verbatim repetition spirals inside streaming `reasoning_content`.
 /// Only inspects the trailing 8 KiB once reasoning reaches 16 KiB; triggers
 /// only when a non-trivial 80-byte slice repeats >= 6 times in that window so
@@ -1848,6 +1909,53 @@ fn glm_runaway_retry_count(body: &serde_json::Value) -> usize {
         .unwrap_or(0)
 }
 
+fn runaway_retry_effort<'a>(
+    model_l: &str,
+    effort: Option<&'a str>,
+    attempt: usize,
+) -> Option<&'a str> {
+    if is_qwen4_model(model_l) {
+        if attempt >= 2 {
+            // Qwen4 supports `none` (mapped to template `off`) — stepping down
+            // on retry 2/2 guarantees a wedged `<think>` spiral breaks out and
+            // emits a concrete tool call immediately.
+            Some("none")
+        } else {
+            effort
+        }
+    } else if model_l.contains("glm") {
+        glm_runaway_retry_effort(effort, attempt)
+    } else {
+        effort
+    }
+}
+
+fn glm_runaway_retry_effort(effort: Option<&str>, attempt: usize) -> Option<&str> {
+    if attempt >= 2 {
+        if effort.is_some_and(|e| e.trim().eq_ignore_ascii_case("none")) {
+            effort
+        } else {
+            Some("low")
+        }
+    } else {
+        effort
+    }
+}
+
+fn glm_think_abort_budget_secs(base: u64, runaway_retries: usize) -> u64 {
+    if base == 0 {
+        0
+    } else if runaway_retries == 0 {
+        base
+    } else if runaway_retries == 1 {
+        base.min(90)
+    } else {
+        // Retry 2/2 runs at `reasoning_effort = "low"` with `require_tool = true`;
+        // keep a firm ceiling so a wedged stream can never burn 10-19 minutes.
+        base.max(180)
+    }
+}
+
 fn append_glm_runaway_cue(body: &mut serde_json::Value, attempt: usize, require_tool: bool) {
     if require_tool {
         body["tool_choice"] = serde_json::json!("required");
@@ -1862,10 +1970,20 @@ fn append_glm_runaway_cue(body: &mut serde_json::Value, attempt: usize, require_
         )
     };
     if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
-        messages.push(serde_json::json!({
-            "role": "user",
-            "content": cue
-        }));
+        // Avoid emitting consecutive `role: "user"` messages which strict
+        // alternating-role chat templates reject with HTTP 400.
+        if let Some(last) = messages.last_mut()
+            && last.get("role").and_then(|r| r.as_str()) == Some("user")
+            && let Some(prev) = last.get("content").and_then(|c| c.as_str())
+        {
+            let merged = format!("{prev}\n\n{cue}");
+            last["content"] = serde_json::json!(merged);
+        } else {
+            messages.push(serde_json::json!({
+                "role": "user",
+                "content": cue
+            }));
+        }
     }
 }
 
@@ -2804,12 +2922,69 @@ impl HttpClub {
         (None, None)
     }
 
+    /// Closed-weight cloud-only model families that cannot be hosted on a local
+    /// llama.cpp / Ollama server even when reached through a loopback metering proxy.
+    /// Open-weight families (DeepSeek-V4, GLM-5, Qwen4) are intentionally excluded
+    /// so local self-hosted serves always probe live `--ctx-size`.
+    fn is_cloud_only_model(model_l: &str) -> bool {
+        is_grok_xhigh_model(model_l)
+            || model_l.contains("claude")
+            || model_l.contains("gpt-5")
+            || model_l.contains("gpt-6")
+            || model_l.contains("gpt-4")
+            || model_l.starts_with("o1")
+            || model_l.starts_with("o3")
+            || model_l.starts_with("o4")
+            || model_l.contains("gemini-")
+    }
+
+    /// True when `probe_metadata` can satisfy a known cloud model straight from
+    /// the static capability table without blocking Hop 1 on 400–1200ms of
+    /// `/props` or `/v1/models` startup round-trips. Local self-hosted servers
+    /// (llama.cpp/vLLM) always probe live so custom `--ctx-size` flags are
+    /// honored accurately.
+    fn can_skip_blocking_cloud_metadata_probe(
+        base_url: &str,
+        provider_contract: Option<ProviderContract>,
+        follow_backend: bool,
+        model_l: &str,
+    ) -> Option<(usize, bool)> {
+        if follow_backend || crate::agent::harness::env_flag("ANGEL_CLOUD_METADATA_PROBE", false) {
+            return None;
+        }
+        let (static_ctx, static_cache) = static_model_window(model_l)?;
+        if static_ctx == 0 {
+            return None;
+        }
+        if !is_private_host(base_url)
+            || provider_contract.is_some()
+            || Self::is_cloud_only_model(model_l)
+        {
+            Some((static_ctx, static_cache))
+        } else {
+            None
+        }
+    }
+
     /// Build the full [`Metadata`] for this club: probe the live window and
     /// capability declarations, fall back to a small static map for known cloud
     /// models. A `context_window` of `0` means genuinely unknown.
     fn probe_metadata(&self) -> Metadata {
         let model = self.model_id().unwrap_or_default();
         let model_l = model.to_ascii_lowercase();
+        if let Some((static_ctx, static_cache)) = Self::can_skip_blocking_cloud_metadata_probe(
+            &self.base_url,
+            self.provider_contract,
+            self.follow_backend,
+            &model_l,
+        ) {
+            return Metadata {
+                context_window: static_ctx,
+                supports_cache: static_cache,
+                supports_reasoning: folklore_reasoning(&model_l),
+                supports_tools: true,
+            };
+        }
         let (live, declared_reasoning) = self.probe_backend_capabilities(&model);
         let (static_ctx, static_cache) = static_model_window(&model_l).unwrap_or((0, false));
         let context_window = live.unwrap_or(static_ctx);
@@ -3006,6 +3181,9 @@ impl HttpClub {
     /// the tokens it generated.
     fn replays_private_reasoning(&self, model: &str) -> bool {
         let model_l = model.to_ascii_lowercase();
+        if is_qwen4_model(&model_l) && qwen4_replay_reasoning_max_bytes() == 0 {
+            return false;
+        }
         self.is_deepseek_v4_provider_route(&model_l)
             || self.is_kimi_provider_route(&model_l)
             || self.is_meta_provider_route(&model_l)
@@ -3150,10 +3328,16 @@ impl HttpClub {
                 || self.glm_preserved_thinking(&model_l_early));
         let squeeze_harness_ws = self.caveman_candidate && econ_enabled();
         if replay_private_reasoning || squeeze_harness_ws {
+            let qwen4_replay_cap = is_qwen4_model(&model_l_early)
+                .then(qwen4_replay_reasoning_max_bytes);
             for (message, wire) in messages.iter().zip(outbound.iter_mut()) {
                 if replay_private_reasoning && message.role == ChatRole::Assistant {
                     if let Some(reasoning) = &message.private_reasoning {
-                        wire["reasoning_content"] = json!(reasoning.as_ref());
+                        let within_cap = qwen4_replay_cap
+                            .is_none_or(|cap| cap > 0 && reasoning.len() <= cap);
+                        if within_cap {
+                            wire["reasoning_content"] = json!(reasoning.as_ref());
+                        }
                     } else if pass_back_every_turn {
                         wire["reasoning_content"] = json!("");
                     }
@@ -3429,12 +3613,15 @@ impl HttpClub {
                         }
                     }
                     ReasoningDialect::OpenAiEffort if is_qwen4_model(&model_l) => {
-                        // Qwen4 docs name the disabled level "off", while OpenAI-compatible
-                        // servers (vLLM) require top-level "none" and map it to "off".
-                        let wire = if effort.eq_ignore_ascii_case("off") {
-                            "none"
-                        } else {
-                            effort.as_str()
+                        // Qwen4 vLLM schema accepts only none/low/high/xhigh and
+                        // rejects medium/minimal/max/off with HTTP 400. Clamp so
+                        // env/call overrides never trip permanent rejection.
+                        let wire = match effort.trim().to_ascii_lowercase().as_str() {
+                            "off" | "none" => "none",
+                            "minimal" | "low" => "low",
+                            "medium" | "high" => "high",
+                            "xhigh" | "max" | "ultra" => "xhigh",
+                            _ => "low",
                         };
                         body["reasoning_effort"] = json!(wire);
                     }
@@ -4110,7 +4297,8 @@ impl HttpClub {
                     return Ok((r, accounting));
                 }
                 Err(ureq::Error::Status(code, r)) => {
-                    // Snapshot the header before the body read consumes the response.
+                    // Snapshot the retry headers before the body read consumes the response.
+                    let retry_ms_hdr = r.header("retry-after-ms").map(str::to_string);
                     let retry_hdr = r.header("retry-after").map(str::to_string);
                     let vetoed = provider_vetoes_retry(r.header("x-should-retry"));
                     let mut detail = String::new();
@@ -4196,13 +4384,20 @@ impl HttpClub {
                         && attempt < retries
                         && !vetoed
                     {
-                        let wait =
-                            retry_after(retry_hdr.as_deref(), backoff_cap).unwrap_or_else(|| {
-                                jittered(
-                                    backoff_delay(backoff_base, backoff_cap, attempt),
-                                    p.jitter,
-                                )
-                            });
+                        let wait = super::retry::retry_after_from_headers(
+                            |name| match name {
+                                "retry-after-ms" => retry_ms_hdr.as_deref(),
+                                "retry-after" => retry_hdr.as_deref(),
+                                _ => None,
+                            },
+                            backoff_cap,
+                        )
+                        .unwrap_or_else(|| {
+                            jittered(
+                                backoff_delay(backoff_base, backoff_cap, attempt),
+                                p.jitter,
+                            )
+                        });
                         if queue_full {
                             queue_attempt += 1;
                         } else if code == 429 {
@@ -4616,6 +4811,7 @@ impl Club for HttpClub {
             || self.is_gemini_provider_route(&model_l)
             || self.is_grok_provider_route(&model_l)
             || self.is_openai_provider_route(&model_l)
+            || is_qwen4_model(&model_l)
         {
             let base = model_l.rsplit('/').next().unwrap_or(&model_l);
             static_model_input_modalities(base)
@@ -4887,19 +5083,22 @@ impl Club for HttpClub {
             }
             Err(e) if !emitted && e.as_str() == GLM_RUNAWAY_REASONING_ERR => {
                 let mut last_err = first;
-                let require_tool = !tools.is_empty() && messages.len() <= 10;
+                let model_l = self.model_id_cached().unwrap_or_default().to_ascii_lowercase();
+                let is_glm_or_qwen4 = model_l.contains("glm") || is_qwen4_model(&model_l);
                 for attempt in 1..=2usize {
+                    let require_tool = is_glm_or_qwen4
+                        && !tools.is_empty()
+                        && (messages.len() <= 10 || attempt >= 2);
+                    let retry_effort = runaway_retry_effort(&model_l, effort, attempt);
                     let Ok(mut retry) =
-                        self.build_body_with_effort(messages, tools, true, effort)
+                        self.build_body_with_effort(messages, tools, true, retry_effort)
                     else {
                         return last_err;
                     };
-                    for a in 1..=attempt {
-                        append_glm_runaway_cue(&mut retry, a, require_tool);
-                    }
+                    append_glm_runaway_cue(&mut retry, attempt, require_tool);
                     eprintln!(
-                        "[club:{}] GLM runaway/looping reasoning aborted — retry {}/2 (require_tool={})",
-                        self.name, attempt, require_tool
+                        "[club:{}] runaway/looping reasoning aborted — retry {}/2 (require_tool={}, effort={:?})",
+                        self.name, attempt, require_tool, retry_effort
                     );
                     let mut retry_emitted = false;
                     let mut retry_wrapped = |delta: StreamDelta| {
@@ -5296,28 +5495,40 @@ impl HttpClub {
             let replay_private_reasoning = !model_l_obs.is_empty()
                 && self.replays_private_reasoning(&model_l_obs);
             let is_glm_obs = self.is_glm_provider_route(&model_l_obs);
+            let is_qwen4_obs = is_qwen4_model(&model_l_obs);
             let runaway_retries = glm_runaway_retry_count(&body);
             let is_hop1_obs = !tools.is_empty()
                 && !body.get("messages").and_then(|m| m.as_array()).is_some_and(|ms| {
                     ms.iter()
                         .any(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
                 });
-            let glm_think_abort_secs = if is_glm_obs && runaway_retries < 2 {
+            let glm_think_abort_secs = if is_glm_obs {
                 let base = if is_hop1_obs {
                     let h1 = glm_hop1_think_abort_secs();
                     if h1 > 0 { h1 } else { glm_hop_think_abort_secs() }
                 } else {
                     glm_hop_think_abort_secs()
                 };
-                if runaway_retries == 1 && base > 0 {
-                    base.min(90)
-                } else {
+                glm_think_abort_budget_secs(base, runaway_retries)
+            } else if is_qwen4_obs {
+                let base = qwen4_low_effort_think_abort_secs(is_hop1_obs, &body);
+                if base == 0 {
+                    0
+                } else if runaway_retries == 0 {
                     base
+                } else if runaway_retries == 1 {
+                    base.min(60)
+                } else {
+                    base.max(120)
                 }
             } else {
                 0
             };
-            let glm_loop_guard = is_glm_obs && runaway_retries < 2 && glm_reasoning_loop_guard_enabled();
+            let glm_loop_guard = if is_glm_obs {
+                glm_reasoning_loop_guard_enabled()
+            } else {
+                universal_reasoning_loop_guard_enabled()
+            };
             // No clock on a live stream: a model thinking behind keep-alives or a
             // quiet socket is never cut. The stream ends when the server ends it,
             // or when the operator cancels (which aborts the socket at once).
@@ -5535,8 +5746,15 @@ impl HttpClub {
                                     if glm_think_abort_secs > 0
                                         && stream_started.elapsed().as_secs() >= glm_think_abort_secs
                                     {
+                                        let fam = if is_glm_obs {
+                                            "GLM"
+                                        } else if is_qwen4_obs {
+                                            "Qwen4"
+                                        } else {
+                                            "model"
+                                        };
                                         eprintln!(
-                                            "[club:{}] GLM {} thinking exceeded {}s ({} reasoning bytes, 0 tool frames) — aborting to act now",
+                                            "[club:{}] {fam} {} thinking exceeded {}s ({} reasoning bytes, 0 tool frames) — aborting to act now",
                                             self.name,
                                             if is_hop1_obs { "Hop-1" } else { "single-hop" },
                                             glm_think_abort_secs,
@@ -5549,7 +5767,7 @@ impl HttpClub {
                                         next_loop_check_bytes = r_len + 2_048;
                                         if detect_reasoning_repetition_loop(acc.reasoning_text()) {
                                             eprintln!(
-                                                "[club:{}] GLM streaming reasoning repetition loop detected at {} bytes — aborting",
+                                                "[club:{}] streaming reasoning repetition loop detected at {} bytes — aborting",
                                                 self.name, r_len
                                             );
                                             abort.abort();

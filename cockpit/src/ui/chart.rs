@@ -8,7 +8,7 @@
 use dotmax::BrailleGrid;
 use dotmax::primitives::draw_line;
 use ratatui::{
-    style::{Color, Style},
+    style::Style,
     text::{Line, Span, Text},
 };
 
@@ -50,7 +50,7 @@ fn plot(grid: &mut BrailleGrid, series: &[f32], w_cells: usize, h_cells: usize) 
 }
 
 fn grid_to_text(grid: &BrailleGrid, w_cells: usize, h_cells: usize) -> Text<'static> {
-    let accent = Style::new().fg(Color::Green);
+    let accent = Style::new().fg(crate::ui::hud::HUD_PHOSPHOR);
     let mut lines = Vec::with_capacity(h_cells);
     for y in 0..h_cells {
         let mut row = String::with_capacity(w_cells);

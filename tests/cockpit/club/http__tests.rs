@@ -2098,6 +2098,48 @@ fn prewarm_runs_the_window_probe_early_and_publishes_it_where_it_always_was() {
 }
 
 #[test]
+fn known_cloud_model_skips_blocking_startup_metadata_probes() {
+    let _guard = crate::tests::env_lock();
+    let _opt_out = EnvGuard::unset("ANGEL_CLOUD_METADATA_PROBE");
+    let delay = Duration::from_millis(120);
+
+    // 1. Contracted cloud model behind a local metering proxy (DeepSeek V4): 0 HTTP probes, <50ms.
+    let (base, paths, stop, server) = serve_slow_probes(delay);
+    let ds = HttpClub::new("ds-fast", base, "deepseek-v4-flash", None)
+        .with_provider_contract(ProviderContract::DeepSeek);
+    let started = Instant::now();
+    let meta = ds.metadata().expect("static metadata returned immediately");
+    let elapsed = started.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    assert_eq!(meta.context_window, 1_000_000);
+    assert!(meta.supports_cache);
+    assert!(paths.lock().unwrap().is_empty(), "expected 0 probes, got {:?}", *paths.lock().unwrap());
+    assert!(elapsed < Duration::from_millis(50), "took {elapsed:?}");
+
+    // 2. Closed-weight cloud model behind an uncontracted loopback proxy (Grok 4.7): 0 HTTP probes.
+    let (base, paths, stop, server) = serve_slow_probes(delay);
+    let grok = HttpClub::new("grok-proxy", base, "grok-4.7", None);
+    let started = Instant::now();
+    let meta = grok.metadata().expect("grok static metadata returned immediately");
+    let elapsed = started.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    assert_eq!(meta.context_window, 500_000);
+    assert!(paths.lock().unwrap().is_empty(), "expected 0 probes, got {:?}", *paths.lock().unwrap());
+    assert!(elapsed < Duration::from_millis(50), "took {elapsed:?}");
+
+    // 3. Local open-weight model on loopback (qwen3.8-27b) MUST still probe live for custom --ctx-size!
+    let (base, paths, stop, server) = serve_slow_probes(Duration::from_millis(10));
+    let local = HttpClub::new("local-qwen", base, "qwen3.8-27b", None);
+    let meta = local.metadata().expect("local server probed");
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    assert!(!paths.lock().unwrap().is_empty(), "local server must still probe live");
+    assert!(meta.context_window > 0);
+}
+
+#[test]
 fn a_provider_retry_veto_is_sent_once() {
     let _guard = crate::tests::env_lock();
     let _retries = EnvGuard::set("ANGEL_HTTP_RETRIES", "1");
@@ -2196,4 +2238,53 @@ fn only_a_rejected_certificate_is_a_permanent_transport_failure() {
     ] {
         assert!(!error_indicates_certificate_rejected(error), "{error}");
     }
+}
+
+#[test]
+fn glm_runaway_retry_effort_steps_down_to_low_on_retry_two() {
+    assert_eq!(glm_runaway_retry_effort(Some("max"), 1), Some("max"));
+    assert_eq!(glm_runaway_retry_effort(None, 1), None);
+    assert_eq!(glm_runaway_retry_effort(Some("max"), 2), Some("low"));
+    assert_eq!(glm_runaway_retry_effort(Some("high"), 2), Some("low"));
+    assert_eq!(glm_runaway_retry_effort(None, 2), Some("low"));
+    assert_eq!(glm_runaway_retry_effort(Some("none"), 2), Some("none"));
+}
+
+#[test]
+fn glm_think_abort_budget_bounds_retry_two_without_disabling_zero() {
+    assert_eq!(glm_think_abort_budget_secs(0, 0), 0);
+    assert_eq!(glm_think_abort_budget_secs(0, 1), 0);
+    assert_eq!(glm_think_abort_budget_secs(0, 2), 0);
+    assert_eq!(glm_think_abort_budget_secs(60, 0), 60);
+    assert_eq!(glm_think_abort_budget_secs(120, 0), 120);
+    assert_eq!(glm_think_abort_budget_secs(60, 1), 60);
+    assert_eq!(glm_think_abort_budget_secs(120, 1), 90);
+    assert_eq!(glm_think_abort_budget_secs(60, 2), 180);
+    assert_eq!(glm_think_abort_budget_secs(120, 2), 180);
+    assert_eq!(glm_think_abort_budget_secs(240, 2), 240);
+}
+
+#[test]
+fn qwen4_model_detection_and_low_effort_runaway_guards() {
+    let _guard = crate::tests::env_lock();
+    assert!(is_qwen4_model("qwen4-35b-a3b"));
+    assert!(is_qwen4_model("qwen/qwen4-35b-a3b"));
+    assert!(is_qwen4_model("radixark/qwen4-35b-a3b-nvfp4"));
+    assert!(is_qwen4_model("qwen4"));
+    assert!(!is_qwen4_model("qwen3.8-27b"));
+    assert!(!is_qwen4_model("qwen3-4b"));
+    assert!(!is_qwen4_model("qwen-4b"));
+
+    let low = serde_json::json!({ "reasoning_effort": "low" });
+    let high = serde_json::json!({ "reasoning_effort": "high" });
+    let xhigh = serde_json::json!({ "reasoning_effort": "xhigh" });
+    assert_eq!(qwen4_low_effort_think_abort_secs(true, &low), 120);
+    assert_eq!(qwen4_low_effort_think_abort_secs(false, &low), 150);
+    assert_eq!(qwen4_low_effort_think_abort_secs(true, &high), 0);
+    assert_eq!(qwen4_low_effort_think_abort_secs(false, &xhigh), 0);
+
+    assert_eq!(runaway_retry_effort("qwen4-35b-a3b", Some("low"), 1), Some("low"));
+    assert_eq!(runaway_retry_effort("qwen4-35b-a3b", Some("low"), 2), Some("none"));
+    assert_eq!(runaway_retry_effort("glm-5.3-flash", Some("high"), 2), Some("low"));
+    assert_eq!(qwen4_replay_reasoning_max_bytes(), 4_096);
 }

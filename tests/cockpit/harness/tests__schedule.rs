@@ -12,9 +12,109 @@ fn parallel_reads_still_parallelize() {
         tc("grep", serde_json::json!({"pattern":"x"})),
         tc("read_file", serde_json::json!({"path":"a.rs"})),
         tc("list_dir", serde_json::json!({"path":"."})),
+        tc("web_fetch", serde_json::json!({"url":"https://example.com"})),
+        tc("self_map", serde_json::json!({})),
     ];
     assert!(batch_parallelizable_with(&b, true));
     assert!(batch_parallelizable_with(&b, false));
+}
+
+#[test]
+fn dispatch_parallel_segment_runs_concurrently_and_preserves_context_and_errors() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    struct SlowReadTool {
+        name: &'static str,
+        seen_depth: Arc<AtomicUsize>,
+        sleep_ms: u64,
+        fail: bool,
+    }
+    impl Tool for SlowReadTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn def(&self) -> ToolDef {
+            ToolDef {
+                name: self.name.into(),
+                description: String::new(),
+                params: serde_json::json!({}),
+            }
+        }
+        fn call(&self, _args: &Value) -> Result<String, String> {
+            self.seen_depth
+                .store(crate::agent::harness::lane::subcall_depth(), Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(self.sleep_ms));
+            if self.fail {
+                Err(format!("detailed diagnostic {}", "x".repeat(260)))
+            } else {
+                Ok("ok".into())
+            }
+        }
+    }
+
+    let seen_depth = Arc::new(AtomicUsize::new(0));
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(SlowReadTool {
+        name: "read_file",
+        seen_depth: Arc::clone(&seen_depth),
+        sleep_ms: 60,
+        fail: false,
+    }));
+    registry.register(Box::new(SlowReadTool {
+        name: "web_fetch",
+        seen_depth: Arc::clone(&seen_depth),
+        sleep_ms: 60,
+        fail: true,
+    }));
+    let calls = vec![
+        tc("read_file", serde_json::json!({"path":"a.rs"})),
+        tc("read_file", serde_json::json!({"path":"b.rs"})),
+        tc("read_file", serde_json::json!({"path":"c.rs"})),
+        tc("web_fetch", serde_json::json!({"url":"https://x.test"})),
+    ];
+    let (tx, rx) = mpsc::channel();
+    let cancel = AtomicBool::new(false);
+    let receipts = Mutex::new(vec![None; calls.len()]);
+    let _depth_guard = crate::agent::harness::lane::SubcallDepthGuard::inherit(2);
+
+    let started = Instant::now();
+    let results = crate::agent::harness::turn::dispatch::dispatch_parallel_segment(
+        &registry,
+        &Hooks::default(),
+        &calls,
+        0,
+        1,
+        false,
+        &tx,
+        &cancel,
+        None,
+        &receipts,
+    );
+    let elapsed = started.elapsed();
+
+    assert_eq!(results.len(), 4);
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "4×60ms parallel reads must beat 240ms serial floor (took {elapsed:?})"
+    );
+    assert_eq!(
+        seen_depth.load(Ordering::SeqCst),
+        2,
+        "worker threads must inherit parent subcall_depth"
+    );
+    let events: Vec<TurnEvent> = rx.try_iter().collect();
+    let error_summary = events.iter().find_map(|ev| match ev {
+        TurnEvent::ToolResult { name, summary, .. } if name == "web_fetch" => Some(summary.clone()),
+        _ => None,
+    });
+    assert!(
+        error_summary
+            .as_deref()
+            .is_some_and(|s| s.starts_with("tool error:") && s.len() > 260),
+        "parallel dispatch must preserve full tool error summaries: {error_summary:?}"
+    );
 }
 
 #[test]

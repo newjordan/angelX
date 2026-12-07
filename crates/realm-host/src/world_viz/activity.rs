@@ -56,7 +56,20 @@ pub fn classify_tool_activity(name: &str, args_summary: &str) -> ClassifiedActiv
         || leaf.contains("research")
         || matches!(
             leaf.as_str(),
-            "arxiv" | "scholar" | "openalex" | "crossref" | "pubmed" | "uniprot" | "europepmc"
+            "arxiv"
+                | "scholar"
+                | "openalex"
+                | "crossref"
+                | "pubmed"
+                | "uniprot"
+                | "europepmc"
+                | "vision_look"
+                | "imagegen"
+                | "video"
+                | "desktop"
+                | "graph"
+                | "gpu_stat"
+                | "benchmark_compare"
         )
     {
         return classified(Building::Observatory, RealmActivity::Research);
@@ -64,7 +77,16 @@ pub fn classify_tool_activity(name: &str, args_summary: &str) -> ClassifiedActiv
     if leaf.contains("delegate")
         || leaf.contains("swarm")
         || leaf.contains("formation")
-        || matches!(leaf.as_str(), "present" | "moa")
+        || matches!(
+            leaf.as_str(),
+            "present"
+                | "moa"
+                | "consult_model"
+                | "code_review"
+                | "spawn"
+                | "wait_agent"
+                | "join_agents"
+        )
     {
         return classified(Building::RoundTable, RealmActivity::Council);
     }
@@ -82,7 +104,15 @@ pub fn classify_tool_activity(name: &str, args_summary: &str) -> ClassifiedActiv
         || leaf.contains("remote")
         || matches!(
             leaf.as_str(),
-            "push" | "fetch" | "git_push" | "git_fetch" | "git_pull" | "git_clone"
+            "browser"
+                | "push"
+                | "fetch"
+                | "git_push"
+                | "git_fetch"
+                | "git_pull"
+                | "git_clone"
+                | "fleet_status"
+                | "vast_instances"
         )
     {
         return classified(Building::Gatehouse, RealmActivity::Dispatch);
@@ -102,7 +132,16 @@ pub fn classify_tool_activity(name: &str, args_summary: &str) -> ClassifiedActiv
         || leaf.contains("test")
         || matches!(
             leaf.as_str(),
-            "cargo" | "check" | "lint" | "fmt" | "str_replace" | "tool_repair"
+            "cargo"
+                | "check"
+                | "lint"
+                | "fmt"
+                | "str_replace"
+                | "tool_repair"
+                | "code_mode"
+                | "proc_status"
+                | "proc_stop"
+                | "proc_list"
         )
     {
         return classified(Building::Smithy, RealmActivity::Forge);
@@ -113,6 +152,7 @@ pub fn classify_tool_activity(name: &str, args_summary: &str) -> ClassifiedActiv
         || leaf.contains("find")
         || leaf.contains("symbol")
         || leaf.contains("definition")
+        || leaf.starts_with("lsp_")
         || matches!(
             leaf.as_str(),
             "list_dir" | "outline" | "defs" | "self_map" | "hover" | "references" | "labyrinth"
@@ -134,6 +174,7 @@ pub fn classify_tool_activity(name: &str, args_summary: &str) -> ClassifiedActiv
             "wget ",
             "ssh ",
             "scp ",
+            "gh ",
         ]
         .iter()
         .any(|verb| args.contains(verb))
@@ -149,21 +190,37 @@ pub fn classify_tool_activity(name: &str, args_summary: &str) -> ClassifiedActiv
         if [
             "cargo ",
             "cargo",
+            "rustc ",
             "make ",
             "ninja ",
             "cmake ",
+            "gcc ",
+            "clang ",
             "go test",
+            "go build",
             "npm test",
-            "pnpm test",
-            "yarn test",
+            "npm run",
+            "pnpm ",
+            "yarn ",
             "pytest",
-            "mvn test",
-            "gradle test",
+            "unittest",
+            "ruff ",
+            "mypy ",
+            "vitest",
+            "jest",
+            "tsc",
+            "zig ",
         ]
         .iter()
         .any(|verb| args.contains(verb))
         {
             return classified(Building::Smithy, RealmActivity::Forge);
+        }
+        if ["rg ", "grep ", "fd ", "find "]
+            .iter()
+            .any(|verb| args.contains(verb))
+        {
+            return classified(Building::Scriptorium, RealmActivity::Study);
         }
     }
 
@@ -301,6 +358,9 @@ pub fn herald(name: &str, args_summary: &str) -> Herald {
         RealmActivity::Forge if leaf == "tool_repair" => {
             heralded(Deed::Forge, "Mending", "Mended", "a tool call".into())
         }
+        RealmActivity::Forge if leaf == "code_mode" => {
+            heralded(Deed::Forge, "Running", "Ran", "code_mode batch".into())
+        }
         RealmActivity::Forge => heralded(
             Deed::Forge,
             "Forging",
@@ -332,6 +392,13 @@ pub fn herald(name: &str, args_summary: &str) -> Herald {
             "Sought",
             args.quoted(&["query", "q"]).unwrap_or_else(named),
         ),
+        RealmActivity::Dispatch if leaf == "browser" => {
+            let target = args
+                .host()
+                .or_else(|| args.get(&["action"]).map(str::to_string))
+                .unwrap_or_else(|| "browser".into());
+            heralded(Deed::Dispatch, "Browsing", "Browsed", target)
+        }
         RealmActivity::Dispatch => match args.host() {
             Some(host) => heralded(Deed::Dispatch, "Riding to", "Back from", host),
             None => heralded(Deed::Dispatch, "Dispatching", "Dispatched", named()),
@@ -356,6 +423,22 @@ pub fn herald(name: &str, args_summary: &str) -> Herald {
             args.quoted(&["query", "q", "key", "topic"])
                 .unwrap_or_else(|| "a memory".into()),
         ),
+        RealmActivity::Research if leaf == "vision_look" => {
+            let target = args.file().unwrap_or_else(|| "image".into());
+            heralded(Deed::Research, "Inspecting", "Inspected", target)
+        }
+        RealmActivity::Research if leaf == "desktop" => {
+            let action = args.get(&["action"]).unwrap_or("desktop");
+            let verb = if matches!(action, "status" | "windows" | "cursor" | "screenshot") {
+                ("Observing", "Observed")
+            } else {
+                ("Operating", "Operated")
+            };
+            heralded(Deed::Research, verb.0, verb.1, format!("desktop {action}"))
+        }
+        RealmActivity::Research if leaf == "graph" => {
+            heralded(Deed::Research, "Charting", "Charted", "live plot".into())
+        }
         RealmActivity::Research => heralded(
             Deed::Research,
             "Consulting",

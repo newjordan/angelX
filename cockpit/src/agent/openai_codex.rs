@@ -98,6 +98,19 @@ fn models_cache_path() -> PathBuf {
 struct CodexConfig {
     model: Option<String>,
     model_reasoning_effort: Option<String>,
+    service_tier: Option<String>,
+    model_verbosity: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub(crate) struct CodexServiceTier {
+    pub(crate) id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub(crate) name: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub(crate) description: String,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -116,13 +129,29 @@ pub(crate) struct CodexModelInfo {
     #[serde(default)]
     pub(crate) context_window: Option<u64>,
     #[serde(default)]
+    pub(crate) effective_context_window_percent: Option<u8>,
+    #[serde(default)]
     pub(crate) input_modalities: Vec<String>,
     #[serde(default)]
     pub(crate) additional_speed_tiers: Vec<String>,
     #[serde(default)]
+    pub(crate) service_tiers: Vec<CodexServiceTier>,
+    #[serde(default)]
+    pub(crate) default_service_tier: Option<String>,
+    #[serde(default)]
     pub(crate) default_reasoning_level: String,
     #[serde(default)]
     pub(crate) supported_reasoning_levels: Vec<CodexReasoningLevel>,
+    #[serde(default)]
+    pub(crate) default_reasoning_summary: String,
+    #[serde(default)]
+    pub(crate) support_verbosity: bool,
+    #[serde(default)]
+    pub(crate) default_verbosity: Option<String>,
+    #[serde(default)]
+    pub(crate) supports_image_detail_original: bool,
+    #[serde(default)]
+    pub(crate) multi_agent_reasoning_effort: Option<String>,
     #[serde(default)]
     pub(crate) visibility: String,
     #[serde(default)]
@@ -170,6 +199,38 @@ impl CodexModelInfo {
     pub(crate) fn standard_access(&self) -> bool {
         let cyber = &self.available_access_programs.cyber;
         cyber.is_empty() || cyber.iter().any(|listed| listed == "standard")
+    }
+
+    pub(crate) fn effective_verbosity(&self) -> Option<String> {
+        if !self.support_verbosity {
+            return None;
+        }
+        let configured = std::env::var("ANGEL_OPENAI_VERBOSITY")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| config_from_path(config_path()).and_then(|cfg| cfg.model_verbosity))
+            .or_else(|| self.default_verbosity.clone());
+        configured.and_then(|v| normalize_verbosity(&v).map(str::to_string))
+    }
+
+    pub(crate) fn effective_service_tier(&self) -> Option<String> {
+        let configured = std::env::var("ANGEL_OPENAI_SERVICE_TIER")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| config_from_path(config_path()).and_then(|cfg| cfg.service_tier))
+            .or_else(|| self.default_service_tier.clone());
+        let tier = configured.and_then(|v| normalize_service_tier(&v).map(str::to_string))?;
+        if tier == "flex" || self.service_tiers.is_empty() {
+            return Some(tier);
+        }
+        self.service_tiers
+            .iter()
+            .any(|supported| {
+                supported.id.eq_ignore_ascii_case(&tier)
+                    || normalize_service_tier(&supported.id)
+                        .is_some_and(|norm| norm.eq_ignore_ascii_case(&tier))
+            })
+            .then_some(tier)
     }
 
     pub(crate) fn route_metadata(&self) -> crate::agent::club::RouteMetadata {
@@ -240,21 +301,75 @@ fn config_from_path(path: PathBuf) -> Option<CodexConfig> {
     config_from_str(&raw)
 }
 
+fn normalize_verbosity(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        _ => None,
+    }
+}
+
+pub(crate) fn normalize_service_tier(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fast" | "priority" => Some("priority"),
+        "ultrafast" | "ultra_fast" | "ultra-fast" => Some("ultrafast"),
+        "flex" => Some("flex"),
+        "default" | "standard" | "auto" | "none" | "" => None,
+        _ => None,
+    }
+}
+
+pub(crate) fn configured_openai_reasoning_summary() -> String {
+    std::env::var("ANGEL_OPENAI_REASONING_SUMMARY")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "none" | "auto" | "concise" | "detailed"))
+        .unwrap_or_else(|| "auto".to_string())
+}
+
+fn configured_openai_prompt_cache_ttl() -> Option<String> {
+    std::env::var("ANGEL_OPENAI_PROMPT_CACHE_TTL")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "30m" | "12h"))
+}
+
+fn turn_boundary_digest(messages: &[ChatMsg]) -> [u8; 32] {
+    let last_user = messages
+        .iter()
+        .rposition(|m| m.role == ChatRole::User)
+        .unwrap_or(0);
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    for (idx, msg) in messages.iter().take(last_user + 1).enumerate() {
+        ctx.update(&(idx as u64).to_le_bytes());
+        let role_tag: u8 = match msg.role {
+            ChatRole::System => 0,
+            ChatRole::User => 1,
+            ChatRole::Assistant => 2,
+            ChatRole::Tool => 3,
+            ChatRole::Harness => 4,
+        };
+        ctx.update(&[role_tag]);
+        ctx.update(msg.content.as_bytes());
+    }
+    ctx.finish().as_ref().try_into().unwrap()
+}
+
 fn config_from_str(raw: &str) -> Option<CodexConfig> {
     let v = raw.parse::<toml::Value>().ok()?;
+    let str_key = |key: &str| {
+        v.get(key)
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     Some(CodexConfig {
-        model: v
-            .get("model")
-            .and_then(|x| x.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-        model_reasoning_effort: v
-            .get("model_reasoning_effort")
-            .and_then(|x| x.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
+        model: str_key("model"),
+        model_reasoning_effort: str_key("model_reasoning_effort"),
+        service_tier: str_key("service_tier"),
+        model_verbosity: str_key("model_verbosity"),
     })
 }
 
@@ -592,6 +707,12 @@ pub struct CodexClub {
     reasoning_summary: String,
     replay_enabled: bool,
     prompt_cache_key: bool,
+    verbosity: Option<String>,
+    service_tier: Option<String>,
+    prompt_cache_ttl: Option<String>,
+    image_detail_original: bool,
+    effective_context_window_percent: Option<u8>,
+    turn_state: Mutex<Option<([u8; 32], String)>>,
     cyber_access_program: Option<&'static str>,
     api_controls: Option<api::ApiControls>,
     max_output_tokens: Option<u32>,
@@ -764,6 +885,12 @@ impl CodexClub {
                 "ANGEL_OPENAI_PROMPT_CACHE_KEY",
                 false,
             ),
+            verbosity: None,
+            service_tier: None,
+            prompt_cache_ttl: configured_openai_prompt_cache_ttl(),
+            image_detail_original: false,
+            effective_context_window_percent: None,
+            turn_state: Mutex::new(None),
             cyber_access_program: None,
             api_controls: None,
             max_output_tokens: None,
@@ -837,6 +964,31 @@ impl CodexClub {
 
     pub(crate) fn with_prompt_cache_key(mut self) -> Self {
         self.prompt_cache_key = true;
+        self
+    }
+
+    pub(crate) fn with_prompt_cache_key_enabled(mut self, on: bool) -> Self {
+        self.prompt_cache_key = on;
+        self
+    }
+
+    pub(crate) fn with_verbosity(mut self, verbosity: Option<String>) -> Self {
+        self.verbosity = verbosity.and_then(|v| normalize_verbosity(&v).map(str::to_string));
+        self
+    }
+
+    pub(crate) fn with_service_tier(mut self, tier: Option<String>) -> Self {
+        self.service_tier = tier.and_then(|t| normalize_service_tier(&t).map(str::to_string));
+        self
+    }
+
+    pub(crate) fn with_image_detail_original(mut self, on: bool) -> Self {
+        self.image_detail_original = on;
+        self
+    }
+
+    pub(crate) fn with_effective_context_window_percent(mut self, pct: Option<u8>) -> Self {
+        self.effective_context_window_percent = pct.filter(|&p| (50..=98).contains(&p));
         self
     }
 
@@ -1070,6 +1222,9 @@ impl CodexClub {
         {
             if allow_replay
                 && let Some(replay) = &m.responses_replay
+                && history
+                    .get(index)
+                    .is_some_and(|orig| orig.content == m.content)
                 && let Some(prefixes) = &replay_prefixes
                 && let Some(items) = replay.items_for(&self.session_id, &prefixes[index + 1])
             {
@@ -1082,7 +1237,7 @@ impl CodexClub {
                         input.push(json!({
                             "type": "message",
                             "role": "assistant",
-                            "content": responses_content_parts(m, "output_text"),
+                            "content": responses_content_parts(m, "output_text", self.image_detail_original),
                         }));
                     }
                     for call in m.tool_calls.iter() {
@@ -1097,13 +1252,13 @@ impl CodexClub {
                 ChatRole::Assistant => input.push(json!({
                     "type": "message",
                     "role": "assistant",
-                    "content": responses_content_parts(m, "output_text"),
+                    "content": responses_content_parts(m, "output_text", self.image_detail_original),
                 })),
                 ChatRole::Tool => {
                     let output = if m.attachments.is_empty() {
                         json!(m.content)
                     } else {
-                        json!(responses_content_parts(m, "input_text"))
+                        json!(responses_content_parts(m, "input_text", self.image_detail_original))
                     };
                     input.push(json!({
                         "type": "function_call_output",
@@ -1114,7 +1269,7 @@ impl CodexClub {
                 ChatRole::System | ChatRole::User | ChatRole::Harness => input.push(json!({
                     "type": "message",
                     "role": "user",
-                    "content": responses_content_parts(m, "input_text"),
+                    "content": responses_content_parts(m, "input_text", self.image_detail_original),
                 })),
             }
         }
@@ -1125,8 +1280,17 @@ impl CodexClub {
             "stream": true,
             "store": false,
         });
+        if let Some(tier) = &self.service_tier {
+            body["service_tier"] = json!(tier);
+        }
         if self.prompt_cache_key {
             body["prompt_cache_key"] = json!(self.session_id);
+        }
+        if let Some(ttl) = &self.prompt_cache_ttl {
+            body["prompt_cache_options"] = json!({ "ttl": ttl });
+        }
+        if let Some(verbosity) = &self.verbosity {
+            body["text"] = json!({ "verbosity": verbosity });
         }
         if let Some(program) = self.cyber_access_program.filter(|_| self.api_key.is_none()) {
             body["access_programs"] = json!({ "cyber": program });
@@ -1136,10 +1300,16 @@ impl CodexClub {
         }
         if !tools.is_empty() {
             body["tools"] = json!(responses_tool_defs(tools));
+            body["tool_choice"] = json!("auto");
+            body["parallel_tool_calls"] = json!(true);
         }
         if let Some(obj) = body.as_object_mut() {
             let mut reasoning = serde_json::Map::new();
-            reasoning.insert("summary".into(), self.reasoning_summary.clone().into());
+            if !self.reasoning_summary.eq_ignore_ascii_case("none")
+                && !self.reasoning_summary.trim().is_empty()
+            {
+                reasoning.insert("summary".into(), self.reasoning_summary.clone().into());
+            }
             if let Some(effort) = effort.and_then(|requested| {
                 self.reasoning_levels
                     .iter()
@@ -1150,7 +1320,9 @@ impl CodexClub {
             }) {
                 reasoning.insert("effort".into(), responses_wire_effort(effort).into());
             }
-            obj.insert("reasoning".into(), reasoning.into());
+            if !reasoning.is_empty() {
+                obj.insert("reasoning".into(), reasoning.into());
+            }
         }
         if self.api_controls.is_some()
             && let crate::agent::club::OutputBudgetPolicy::Explicit { tokens, .. } =
@@ -1366,17 +1538,31 @@ impl CodexClub {
                 .set("Content-Type", "application/json")
                 .set("Accept", "text/event-stream")
                 .set("Authorization", &format!("Bearer {token}"));
+            let turn_key = (self.api_key.is_none()).then(|| turn_boundary_digest(messages));
+            let sticky_turn_state = turn_key.and_then(|key| {
+                self.turn_state
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()))
+            });
             if self.api_key.is_none() {
                 request = request
                     .set("ChatGPT-Account-Id", &account)
                     .set("OpenAI-Beta", "responses=experimental")
                     .set("originator", ORIGINATOR)
-                    .set("session_id", &self.session_id);
+                    .set("session_id", &self.session_id)
+                    .set("session-id", &self.session_id)
+                    .set("thread-id", &self.session_id);
+                if let Some(state) = sticky_turn_state.as_deref() {
+                    request = request.set("x-codex-turn-state", state);
+                }
             } else if crate::agent::harness::env_flag("ANGEL_OPENAI_CODEX_HEADERS", false) {
                 request = request
                     .set("OpenAI-Beta", "responses=experimental")
                     .set("originator", ORIGINATOR)
-                    .set("session_id", &self.session_id);
+                    .set("session_id", &self.session_id)
+                    .set("session-id", &self.session_id)
+                    .set("thread-id", &self.session_id);
             }
             if self.api_controls.is_some()
                 && let Some(remaining) =
@@ -1427,12 +1613,14 @@ impl CodexClub {
                             .set("ChatGPT-Account-Id", &account)
                             .set("OpenAI-Beta", "responses=experimental")
                             .set("originator", ORIGINATOR)
-                            .set("session_id", &self.session_id);
+                            .set("session_id", &self.session_id)
+                            .set("session-id", &self.session_id);
                     } else if crate::agent::harness::env_flag("ANGEL_OPENAI_CODEX_HEADERS", false) {
                         retry_req = retry_req
                             .set("OpenAI-Beta", "responses=experimental")
                             .set("originator", ORIGINATOR)
-                            .set("session_id", &self.session_id);
+                            .set("session_id", &self.session_id)
+                            .set("session-id", &self.session_id);
                     }
                     if self.api_controls.is_some()
                         && let Some(remaining) =
@@ -1471,6 +1659,15 @@ impl CodexClub {
                 format!("{} responses: {detail}", self.provider_label())
             })?;
 
+            if let Some(key) = turn_key
+                && let Some(state) = resp
+                    .header("x-codex-turn-state")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                && let Ok(mut guard) = self.turn_state.lock()
+            {
+                *guard = Some((key, state.to_string()));
+            }
             let rate = collect_rate_limits(&resp);
             if !rate.is_empty()
                 && let Ok(mut s) = self.shared.usage.lock()
@@ -1619,6 +1816,7 @@ impl CodexClub {
                 wire.note(kind, message);
             }
             if !calls.is_empty() {
+                let normalized_content = (!content.trim().is_empty()).then_some(content);
                 if self.replay_enabled {
                     let items = replay_items.finish();
                     let reasoning_items = items
@@ -1635,8 +1833,9 @@ impl CodexClub {
                         })
                         .count();
                     let item_count = items.len();
+                    let replay_text = normalized_content.as_deref().unwrap_or("");
                     let replay =
-                        ResponseReplay::new(&self.session_id, messages, &calls, &content, items);
+                        ResponseReplay::new(&self.session_id, messages, &calls, replay_text, items);
                     wire.note("responses_capture", &format!(
                     "items={item_count} reasoning={reasoning_items} encrypted={encrypted_items} accepted={} reason={}",
                     replay.is_some(),
@@ -1644,9 +1843,7 @@ impl CodexClub {
                 ));
                     crate::agent::club::set_pending_responses_replay(replay);
                 }
-                crate::agent::club::set_pending_tool_content(
-                    (!content.trim().is_empty()).then_some(content),
-                );
+                crate::agent::club::set_pending_tool_content(normalized_content);
                 Ok(ClubReply::Calls(calls))
             } else if tools.is_empty() {
                 Ok(ClubReply::Text(content))
@@ -1678,6 +1875,17 @@ fn observe_responses_line(
     };
     let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("untyped");
     wire.event(kind);
+    if kind == "response.completed"
+        && let Some(transforms) = v
+            .pointer("/response/input_transformations")
+            .and_then(serde_json::Value::as_array)
+        && !transforms.is_empty()
+    {
+        wire.note(
+            "reasoning_removals",
+            &format!("{} input transformation(s) reported", transforms.len()),
+        );
+    }
     if matches!(
         kind,
         "response.output_item.added" | "response.output_item.done"
@@ -1749,13 +1957,22 @@ fn responses_tool_defs(tools: &[ToolDef]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn responses_content_parts(m: &ChatMsg, text_kind: &str) -> Vec<serde_json::Value> {
+fn responses_content_parts(
+    m: &ChatMsg,
+    text_kind: &str,
+    image_detail_original: bool,
+) -> Vec<serde_json::Value> {
     use serde_json::json;
     let mut parts = vec![json!({ "type": text_kind, "text": m.content })];
     if !matches!(m.role, ChatRole::User | ChatRole::Tool) {
         return parts;
     }
     parts.extend(m.attachments.iter().map(|media| match media {
+        Media::Image { mime, b64 } if image_detail_original => json!({
+            "type": "input_image",
+            "image_url": format!("data:{mime};base64,{b64}"),
+            "detail": "original",
+        }),
         Media::Image { mime, b64 } => json!({
             "type": "input_image",
             "image_url": format!("data:{mime};base64,{b64}"),
@@ -1852,6 +2069,12 @@ impl Club for CodexClub {
 
     fn metadata_cached(&self) -> Option<crate::agent::club::Metadata> {
         self.metadata()
+    }
+
+    fn provider_compaction_budget(&self) -> Option<usize> {
+        let pct = self.effective_context_window_percent? as usize;
+        let window = self.metadata()?.context_window;
+        Some((window.saturating_mul(pct) / 100).max(2048))
     }
 
     fn reasoning_levels(&self) -> &[String] {

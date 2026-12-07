@@ -1,19 +1,21 @@
-//! `/loop` as a card. In the window it is the clear glass card
-//! (`angel_glass::card`) with the knight racers' own hell track playing in
-//! it: the knight on the grid with the flag waving, the objective called
-//! from a crag at a far keep, and three pickers (laps, clock, fuel) over
-//! DROP THE FLAG. The squire rides its roof. Dropping the flag plays the
-//! start, and the loop then docks as a race ticker in the subheader under
-//! the shell's header until it ends. In a
-//! terminal it is the same page in a hairline box. One composer lays out
-//! both; the dialog's state is `drive::loop_dialog`, the glue to the
-//! cockpit `ui::views::loop_view`.
+//! `/loop` as an Arthurian-cyber Autonomous Run Console.
+//!
+//! In the Glass window it renders as a clear glass card (`angel_glass::card`)
+//! crowned by bespoke Night-Watch procedural telemetry art: a moonlit Keep
+//! silhouette beneath a sweeping phosphor orbital arc and an illuminated
+//! Excalibur crest beside the objective, followed by three unmistakable budget
+//! pickers (`ITERATIONS` / `ROLLS`, `TIME LIMIT`, `TOKEN CAP`), a live
+//! run-envelope summary line, and `LAUNCH LOOP`. In a terminal it renders the
+//! exact same layout inside angelX's steel-blue HUD box with crisp Braille
+//! rendering of the same Night-Watch art. Once launched, the loop docks into a
+//! cohesive orbital watch ticker beneath the shell header until it completes.
 
-use crate::app::control::realm::GameHost as Realm;
 use crate::drive::loop_dialog::{
     LoopDialogAction, LoopDialogFocus, LoopDialogHit, LoopLaunchDialog, Picker,
 };
-use angel_plug::loop_art::{CardShot, LoopArtArt};
+use crate::ui::hud::{
+    HUD_BLUE, HUD_DIM, HUD_GOLD, HUD_MODAL_BG, HUD_PHOSPHOR, HUD_PICK_BG, HUD_TEXT, HUD_VERIFIED,
+};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -22,25 +24,37 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-const TEXT: Color = Color::Rgb(176, 180, 188);
-const SOFT: Color = Color::Rgb(118, 123, 132);
-const FAINT: Color = Color::Rgb(84, 88, 98);
-const BRIGHT: Color = Color::Rgb(224, 226, 230);
-const ACCENT: Color = Color::Rgb(196, 134, 92);
-const EDGE: Color = Color::Rgb(62, 66, 74);
-const PICK_BG: Color = Color::Rgb(30, 33, 40);
+const TEXT: Color = HUD_TEXT;
+const SOFT: Color = HUD_DIM;
+const FAINT: Color = Color::Rgb(42, 74, 102);
+const BRIGHT: Color = Color::Rgb(234, 246, 255);
+const ACCENT: Color = HUD_PHOSPHOR;
+const GOLD: Color = HUD_GOLD;
+const READY: Color = HUD_VERIFIED;
+const EDGE: Color = HUD_BLUE;
+const PICK_BG: Color = HUD_PICK_BG;
+const MODAL_BG: Color = HUD_MODAL_BG;
 
 const MAX_COLS: u16 = 86;
 const MIN_COLS: u16 = 60;
 const INSET: u16 = 3;
-const FILM_ROWS: u16 = 8;
+const FILM_ROWS: u16 = 10;
 const FILM_MIN_ROWS: u16 = 5;
 const GOAL_ROWS: u16 = 6;
-const GOAL_COLS: u16 = 28;
+const GOAL_COLS: u16 = 26;
 const VALUE_COLS: u16 = 9;
 
-const START: &str = "DROP THE FLAG";
 const CANCEL: &str = "cancel";
+
+fn start_label(dialog: &LoopLaunchDialog) -> &'static str {
+    if dialog.is_handoff_rl() {
+        "LAUNCH RL"
+    } else if dialog.is_podrace() {
+        "LAUNCH MARATHON"
+    } else {
+        "LAUNCH LOOP"
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -57,11 +71,12 @@ impl Plan {
             0
         };
         let goal = if self.goal_rows > 0 {
-            self.goal_rows
+            self.goal_rows + 1
         } else {
-            2
+            3
         };
-        title_rows + film + goal + 1 + 3 + 1 + 1 + 1 + 1 + 1
+        // pickers(4) + summary(2) + buttons(2) + keys(1) + bottom border(1) = 10
+        title_rows + film + goal + 10
     }
 }
 
@@ -72,7 +87,7 @@ pub(crate) fn plan(root: Rect, title_rows: u16, pictures: bool, margin: u16) -> 
     }
     let room = root.height.saturating_sub(margin);
     let fits = |p: Plan| p.height(title_rows) <= room;
-    if pictures && <Realm as LoopArtArt>::card_pictures() {
+    if pictures {
         for film_rows in (FILM_MIN_ROWS..=FILM_ROWS).rev() {
             let p = Plan {
                 width,
@@ -111,19 +126,19 @@ pub(crate) struct Composed {
 
 pub(crate) fn title(dialog: &LoopLaunchDialog) -> &'static str {
     match (dialog.is_handoff_rl(), dialog.is_podrace(), dialog.deli) {
-        (true, true, _) => "Start a five-day handoff RL",
-        (true, false, _) => "Start handoff RL",
-        (false, true, _) => "Start a five-day loop",
-        (false, false, true) => "Start a deli loop",
-        (false, false, false) => "Start a loop",
+        (true, true, _) => "Autonomous Handoff RL · 5-Day Marathon",
+        (true, false, _) => "Autonomous Handoff RL",
+        (false, true, _) => "Autonomous Loop · 5-Day Marathon",
+        (false, false, true) => "Deli Deliberation Loop",
+        (false, false, false) => "Autonomous Loop Console",
     }
 }
 
-fn lap_word(dialog: &LoopLaunchDialog) -> &'static str {
+fn iter_word(dialog: &LoopLaunchDialog) -> &'static str {
     if dialog.is_handoff_rl() {
         "ROLLS"
     } else {
-        "LAPS"
+        "ITERATIONS"
     }
 }
 
@@ -133,6 +148,51 @@ fn objective(dialog: &LoopLaunchDialog) -> String {
         "the active goal".to_string()
     } else {
         task
+    }
+}
+
+fn envelope_summary(dialog: &LoopLaunchDialog) -> String {
+    let settings = dialog.settings();
+    let mode = match (dialog.is_handoff_rl(), dialog.is_podrace(), dialog.deli) {
+        (true, true, _) => "Handoff RL marathon",
+        (true, false, _) => "Handoff RL",
+        (false, true, _) => "5-day marathon",
+        (false, false, true) => "Deli loop",
+        (false, false, false) => "Autonomous loop",
+    };
+    let iters = if settings.max_iters == 0 {
+        if dialog.is_handoff_rl() {
+            "unbounded rolls".to_string()
+        } else {
+            "unbounded iters".to_string()
+        }
+    } else if dialog.is_handoff_rl() {
+        format!("up to {} rolls", settings.max_iters)
+    } else {
+        format!("up to {} iters", settings.max_iters)
+    };
+    let time = if settings.deadline_secs == 0 {
+        "no time limit".to_string()
+    } else {
+        format!("{} limit", duration_words(settings.deadline_secs))
+    };
+    let tokens = if settings.token_budget == 0 {
+        "no token cap".to_string()
+    } else {
+        format!("{} token cap", fuel_words(settings.token_budget))
+    };
+    format!("◈ {mode} · {iters} · {time} · {tokens}")
+}
+
+fn duration_words(secs: u64) -> String {
+    if secs % 86_400 == 0 && secs >= 86_400 {
+        format!("{}d", secs / 86_400)
+    } else if secs % 3_600 == 0 && secs >= 3_600 {
+        format!("{}h", secs / 3_600)
+    } else if secs % 60 == 0 && secs >= 60 {
+        format!("{}m", secs / 60)
+    } else {
+        ticker_clock(secs)
     }
 }
 
@@ -222,7 +282,13 @@ pub(crate) fn compose(
             usize::from(plan.goal_rows.saturating_sub(2)).max(1),
         );
         let top = y + (plan.goal_rows.saturating_sub(lines.len() as u16 + 1)) / 2;
-        buffer.set_stringn(x, top, label, room, Style::new().fg(SOFT));
+        buffer.set_stringn(
+            x,
+            top,
+            label,
+            room,
+            Style::new().fg(EDGE).add_modifier(Modifier::BOLD),
+        );
         for (i, line) in lines.iter().enumerate() {
             let ink = if i == 0 { BRIGHT } else { TEXT };
             buffer.set_stringn(x, top + 1 + i as u16, line, room, Style::new().fg(ink));
@@ -236,7 +302,7 @@ pub(crate) fn compose(
             y,
             label,
             usize::from(right - INSET),
-            Style::new().fg(SOFT),
+            Style::new().fg(EDGE).add_modifier(Modifier::BOLD),
         );
         for (i, line) in wrap(&objective(dialog), room, 2).iter().enumerate() {
             let ink = if i == 0 { BRIGHT } else { TEXT };
@@ -254,16 +320,22 @@ pub(crate) fn compose(
         let x = INSET + i as u16 * column;
         let focused = picker.focus == focus;
         let name = match picker.focus {
-            LoopDialogFocus::Iterations => lap_word(dialog),
-            LoopDialogFocus::Duration => "CLOCK",
-            _ => "FUEL",
+            LoopDialogFocus::Iterations => iter_word(dialog),
+            LoopDialogFocus::Duration => "TIME LIMIT",
+            _ => "TOKEN CAP",
         };
         buffer.set_stringn(
             x,
             y,
             name,
             usize::from(column),
-            Style::new().fg(if focused { TEXT } else { SOFT }),
+            Style::new()
+                .fg(if focused { ACCENT } else { SOFT })
+                .add_modifier(if focused {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
         );
         let span = picker_value(
             &mut buffer,
@@ -297,10 +369,27 @@ pub(crate) fn compose(
     }
     y += 4;
 
+    // Live run-envelope summary bar so limits are unmistakable before launch.
+    let summary = fit(&envelope_summary(dialog), usize::from(right - INSET));
+    let summary_style = if dialog.is_podrace() {
+        Style::new().fg(GOLD)
+    } else {
+        Style::new().fg(EDGE)
+    };
+    buffer.set_stringn(
+        INSET,
+        y,
+        &summary,
+        usize::from(right - INSET),
+        summary_style,
+    );
+    y += 2;
+
+    let start_word = start_label(dialog);
     let gap = 6;
-    let total = START.len() as u16 + gap + CANCEL.len() as u16;
+    let total = start_word.len() as u16 + gap + CANCEL.len() as u16;
     let sx = (width.saturating_sub(total)) / 2;
-    let cx = sx + START.len() as u16 + gap;
+    let cx = sx + start_word.len() as u16 + gap;
     let start_focused = focus == LoopDialogFocus::Start;
     let cancel_focused = focus == LoopDialogFocus::Cancel;
     let shade = |on: bool, style: Style| {
@@ -311,7 +400,7 @@ pub(crate) fn compose(
         }
     };
     let start_style = if start_focused {
-        Style::new().fg(BRIGHT).add_modifier(Modifier::BOLD)
+        Style::new().fg(READY).add_modifier(Modifier::BOLD)
     } else {
         Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
     };
@@ -322,7 +411,7 @@ pub(crate) fn compose(
     };
     if !glass {
         for (on, x, w) in [
-            (start_focused, sx, START.len() as u16),
+            (start_focused, sx, start_word.len() as u16),
             (cancel_focused, cx, CANCEL.len() as u16),
         ] {
             if on {
@@ -336,7 +425,13 @@ pub(crate) fn compose(
             }
         }
     }
-    buffer.set_stringn(sx, y, START, START.len(), shade(start_focused, start_style));
+    buffer.set_stringn(
+        sx,
+        y,
+        start_word,
+        start_word.len(),
+        shade(start_focused, start_style),
+    );
     buffer.set_stringn(
         cx,
         y,
@@ -345,7 +440,7 @@ pub(crate) fn compose(
         shade(cancel_focused, cancel_style),
     );
     hits.push(LoopDialogHit {
-        rect: Rect::new(sx - 1, y, START.len() as u16 + 2, 1),
+        rect: Rect::new(sx - 1, y, start_word.len() as u16 + 2, 1),
         action: LoopDialogAction::Start,
     });
     hits.push(LoopDialogHit {
@@ -355,7 +450,7 @@ pub(crate) fn compose(
     if start_focused || cancel_focused {
         cursor = Some(y);
         cursor_cols = Some(if start_focused {
-            (sx, START.len() as u16)
+            (sx, start_word.len() as u16)
         } else {
             (cx, CANCEL.len() as u16)
         });
@@ -372,7 +467,7 @@ pub(crate) fn compose(
             ]
         } else {
             &[
-                ("0-9", "laps"),
+                ("0-9", "iters"),
                 ("⌫", "edit"),
                 ("Enter", "set"),
                 ("Esc", "drop it"),
@@ -381,8 +476,8 @@ pub(crate) fn compose(
     } else {
         &[
             ("Tab", "next"),
-            ("← →", "change"),
-            ("Enter", "drop the flag"),
+            ("← →", "adjust"),
+            ("Enter", "launch"),
             ("Esc", "cancel"),
         ]
     };
@@ -505,7 +600,7 @@ fn strip(
         }
         let chosen = i == picker.selected;
         let style = if chosen {
-            Style::new().fg(if picker.entry { ACCENT } else { TEXT })
+            Style::new().fg(if picker.entry { GOLD } else { ACCENT })
         } else {
             Style::new().fg(FAINT)
         };
@@ -561,9 +656,20 @@ pub(crate) fn render_terminal(
     }
     let Some(plan) = plan(root, BOX_TITLE_ROWS, true, 6) else {
         Clear.render(area, buf);
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_bg(MODAL_BG);
+                }
+            }
+        }
         Block::default()
             .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
+            .border_type(if crate::ui::glyphs::ascii_chrome_enabled() {
+                BorderType::Plain
+            } else {
+                BorderType::Rounded
+            })
             .border_style(Style::new().fg(EDGE))
             .render(area, buf);
         let words = if dialog.is_handoff_rl() {
@@ -577,7 +683,7 @@ pub(crate) fn render_terminal(
                 area.y + 1,
                 words,
                 usize::from(area.width.saturating_sub(4)),
-                Style::new().fg(SOFT),
+                Style::new().fg(SOFT).bg(MODAL_BG),
             );
         }
         return Vec::new();
@@ -588,7 +694,7 @@ pub(crate) fn render_terminal(
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_bg(Color::Black);
+                cell.set_bg(MODAL_BG);
             }
         }
     }
@@ -600,22 +706,44 @@ pub(crate) fn render_terminal(
             {
                 *cell = from.clone();
                 if cell.bg == Color::Reset {
-                    cell.set_bg(Color::Black);
+                    cell.set_bg(MODAL_BG);
                 }
             }
         }
     }
+    let border_color = if dialog.is_podrace() { GOLD } else { EDGE };
     Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(EDGE))
+        .border_type(if crate::ui::glyphs::ascii_chrome_enabled() {
+            BorderType::Plain
+        } else {
+            BorderType::Rounded
+        })
+        .border_style(Style::new().fg(border_color))
         .render(area, buf);
+    let cap = crate::ui::hud::title_cap();
+    let mut tx = area.x + INSET;
+    let room = usize::from(area.width.saturating_sub(2 * INSET));
+    if room > 3 {
+        tx = buf
+            .set_stringn(
+                tx,
+                area.y + 1,
+                format!("{cap} "),
+                room,
+                Style::new().fg(border_color).bg(MODAL_BG),
+            )
+            .0;
+    }
     buf.set_stringn(
-        area.x + INSET,
+        tx,
         area.y + 1,
         title(dialog),
-        usize::from(area.width.saturating_sub(2 * INSET)),
-        Style::new().fg(BRIGHT).add_modifier(Modifier::BOLD),
+        usize::from(area.right().saturating_sub(INSET).saturating_sub(tx)),
+        Style::new()
+            .fg(BRIGHT)
+            .bg(MODAL_BG)
+            .add_modifier(Modifier::BOLD),
     );
     offset(composed.hits, area)
 }
@@ -632,12 +760,15 @@ fn terminal_scenes(composed: &mut Composed, plan: Plan) {
         .unwrap_or_else(|e| e.into_inner());
     if cache.as_ref().is_none_or(|(p, _)| *p != plan) {
         let mut buf = Buffer::empty(composed.buffer.area);
-        for (at, shot) in [
-            (composed.film, CardShot::Race),
-            (composed.goal, CardShot::Goal),
-        ] {
-            let Some(at) = at else { continue };
-            <Realm as LoopArtArt>::card_scene(&mut buf, at, shot);
+        if let Some(at) = composed.film {
+            let (w, h) = (u32::from(at.width) * 2, u32::from(at.height) * 4);
+            let rgba = night_watch::render_banner_frame(w, h, 0.32, false);
+            night_watch::paint_braille(&mut buf, at, w, h, &rgba);
+        }
+        if let Some(at) = composed.goal {
+            let (w, h) = (u32::from(at.width) * 2, u32::from(at.height) * 4);
+            let rgba = night_watch::render_crest_frame(w, h, 0.25);
+            night_watch::paint_braille(&mut buf, at, w, h, &rgba);
         }
         *cache = Some((plan, buf));
     }
@@ -653,7 +784,7 @@ fn terminal_scenes(composed: &mut Composed, plan: Plan) {
 }
 
 pub(crate) fn ticker_racer_rect(area: Rect) -> Rect {
-    let width = <Realm as LoopArtArt>::ticker_racer_cols(area.width);
+    let width = if area.width >= 52 { 12 } else { 9 };
     Rect::new(
         area.x.saturating_add(1),
         area.y.saturating_add(1),
@@ -695,11 +826,11 @@ pub(crate) fn render_ticker(
     }
 
     let (state, state_ink) = if race.complete {
-        ("✓", Color::Rgb(110, 190, 120))
+        ("✓", READY)
     } else if race.paused {
-        ("❚❚", Color::Rgb(214, 164, 84))
+        ("❚❚", GOLD)
     } else {
-        ("●", Color::Rgb(110, 190, 120))
+        ("●", READY)
     };
     let tab = if race.rolls { " RL " } else { " LOOP " };
     let tab_x = area.x.saturating_add(2);
@@ -709,7 +840,7 @@ pub(crate) fn render_ticker(
             area.y,
             tab,
             usize::from(area.width),
-            Style::new().fg(BRIGHT).add_modifier(Modifier::BOLD),
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
         )
         .0;
     let after_state = buf
@@ -723,9 +854,16 @@ pub(crate) fn render_ticker(
         .0;
     buf.set_stringn(after_state, area.y, " ", 1, Style::new());
 
-    let racer = ticker_racer_rect(area);
-    if paint_racer_cells && racer.width > 0 && racer.height > 0 {
-        <Realm as LoopArtArt>::ticker_racer_cells(buf, racer, race.paused || race.complete, phase);
+    let beacon = ticker_racer_rect(area);
+    if paint_racer_cells && beacon.width > 0 && beacon.height > 0 {
+        let (w, h) = (u32::from(beacon.width) * 2, u32::from(beacon.height) * 4);
+        let t = if race.paused || race.complete {
+            0.0
+        } else {
+            (phase * 0.5).fract()
+        };
+        let rgba = night_watch::render_ticker_beacon(w, h, t, !race.paused && !race.complete);
+        night_watch::paint_braille_transparent(buf, beacon, w, h, &rgba);
     }
 
     let text_y = top;
@@ -740,7 +878,7 @@ pub(crate) fn render_ticker(
         current
     };
     let lap = format!("{}{current:02}", if race.rolls { 'R' } else { 'L' });
-    let lap_x = racer.right().saturating_add(1);
+    let lap_x = beacon.right().saturating_add(1);
     let mut lap_end = buf
         .set_stringn(
             lap_x,
@@ -771,7 +909,7 @@ pub(crate) fn render_ticker(
         (None, None) => "∞".to_string(),
     };
     if race.complete {
-        right = format!("▚▞ {right}");
+        right = format!("✓ {right}");
     } else if race.paused {
         right.push_str(" ❚❚");
     }
@@ -794,6 +932,19 @@ pub(crate) fn render_ticker(
             &right,
             usize::from(area.right().saturating_sub(right_x)),
             Style::new().fg(TEXT).add_modifier(Modifier::BOLD),
+        );
+    }
+    // Show concise live objective between iteration counter and remaining budget when wide.
+    let task_start = lap_end.saturating_add(2);
+    let task_room = right_x.saturating_sub(task_start.saturating_add(2));
+    if area.height >= 4 && task_room >= 12 && !race.task.trim().is_empty() {
+        let task_clip = fit(race.task.trim(), usize::from(task_room));
+        buf.set_stringn(
+            task_start,
+            text_y,
+            &task_clip,
+            usize::from(task_room),
+            Style::new().fg(SOFT),
         );
     }
 
@@ -828,9 +979,9 @@ pub(crate) fn render_ticker(
                 0.0
             };
             let (mark, ink) = if frac <= progress {
-                ("•", ACCENT)
+                ("━", if race.complete { READY } else { ACCENT })
             } else {
-                ("·", FAINT)
+                ("┄", FAINT)
             };
             buf.set_stringn(
                 road_start + i as u16,
@@ -842,11 +993,11 @@ pub(crate) fn render_ticker(
         }
         if race.complete && len >= 2 {
             buf.set_stringn(
-                road_end.saturating_sub(2),
+                road_end.saturating_sub(1),
                 road_y,
-                "▚▞",
-                2,
-                Style::new().fg(BRIGHT),
+                "✦",
+                1,
+                Style::new().fg(READY).add_modifier(Modifier::BOLD),
             );
         } else if !race.paused && len > 2 {
             let head = match s {
@@ -857,9 +1008,9 @@ pub(crate) fn render_ticker(
             buf.set_stringn(
                 road_start + head as u16,
                 road_y,
-                "›",
+                "◈",
                 1,
-                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+                Style::new().fg(GOLD).add_modifier(Modifier::BOLD),
             );
         }
     }
@@ -925,13 +1076,415 @@ pub(crate) fn lap_run(t: f32) -> Option<f32> {
     })
 }
 
+/// Bespoke Arthurian-cyber Night-Watch procedural renderer shared by both Glass
+/// RGBA films and Terminal Braille views. Palette harmonizes directly with
+/// angelX's steel-blue (`#5bbeff`), phosphor (`#56e8ff`), sovereign-gold
+/// (`#ffcf5c`), and alchemical-emerald (`#63f1a9`) HUD chrome.
+mod night_watch {
+    use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+
+    fn blend(dst: &mut [u8], r: u8, g: u8, b: u8, a: f32) {
+        let a = a.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let inv = 1.0 - a;
+        dst[0] = (dst[0] as f32 * inv + r as f32 * a).round().clamp(0.0, 255.0) as u8;
+        dst[1] = (dst[1] as f32 * inv + g as f32 * a).round().clamp(0.0, 255.0) as u8;
+        dst[2] = (dst[2] as f32 * inv + b as f32 * a).round().clamp(0.0, 255.0) as u8;
+        dst[3] = ((dst[3] as f32 / 255.0 + a * (1.0 - dst[3] as f32 / 255.0)) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+
+    fn set_px(rgba: &mut [u8], w: u32, h: u32, x: i32, y: i32, r: u8, g: u8, b: u8, a: f32) {
+        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+            return;
+        }
+        let o = ((y as u32 * w + x as u32) * 4) as usize;
+        blend(&mut rgba[o..o + 4], r, g, b, a);
+    }
+
+    fn draw_glow(rgba: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, radius: f32, rgb: [u8; 3], peak: f32) {
+        let x0 = (cx - radius).floor().max(0.0) as i32;
+        let x1 = (cx + radius).ceil().min(w as f32 - 1.0) as i32;
+        let y0 = (cy - radius).floor().max(0.0) as i32;
+        let y1 = (cy + radius).ceil().min(h as f32 - 1.0) as i32;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let d = ((x as f32 - cx).hypot(y as f32 - cy)) / radius.max(1.0);
+                if d < 1.0 {
+                    let falloff = (1.0 - d * d).powi(2) * peak;
+                    set_px(rgba, w, h, x, y, rgb[0], rgb[1], rgb[2], falloff);
+                }
+            }
+        }
+    }
+
+    fn draw_rect(rgba: &mut [u8], w: u32, h: u32, x0: i32, y0: i32, x1: i32, y1: i32, rgb: [u8; 3], a: f32) {
+        for y in y0.max(0)..y1.min(h as i32) {
+            for x in x0.max(0)..x1.min(w as i32) {
+                set_px(rgba, w, h, x, y, rgb[0], rgb[1], rgb[2], a);
+            }
+        }
+    }
+
+    const CAMELOT_PNG: &[u8] = include_bytes!("../../assets/loop/camelot-banner.png");
+
+    fn camelot_plate() -> Option<&'static (u32, u32, Vec<u8>)> {
+        static PLATE: std::sync::OnceLock<Option<(u32, u32, Vec<u8>)>> = std::sync::OnceLock::new();
+        PLATE
+            .get_or_init(|| {
+                let img = image::load_from_memory(CAMELOT_PNG).ok()?.to_rgba8();
+                Some((img.width(), img.height(), img.into_raw()))
+            })
+            .as_ref()
+    }
+
+    fn is_open_sky(rgba: &[u8], w: u32, h: u32, x: i32, y: i32) -> bool {
+        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+            return false;
+        }
+        let o = ((y as u32 * w + x as u32) * 4) as usize;
+        rgba[o] == 0 && rgba[o + 1] == 0 && rgba[o + 2] == 0
+    }
+
+    /// Plot a crisp 2x2 Macbeth logical pixel block snapped to the 2px grid (no blurry glow blobs).
+    fn set_macbeth_dot(rgba: &mut [u8], w: u32, h: u32, lx: i32, ly: i32, rgb: [u8; 3]) {
+        let px = lx * 2;
+        let py = ly * 2;
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let x = px + dx;
+                let y = py + dy;
+                if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                    let o = ((y as u32 * w + x as u32) * 4) as usize;
+                    rgba[o] = rgb[0];
+                    rgba[o + 1] = rgb[1];
+                    rgba[o + 2] = rgb[2];
+                    rgba[o + 3] = 255;
+                }
+            }
+        }
+    }
+
+    /// Render one frame of the panoramic Night-Watch banner: pure 1-bit Macbeth
+    /// technical Camelot plate on `#000000` black with slow, meditative 1-bit
+    /// instrumentation — quiet celestial reticle gliding along the outer astrolabe,
+    /// subtle golden candlelight breath, slow ocean shimmer, and calm coordinate stars.
+    pub(super) fn render_banner_frame(w: u32, h: u32, phase: f32, launching: bool) -> Vec<u8> {
+        let (w, h) = (w.max(8), h.max(8));
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let wf = w as f32;
+        let hf = h as f32;
+
+        // 1. Base layer: crisp nearest-neighbor blit of the 4-color 1-bit Macbeth Camelot plate
+        //    so every 2x2 dither pixel stays razor-sharp on pure #000000 void.
+        if let Some((sw, sh, src)) = camelot_plate() {
+            let sw = *sw;
+            let sh = *sh;
+            let scale_y = sh as f32 / hf;
+            let src_vis_w = (wf * scale_y).min(sw as f32);
+            let src_x0 = (sw as f32 - src_vis_w) * 0.5;
+            for y in 0..h {
+                let sy = (((y as f32 + 0.5) * scale_y).floor() as u32).min(sh - 1);
+                for x in 0..w {
+                    let sx = ((src_x0 + (x as f32 + 0.5) * (src_vis_w / wf)).floor() as u32)
+                        .min(sw - 1);
+                    let so = ((sy * sw + sx) * 4) as usize;
+                    let do_ = ((y * w + x) * 4) as usize;
+                    rgba[do_..do_ + 4].copy_from_slice(&src[so..so + 4]);
+                }
+            }
+        } else {
+            for px in rgba.chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+
+        let lw = (w / 2).max(4) as i32;
+        let lh = (h / 2).max(4) as i32;
+        let lwf = lw as f32;
+        let lhf = lh as f32;
+        let tau = phase * std::f32::consts::TAU;
+
+        // 2. Subtle, calm monochrome 1-bit breathing on rose-window filigree & outer ocean shimmer.
+        for ly in 0..lh {
+            let yn = ly as f32 / lhf;
+            for lx in 0..lw {
+                let xn = lx as f32 / lwf;
+                let o = (((ly * 2) as u32 * w + (lx * 2) as u32) * 4) as usize;
+                let (r, g, b) = (rgba[o], rgba[o + 1], rgba[o + 2]);
+                // Delicate slow 1-bit moonlight shimmer on left ocean blocks.
+                if xn < 0.34 && yn > 0.56 && r > 180 && g > 180 && b > 180 {
+                    let s = (tau + xn * 19.0 + yn * 41.0).sin();
+                    if s > 0.88 {
+                        set_macbeth_dot(&mut rgba, w, h, lx, ly, [130, 152, 174]);
+                    }
+                }
+            }
+        }
+
+        // 3. Quiet monochrome 1-bit coordinate stars breathing slowly strictly inside open #000000 sky.
+        let sky_max_y = (lhf * 0.56) as u32;
+        for i in 0..18u32 {
+            let hash = i.wrapping_mul(2_654_435_761);
+            let lx = (8 + ((hash >> 8) % (lw as u32).saturating_sub(16).max(1))) as i32;
+            let ly = (6 + ((hash >> 16) % sky_max_y.saturating_sub(6).max(1))) as i32;
+            if !is_open_sky(&rgba, w, h, lx * 2, ly * 2) {
+                continue;
+            }
+            let b = (tau + i as f32 * 1.17).sin();
+            if b > 0.42 {
+                let col = if i % 4 == 0 {
+                    [232, 238, 244]
+                } else {
+                    [112, 134, 156]
+                };
+                set_macbeth_dot(&mut rgba, w, h, lx, ly, col);
+            }
+        }
+
+        // 4. Meditative slow celestial transit along the middle Metatron astrolabe ring
+        //    (100% inside the frame from horizon to horizon — pure monochrome 1-bit reticle,
+        //    shifting to crisp emerald only when LAUNCH LOOP is triggered).
+        let cx = lwf * 0.50;
+        let cy = lhf * 0.62;
+        let mid_r = (lhf * 0.66).min(lwf * 0.20);
+        let u = if launching {
+            (0.12 + phase * 0.76).clamp(0.0, 0.96)
+        } else {
+            (phase.fract() + 1.0).fract()
+        };
+        let deg = 200.0 + u * 140.0;
+        let ang = deg.to_radians();
+        let rx = (cx + ang.cos() * mid_r).round() as i32;
+        let ry = (cy + ang.sin() * mid_r * 0.78).round() as i32;
+
+        let reticle_col = if launching { [112, 244, 178] } else { [232, 238, 244] };
+        let wake_col = if launching { [64, 168, 128] } else { [108, 130, 154] };
+
+        // Quiet 4-dot stippled trailing pulse behind the reticle (pure 1-bit monochrome dots).
+        for step in 1..=4 {
+            let td = deg - step as f32 * 3.8;
+            if td < 200.0 {
+                continue;
+            }
+            let ta = td.to_radians();
+            let tx = (cx + ta.cos() * mid_r).round() as i32;
+            let ty = (cy + ta.sin() * mid_r * 0.78).round() as i32;
+            if tx >= 6 && tx < lw - 6 && ty >= 5 && ty < lh - 5 && is_open_sky(&rgba, w, h, tx * 2, ty * 2) {
+                set_macbeth_dot(&mut rgba, w, h, tx, ty, if step == 1 { reticle_col } else { wake_col });
+            }
+        }
+
+        // Crisp 1-bit diamond reticle + subtle crosshair.
+        if rx >= 8 && rx < lw - 8 && ry >= 6 && ry < lh - 6 {
+            set_macbeth_dot(&mut rgba, w, h, rx, ry, [255, 255, 255]);
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                set_macbeth_dot(&mut rgba, w, h, rx + dx, ry + dy, reticle_col);
+            }
+            for (dx, dy) in [(-3, 0), (3, 0), (0, -3), (0, 3)] {
+                if is_open_sky(&rgba, w, h, (rx + dx) * 2, (ry + dy) * 2) {
+                    set_macbeth_dot(&mut rgba, w, h, rx + dx, ry + dy, wake_col);
+                }
+            }
+        }
+
+        // 5. Quiet activation of the 6 Metatron astrolabe nodes as the reticle passes each azimuth.
+        for &ndeg in &[202.0f32, 224.0, 248.0, 292.0, 316.0, 338.0] {
+            let dist_deg = (deg - ndeg).abs();
+            if dist_deg < 22.0 {
+                let na = ndeg.to_radians();
+                let nx = (cx + na.cos() * mid_r).round() as i32;
+                let ny = (cy + na.sin() * mid_r * 0.78).round() as i32;
+                let col = if dist_deg < 9.0 { [255, 255, 255] } else { reticle_col };
+                set_macbeth_dot(&mut rgba, w, h, nx, ny, col);
+            }
+        }
+
+        // 6. Subtle 1-bit silver spire glint atop Camelot's tallest spire tip (slow breathing pulse).
+        let spire_lx = (lwf * 0.519).round() as i32;
+        let spire_ly = (lhf * 0.088).round() as i32;
+        if tau.sin() > 0.10 || launching {
+            set_macbeth_dot(&mut rgba, w, h, spire_lx, spire_ly, [255, 255, 255]);
+            if tau.sin() > 0.65 || launching {
+                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    set_macbeth_dot(&mut rgba, w, h, spire_lx + dx, spire_ly + dy, reticle_col);
+                }
+            }
+        }
+
+        rgba
+    }
+
+    /// Render the illuminated Excalibur & Orbital Ring objective emblem.
+    pub(super) fn render_crest_frame(w: u32, h: u32, phase: f32) -> Vec<u8> {
+        let (w, h) = (w.max(8), h.max(8));
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let cx = w as f32 * 0.5;
+        let cy = h as f32 * 0.52;
+        let r = w.min(h) as f32 * 0.40;
+
+        // Soft midnight circular vignette.
+        for y in 0..h {
+            for x in 0..w {
+                let d = (x as f32 - cx).hypot(y as f32 - cy) / (w.max(h) as f32 * 0.65);
+                let o = ((y * w + x) * 4) as usize;
+                let a = (1.0 - d * d).clamp(0.15, 0.92);
+                rgba[o..o + 4].copy_from_slice(&[6, 15, 26, (a * 255.0) as u8]);
+            }
+        }
+
+        // Glowing steel-blue / phosphor compass ring.
+        let pulse = 0.72 + 0.28 * (phase * std::f32::consts::TAU).sin();
+        draw_glow(&mut rgba, w, h, cx, cy, r * 1.15, [86, 232, 255], 0.22 * pulse);
+        for deg in 0..180 {
+            let ang = (deg as f32 * 2.0).to_radians();
+            let px = cx + ang.cos() * r;
+            let py = cy + ang.sin() * r;
+            set_px(&mut rgba, w, h, px.round() as i32, py.round() as i32, 91, 190, 255, 0.75);
+        }
+        // Orbiting gold bead on the crest ring.
+        let orb_ang = phase * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        draw_glow(
+            &mut rgba,
+            w,
+            h,
+            cx + orb_ang.cos() * r,
+            cy + orb_ang.sin() * r,
+            (r * 0.28).max(2.0),
+            [255, 207, 92],
+            0.95,
+        );
+
+        // Silver sword blade rising vertically through the center.
+        let blade_top = (cy - r * 0.72) as i32;
+        let blade_bot = (cy + r * 0.58) as i32;
+        let guard_y = (cy + r * 0.22) as i32;
+        let cx_i = cx.round() as i32;
+        draw_rect(&mut rgba, w, h, cx_i - 1, blade_top, cx_i + 2, guard_y, [220, 240, 255], 0.95);
+        // Crossguard in sovereign gold.
+        let guard_half = (r * 0.36).max(3.0) as i32;
+        draw_rect(&mut rgba, w, h, cx_i - guard_half, guard_y, cx_i + guard_half + 1, guard_y + 2, [255, 207, 92], 0.95);
+        // Hilt & pommel.
+        draw_rect(&mut rgba, w, h, cx_i - 1, guard_y + 2, cx_i + 2, blade_bot, [91, 190, 255], 0.9);
+        draw_glow(&mut rgba, w, h, cx, blade_top as f32, (r * 0.22).max(2.0), [86, 232, 255], 0.85);
+        rgba
+    }
+
+    /// Render the docked running-loop orbital beacon emblem (transparent outer corners).
+    pub(super) fn render_ticker_beacon(w: u32, h: u32, phase: f32, active: bool) -> Vec<u8> {
+        let (w, h) = (w.max(8), h.max(8));
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let cx = w as f32 * 0.50;
+        let cy = h as f32 * 0.52;
+        let rx = w as f32 * 0.38;
+        let ry = h as f32 * 0.34;
+        // Elliptical orbital ring.
+        for deg in 0..120 {
+            let ang = (deg as f32 * 3.0).to_radians();
+            let px = cx + ang.cos() * rx;
+            let py = cy + ang.sin() * ry;
+            set_px(&mut rgba, w, h, px.round() as i32, py.round() as i32, 91, 190, 255, 0.8);
+        }
+        // Central emerald/cyan core diamond.
+        let core_col = if active { [86, 232, 255] } else { [99, 241, 169] };
+        draw_glow(&mut rgba, w, h, cx, cy, (h as f32 * 0.30).max(2.0), core_col, 0.92);
+        // Orbiting gold sentinel node.
+        let ang = phase * std::f32::consts::TAU;
+        let bx = cx + ang.cos() * rx;
+        let by = cy + ang.sin() * ry;
+        let node_col = if active { [255, 207, 92] } else { [184, 228, 255] };
+        draw_glow(&mut rgba, w, h, bx, by, (h as f32 * 0.24).max(2.0), node_col, 0.95);
+        // Keep exact corner transparent for clean alpha framing.
+        rgba[3] = 0;
+        rgba
+    }
+
+    fn braille_cells(at: Rect, w: u32, h: u32, rgba: &[u8]) -> Vec<(char, Color, bool)> {
+        const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+        let mut out = Vec::with_capacity(usize::from(at.width) * usize::from(at.height));
+        for cy in 0..at.height {
+            for cx in 0..at.width {
+                let mut mask = 0u8;
+                let mut sum = [0u32; 3];
+                let mut lit = 0u32;
+                let mut max_luma = 0u32;
+                for dy in 0..4u32 {
+                    for dx in 0..2u32 {
+                        let px = (u32::from(cx) * 2 + dx).min(w.saturating_sub(1));
+                        let py = (u32::from(cy) * 4 + dy).min(h.saturating_sub(1));
+                        let o = ((py * w + px) * 4) as usize;
+                        if o + 3 >= rgba.len() {
+                            continue;
+                        }
+                        let a = u32::from(rgba[o + 3]);
+                        if a < 48 {
+                            continue;
+                        }
+                        let r = u32::from(rgba[o]) * a / 255;
+                        let g = u32::from(rgba[o + 1]) * a / 255;
+                        let b = u32::from(rgba[o + 2]) * a / 255;
+                        let luma = (r * 3 + g * 6 + b) / 10;
+                        max_luma = max_luma.max(luma);
+                        if luma >= 34 {
+                            mask |= BITS[dy as usize][dx as usize];
+                            sum[0] += r;
+                            sum[1] += g;
+                            sum[2] += b;
+                            lit += 1;
+                        }
+                    }
+                }
+                if lit > 0 {
+                    let glyph = char::from_u32(0x2800 + u32::from(mask)).unwrap_or(' ');
+                    let color = Color::Rgb(
+                        (sum[0] / lit).min(255) as u8,
+                        (sum[1] / lit).min(255) as u8,
+                        (sum[2] / lit).min(255) as u8,
+                    );
+                    out.push((glyph, color, true));
+                } else {
+                    out.push((' ', Color::Rgb(6, 14, 24), false));
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn paint_braille(buf: &mut Buffer, at: Rect, w: u32, h: u32, rgba: &[u8]) {
+        let cells = braille_cells(at, w, h, rgba);
+        for (i, &(glyph, fg, _)) in cells.iter().enumerate() {
+            let x = at.x + (i as u16 % at.width);
+            let y = at.y + (i as u16 / at.width);
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_char(glyph).set_fg(fg);
+            }
+        }
+    }
+
+    pub(super) fn paint_braille_transparent(buf: &mut Buffer, at: Rect, w: u32, h: u32, rgba: &[u8]) {
+        let cells = braille_cells(at, w, h, rgba);
+        for (i, &(glyph, fg, lit)) in cells.iter().enumerate() {
+            if !lit {
+                continue;
+            }
+            let x = at.x + (i as u16 % at.width);
+            let y = at.y + (i as u16 / at.width);
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_char(glyph).set_fg(fg);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "glass")]
 pub(crate) use window::*;
 
 #[cfg(feature = "glass")]
 mod window {
     use super::*;
-    use angel_plug::loop_art::Sheet;
     use angel_glass::Layer;
     use angel_glass::card::{Card, Entrance, Film, Knight, TITLE_ROWS};
     use angel_glass::graphics::Picture;
@@ -947,6 +1500,7 @@ mod window {
     pub(crate) const TICKER_RACER_RUN: u32 = BASE + 5;
     pub(crate) const TICKER_RACER_IDLE: u32 = BASE + 6;
     const TEXT_SHADE: u32 = BASE + 7;
+    const MOST_FILM_PX: u32 = 960;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Phase {
@@ -993,9 +1547,6 @@ mod window {
     static ART: OnceLock<Mutex<Slot>> = OnceLock::new();
 
     pub(crate) fn art(key: ArtKey) -> Option<Arc<Art>> {
-        if !<Realm as LoopArtArt>::card_pictures() {
-            return None;
-        }
         let slot = ART.get_or_init(Default::default);
         let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(art) = held.ready.as_ref().filter(|a| a.key == key) {
@@ -1025,31 +1576,71 @@ mod window {
         held.ready.as_ref().map(Arc::clone)
     }
 
-    pub(crate) fn make(key: ArtKey) -> Option<Art> {
-        let sheets = <Realm as LoopArtArt>::card_sheets(key)?;
-        Some(Art {
-            key,
-            idle: reel(IDLE, sheets.idle),
-            launch: reel(LAUNCH, sheets.launch),
-            goal: reel(GOAL, sheets.goal),
-        })
-    }
-
-    fn reel(id: u32, sheet: Sheet) -> Reel {
+    fn pack_sheet(id: u32, frame_w: u32, frame_h: u32, frames: Vec<Vec<u8>>, fps: f32) -> Reel {
+        let count = frames.len().max(1);
+        let cols = (8192 / frame_w.max(1)).clamp(1, count as u32) as usize;
+        let rows = count.div_ceil(cols);
+        let sheet_w = frame_w * cols as u32;
+        let sheet_h = frame_h * rows as u32;
+        let mut rgba = vec![0u8; (sheet_w * sheet_h * 4) as usize];
+        for (i, frame) in frames.iter().enumerate() {
+            let col = (i % cols) as u32;
+            let row = (i / cols) as u32;
+            for y in 0..frame_h {
+                let src_off = (y * frame_w * 4) as usize;
+                let dst_off = (((row * frame_h + y) * sheet_w + col * frame_w) * 4) as usize;
+                let bytes = (frame_w * 4) as usize;
+                if src_off + bytes <= frame.len() && dst_off + bytes <= rgba.len() {
+                    rgba[dst_off..dst_off + bytes]
+                        .copy_from_slice(&frame[src_off..src_off + bytes]);
+                }
+            }
+        }
         Reel {
             sheet: Arc::new(Picture {
                 id,
-                width: sheet.width,
-                height: sheet.height,
-                rgba: sheet.rgba,
+                width: sheet_w,
+                height: sheet_h,
+                rgba,
                 cols: 0,
                 rows: 0,
             }),
-            frame: sheet.frame,
-            frames: sheet.frames,
-            cols: sheet.cols,
-            fps: sheet.fps,
+            frame: (frame_w, frame_h),
+            frames: count as u16,
+            cols: cols as u16,
+            fps,
         }
+    }
+
+    pub(crate) fn make(key: ArtKey) -> Option<Art> {
+        let px = |(cols, rows): (u16, u16)| {
+            let (w, h) = (
+                u32::from(cols) * u32::from(key.cell.0.max(1)),
+                u32::from(rows) * u32::from(key.cell.1.max(1)),
+            );
+            let k = (MOST_FILM_PX as f32 / w.max(1) as f32).min(1.0);
+            (
+                ((w as f32 * k) as u32).max(16),
+                ((h as f32 * k) as u32).max(8),
+            )
+        };
+        let (fw, fh) = px(key.film);
+        let (gw, gh) = px(key.goal);
+        let idle_frames = (0..32)
+            .map(|i| night_watch::render_banner_frame(fw, fh, i as f32 / 32.0, false))
+            .collect();
+        let launch_frames = (0..16)
+            .map(|i| night_watch::render_banner_frame(fw, fh, i as f32 / 15.0, true))
+            .collect();
+        let goal_frames = (0..12)
+            .map(|i| night_watch::render_crest_frame(gw, gh, i as f32 / 12.0))
+            .collect();
+        Some(Art {
+            key,
+            idle: pack_sheet(IDLE, fw, fh, idle_frames, 4.0),
+            launch: pack_sheet(LAUNCH, fw, fh, launch_frames, 8.0),
+            goal: pack_sheet(GOAL, gw, gh, goal_frames, 6.0),
+        })
     }
 
     pub(crate) fn art_key(plan: Plan, cell: (u16, u16)) -> ArtKey {
@@ -1161,7 +1752,7 @@ mod window {
                         let d = dx.hypot(dy).min(1.0);
                         let a = ((1.0 - d * d * (3.0 - 2.0 * d)) * 255.0).round() as u8;
                         let o = ((y * w + x) * 4) as usize;
-                        rgba[o..o + 3].copy_from_slice(&[10, 12, 16]);
+                        rgba[o..o + 3].copy_from_slice(&[4, 10, 18]);
                         rgba[o + 3] = rgba[o + 3].max(a);
                     }
                 }
@@ -1201,20 +1792,19 @@ mod window {
     }
 
     pub(crate) fn ticker_pictures(cell: (u16, u16)) -> [Picture; 2] {
-        let picture = |id: u32, burn: f32| {
-            let still = <Realm as LoopArtArt>::ticker_racer_still(cell, burn);
-            Picture {
-                id,
-                width: still.width,
-                height: still.height,
-                rgba: still.rgba,
-                cols: 0,
-                rows: 0,
-            }
+        let (cw, ch) = (u32::from(cell.0.max(1)), u32::from(cell.1.max(1)));
+        let (w, h) = (12 * cw, 2 * ch);
+        let picture = |id: u32, phase: f32, active: bool| Picture {
+            id,
+            width: w,
+            height: h,
+            rgba: night_watch::render_ticker_beacon(w, h, phase, active),
+            cols: 0,
+            rows: 0,
         };
         [
-            picture(TICKER_RACER_RUN, 0.65),
-            picture(TICKER_RACER_IDLE, 0.0),
+            picture(TICKER_RACER_RUN, 0.2, true),
+            picture(TICKER_RACER_IDLE, 0.0, false),
         ]
     }
 

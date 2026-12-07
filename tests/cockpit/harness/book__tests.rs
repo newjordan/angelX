@@ -1598,3 +1598,76 @@ fn a_locked_loop_is_sent_with_its_copies_collapsed_when_switched_on() {
     changed[12] = ChatMsg::tool("call_2", "len 20 over true\nTime: 0.029 s");
     assert!(l_loops::collapse_repeats(&changed).len() > sent.len());
 }
+
+#[test]
+fn braille_combos_chapter_expands_live_chords_and_introduces_once() {
+    let ws = scratch("combos");
+    let toc = ledger::read(&ws, "").unwrap();
+    assert!(toc.contains("⣿") && toc.contains("combos"), "TOC missing combos:\n{toc}");
+
+    let chapter = ledger::read(&ws, "⣿").unwrap();
+    for phrase in [
+        "parallel recon chord",
+        "surgical edit chord",
+        "green-stop chord",
+        "cache-lock chord",
+        "narrow-probe chord",
+        "krypton-sprint chord",
+        "compact-receipt chord",
+        "parallel-verify chord",
+    ] {
+        assert!(chapter.contains(phrase), "missing combo {phrase} in:\n{chapter}");
+    }
+
+    // Reading a combo route expands its underlying live braille chord pages!
+    let sprint = ledger::read(&ws, "⣿⠋").unwrap();
+    assert!(sprint.contains("krypton-sprint"), "{sprint}");
+    assert!(sprint.contains("⠍⠁") && sprint.contains("⠺⠉") && sprint.contains("⠺⠓"), "{sprint}");
+    assert!(
+        sprint.contains("rapid") || sprint.contains("batching") || sprint.contains("finish"),
+        "expected expanded child sections in combo:\n{sprint}"
+    );
+
+    // Multi-combo chord helper caps cleanly at 3 routes (6 braille cells).
+    let triple = d12345678_combos::chord(&[
+        d12345678_combos::PARALLEL_FAN,
+        d12345678_combos::SURGICAL_PATCH,
+        d12345678_combos::GREEN_STOP,
+        d12345678_combos::CACHE_LOCK,
+    ]);
+    assert_eq!(triple, "⣿⠁⣿⠃⣿⠉");
+
+    // First sighting of `⣿⠙` (cache-lock) introduces signal + action once;
+    // second sighting rides alone as two braille cells.
+    use crate::agent::club::{ChatMsg, ToolDef};
+    use crate::tests::TestEnvGuard;
+    let tools = vec![ToolDef {
+        name: "read_file".into(),
+        description: "read".into(),
+        params: serde_json::json!({}),
+    }];
+    let messages = vec![
+        ChatMsg::system("sys"),
+        ChatMsg::user("task"),
+        ChatMsg::tool("c1", "same bytes folded\n\n⣿⠙"),
+        ChatMsg::tool("c2", "again\n\n⣿⠙"),
+    ];
+    let _on = TestEnvGuard::set("ANGEL_BOOK_INTRO", "1");
+    let out = introduction::introduced(&messages, &tools);
+    assert!(
+        out[2].content.contains("cache-lock chord"),
+        "first sighting should introduce ⣿⠙:\n{}",
+        out[2].content
+    );
+    assert!(
+        !out[3].content.contains("cache-lock chord"),
+        "second sighting should ride as cells alone:\n{}",
+        out[3].content
+    );
+
+    // Baseline catalog serialization stays 100% compatible with frozen V1_SHAPE.
+    let baseline = catalog::Catalog::baseline();
+    let roundtrip = catalog::Catalog::from_bytes(&baseline.bytes())
+        .expect("baseline catalog must remain valid against frozen V1_SHAPE");
+    assert_eq!(roundtrip.identity(), baseline.identity());
+}

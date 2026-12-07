@@ -2904,3 +2904,89 @@ fn request_wall_secs_allows_inflight_drain_past_hop_margin() {
         }
     }
 }
+
+#[test]
+fn gpt62_codex_knobs_serialize_verbosity_service_tier_image_detail_and_parallel_tools() {
+    let _guard = env_lock();
+    let dir = std::env::temp_dir().join(format!("codex-62-knobs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let _codex_home = crate::tests::TestEnvGuard::set("CODEX_HOME", dir.to_str().unwrap());
+    let _v = crate::tests::TestEnvGuard::unset("ANGEL_OPENAI_VERBOSITY");
+    let _t = crate::tests::TestEnvGuard::unset("ANGEL_OPENAI_SERVICE_TIER");
+
+    let raw_cache = serde_json::json!({
+        "models": [{
+            "slug": "gpt-6.2-sol",
+            "display_name": "GPT-6.2-Sol",
+            "default_reasoning_level": "low",
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "ultra"}],
+            "default_reasoning_summary": "none",
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "supports_image_detail_original": true,
+            "service_tiers": [
+                {"id": "priority", "name": "Fast"},
+                {"id": "ultrafast", "name": "Ultrafast"}
+            ],
+            "context_window": 500000,
+            "visibility": "list",
+            "priority": 1
+        }]
+    })
+    .to_string();
+    let catalog = model_catalog_from_str(&raw_cache);
+    let sol = catalog
+        .iter()
+        .find(|m| m.slug == "gpt-6.2-sol")
+        .expect("gpt-6.2-sol parsed");
+    assert_eq!(sol.context_window, Some(500_000));
+    assert_eq!(sol.effective_verbosity().as_deref(), Some("low"));
+    assert!(sol.supports_image_detail_original);
+    assert_eq!(sol.effective_service_tier(), None);
+
+    {
+        let _fast = crate::tests::TestEnvGuard::set("ANGEL_OPENAI_SERVICE_TIER", "fast");
+        assert_eq!(sol.effective_service_tier().as_deref(), Some("priority"));
+    }
+    {
+        let _uf = crate::tests::TestEnvGuard::set("ANGEL_OPENAI_SERVICE_TIER", "ultrafast");
+        assert_eq!(sol.effective_service_tier().as_deref(), Some("ultrafast"));
+    }
+    {
+        let _def = crate::tests::TestEnvGuard::set("ANGEL_OPENAI_SERVICE_TIER", "default");
+        assert_eq!(sol.effective_service_tier(), None);
+    }
+
+    let tool = ToolDef {
+        name: "read_file".into(),
+        description: "read".into(),
+        params: serde_json::json!({"type": "object", "properties": {}}),
+    };
+    let club = club_for("gpt-6.2-sol")
+        .with_verbosity(sol.effective_verbosity())
+        .with_service_tier(Some("fast".into()))
+        .with_image_detail_original(sol.supports_image_detail_original)
+        .with_reasoning_summary("none")
+        .with_prompt_cache_key()
+        .with_reasoning_replay(true);
+    let msg = ChatMsg::user_with_media(
+        "inspect",
+        vec![Media::Image {
+            mime: "image/png".into(),
+            b64: "AAAA".into(),
+        }],
+    );
+    let body = club.build_request(&[msg], std::slice::from_ref(&tool));
+    assert_eq!(body["text"]["verbosity"], "low");
+    assert_eq!(body["service_tier"], "priority");
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["parallel_tool_calls"], true);
+    assert_eq!(body["include"], serde_json::json!(["reasoning.encrypted_content"]));
+    assert!(body["prompt_cache_key"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(body.get("reasoning").and_then(|r| r.get("summary")).is_none());
+    let img = &body["input"][0]["content"][1];
+    assert_eq!(img["type"], "input_image");
+    assert_eq!(img["detail"], "original");
+
+    let _ = std::fs::remove_dir_all(dir);
+}

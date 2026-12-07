@@ -1460,6 +1460,24 @@ fn render_scryglass(
         crate::ui::scryglass::StageSurface::WorldMap
             | crate::ui::scryglass::StageSurface::WorldFirstPerson
     ) && app.realm.memory_degraded();
+    let live_world_activity = (matches!(
+        resolved,
+        crate::ui::scryglass::StageSurface::WorldMap
+            | crate::ui::scryglass::StageSurface::WorldFirstPerson
+    ) && active_index.is_none()
+        && live_title)
+        .then(|| {
+            app.tool_strip
+                .current()
+                .filter(|entry| !entry.done)
+                .map(|entry| {
+                    crate::ui::views::agent_view::classify_computer_activity(
+                        &entry.name,
+                        &entry.args,
+                    )
+                })
+        })
+        .flatten();
     let title = if memory_warning {
         " Memory degraded ".to_string()
     } else if let crate::ui::scryglass::StageSurface::Lesson = resolved {
@@ -1481,6 +1499,8 @@ fn render_scryglass(
         )
     } else if realm_visiting_tower(app) {
         " Wizard’s Tower · Scryglass ".to_string()
+    } else if let Some(act) = live_world_activity {
+        format!(" {} · {}{queued} ", act.world_badge, act.landmark)
     } else {
         scryglass_route_title(kind, None, &queued)
     };
@@ -1515,7 +1535,13 @@ fn render_scryglass(
     if let Some(label) = &camera_title {
         block = block.title_top(Line::from(label.clone()).alignment(Alignment::Right));
     }
-    let quest_tint = world_pane.then(|| app.realm.quest_border_style()).flatten();
+    let quest_tint = world_pane
+        .then(|| {
+            app.realm.quest_border_style().or_else(|| {
+                live_world_activity.map(|act| Style::new().fg(act.subsystem.color()))
+            })
+        })
+        .flatten();
     match (focused, quest_tint) {
         (true, Some(style)) => {
             block = block.border_style(style.add_modifier(Modifier::BOLD));
@@ -2210,7 +2236,7 @@ fn render_scryglass(
                     ("Leave", WorldButton::ScryglassLeave),
                     ("Back", WorldButton::Back),
                 ]);
-                (Line::from(""), controls)
+                (live_world_caption(app, live_world_activity), controls)
             } else if app.scryglass.arrival().is_some() {
                 let mut controls = Vec::new();
                 if app.realm.has_authored_interior() {
@@ -2221,7 +2247,7 @@ fn render_scryglass(
                     ("Back", WorldButton::Back),
                 ]);
                 dock_offer = Some(controls.iter().map(|(_, button)| *button).collect());
-                (Line::from(""), controls)
+                (live_world_caption(app, live_world_activity), controls)
             } else {
                 let row = app.realm.realm_row(
                     matches!(
@@ -2280,7 +2306,7 @@ fn render_scryglass(
                         )
                     });
                 }
-                (Line::from(""), controls)
+                (live_world_caption(app, live_world_activity), controls)
             };
         if active_index.is_some()
             && fitted_scene_verbs(footer_rect.width, &controls).0.len() != controls.len()
@@ -2312,6 +2338,35 @@ fn render_scryglass(
         app.scryglass
             .tick_visible(Instant::now(), is_video, video_ended);
     }
+}
+
+fn live_world_caption(
+    app: &App,
+    live_world_activity: Option<crate::ui::views::agent_view::ComputerActivity>,
+) -> Line<'static> {
+    live_world_activity
+        .map(|act| {
+            let detail = app
+                .tool_strip
+                .current_herald()
+                .map(|h| {
+                    let raw = h.text(false);
+                    raw.split_once(' ')
+                        .map_or(raw, |(_, rest)| rest)
+                        .to_string()
+                })
+                .unwrap_or_else(|| act.bay_verb.to_string());
+            Line::from(vec![
+                Span::styled(
+                    "▶ ",
+                    Style::new()
+                        .fg(act.subsystem.color())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(detail, Style::new().fg(crate::ui::hud::HUD_TEXT)),
+            ])
+        })
+        .unwrap_or_else(|| Line::from(""))
 }
 
 fn walk_caption(app: &App) -> (Line<'static>, Vec<(&'static str, WorldButton)>) {

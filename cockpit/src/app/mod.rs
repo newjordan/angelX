@@ -693,6 +693,9 @@ pub(crate) struct App {
     /// Keyboard-authored prompt selection anchor; `cursor` is the moving end.
     /// Character indices keep range extraction UTF-8 safe.
     pub(crate) composer_selection_anchor: Option<usize>,
+    /// Selected row inside the floating `/` slash-command palette above the
+    /// composer while typing a bare slash prefix (`None` = default row 0).
+    pub(crate) slash_palette_cursor: Option<usize>,
     /// One fresh admitted-name scan reused only across a consecutive Tab
     /// completion sequence. Any non-Tab composer action drops it, so catalog
     /// edits become visible on the next completion without rescanning roots for
@@ -1319,6 +1322,7 @@ impl App {
             composer_history_query: None,
             clipboard_paste: crate::ui::clipboard::ClipboardPaste::new(),
             composer_selection_anchor: None,
+            slash_palette_cursor: None,
             skill_completion_catalog: None,
             workspace_completion_cache: None,
             media: Vec::new(),

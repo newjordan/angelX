@@ -436,6 +436,16 @@ impl ToolStrip {
             .or_else(|| self.entries.last())
     }
 
+    pub(crate) fn entries(&self) -> &[ToolEntry] {
+        &self.entries
+    }
+
+    pub(crate) fn active_entry_elapsed(&self) -> Option<Duration> {
+        self.current()
+            .filter(|entry| !entry.done)
+            .map(|entry| entry.started.elapsed())
+    }
+
     pub(crate) fn current_herald(&self) -> Option<&Herald> {
         self.current()
             .filter(|entry| !entry.done)
@@ -446,7 +456,6 @@ impl ToolStrip {
         self.ledger_open = !self.ledger_open;
     }
 
-    #[cfg(test)]
     pub(crate) fn ledger_open(&self) -> bool {
         self.ledger_open
     }
