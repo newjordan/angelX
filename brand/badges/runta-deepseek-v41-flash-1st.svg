@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="286" height="44" viewBox="0 0 286 44" role="img" aria-label="1st Place — Runta FrontierHarness Arena (DeepSeek-V4.1-Flash, 92%)">
+  <rect x="0.5" y="0.5" width="285" height="43" rx="2" fill="#050506" stroke="#3A3A44" stroke-width="1"/>
+  <!-- Left emblem cell -->
+  <line x1="42" y1="8" x2="42" y2="36" stroke="#26262D" stroke-width="1"/>
+  <!-- angelX 4-point star emblem -->
+  <path d="M21 10 L23.6 18.4 L32 21 L23.6 23.6 L21 32 L18.4 23.6 L10 21 L18.4 18.4 Z" fill="#F4F4F7"/>
+  <!-- Text block -->
+  <text x="53" y="17" fill="#A2A2AC" font-family="ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace" font-size="8.2" letter-spacing="1.1">RUNTA ARENA · DEEPSEEK-V4.1-FLASH</text>
+  <text x="53" y="32" fill="#F4F4F7" font-family="Cinzel, Georgia, 'Times New Roman', serif" font-size="13" font-weight="700" letter-spacing="0.5">FIRST PLACE · 92%</text>
+  <!-- Right rank block -->
+  <line x1="242" y1="8" x2="242" y2="36" stroke="#26262D" stroke-width="1"/>
+  <text x="264" y="27" text-anchor="middle" fill="#F4F4F7" font-family="ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace" font-size="15" font-weight="700">#1</text>
+</svg>

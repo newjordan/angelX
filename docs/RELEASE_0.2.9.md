@@ -2,7 +2,7 @@
 
 *A sword in modern times, if the pen ever was.*
 
-> **Recognition & Standing:** **#1 FrontierHarness Evals (Runta)** · **#1 OpenRSI (Yukon)** · **NVIDIA Inception Program Member**
+> **Recognition & Standing:** **#1 Runta FrontierHarness Arena — [DeepSeek-V4.1-Flash (92%)](https://arena.frontierharness.org/deepseek-v4.1-flash-1017/) & [GLM-5.3 (81%)](https://arena.frontierharness.org/glm-5.3/)** · **#1 [OpenRSI (Yukon)](https://www.yukon.org/openrsi)** · **NVIDIA Inception Program Member**
 
 Pareto-frontier coding harness upgrades, **The Window Into the Model's
 Computer** across the Agent Bay and Mini-World, the redesigned Arthurian-cyber

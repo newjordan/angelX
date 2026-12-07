@@ -1,9 +1,9 @@
 <p align="center">
-  <img alt="angelX — multi-scale 1-bit monochrome Camelot citadel" src="docs/images/ui/camelot-loop.gif" width="100%">
+  <img alt="angelX — Excalibur rising above the ANGELX chrome wordmark" src="brand/angelx-header.png" width="440">
 </p>
 
 <p align="center">
-  <img alt="ANGELX" src="brand/angelx-wordmark.png" width="380">
+  <img alt="angelX — multi-scale 1-bit monochrome Camelot citadel" src="docs/images/ui/camelot-loop.gif" width="100%">
 </p>
 
 <p align="center">
@@ -12,9 +12,10 @@
 </p>
 
 <p align="center">
-  <img alt="1st Place — FrontierHarness Evals by Runta" src="brand/badges/frontierharness-1st.svg" width="256" height="42">&nbsp;&nbsp;
-  <img alt="1st Place — OpenRSI by Yukon" src="brand/badges/openrsi-1st.svg" width="256" height="42">&nbsp;&nbsp;
-  <img alt="NVIDIA Inception Program" src="brand/badges/nvidia-inception.svg" width="97" height="42">
+  <a href="https://arena.frontierharness.org/deepseek-v4.1-flash-1017/" target="_blank" rel="noopener noreferrer"><img alt="1st Place — Runta FrontierHarness Arena (DeepSeek-V4.1-Flash, 92%)" src="brand/badges/runta-deepseek-v41-flash-1st.svg" width="272" height="42"></a>&nbsp;&nbsp;
+  <a href="https://arena.frontierharness.org/glm-5.3/" target="_blank" rel="noopener noreferrer"><img alt="1st Place — Runta FrontierHarness Arena (GLM-5.3, 81%)" src="brand/badges/runta-glm-53-1st.svg" width="256" height="42"></a>&nbsp;&nbsp;
+  <a href="https://www.yukon.org/openrsi" target="_blank" rel="noopener noreferrer"><img alt="1st Place — OpenRSI by Yukon" src="brand/badges/openrsi-1st.svg" width="256" height="42"></a>&nbsp;&nbsp;
+  <a href="https://www.nvidia.com/en-us/startups/" target="_blank" rel="noopener noreferrer"><img alt="NVIDIA Inception Program" src="brand/badges/nvidia-inception.svg" width="97" height="42"></a>
 </p>
 
 <p align="center">
@@ -64,7 +65,7 @@ cd your-project && angelX
 | **Dynamic Braille, Atlas & Cartridges** | Compact 2-cell dynamic Braille encoding (`⣿`) steers long trajectories across compaction; **Atlas** retains reviewed repository memory across sessions; pluggable **Cartridges** extend angelX for custom research loops. |
 | **Verified receipts & `/loop`** | Runs your test suite and prints timing, cache, and verdict receipts on every turn. `/goal` pins acceptance checks; `/loop` runs autonomously inside strict time, iteration, and token limits. |
 
-> First place on **FrontierHarness Evals (Runta)** and **OpenRSI (Yukon)**, backed by [OmniSpace Technologies](https://omni-space.tech)' membership in the **NVIDIA Inception Program**, with **100+ records on Yukon public research leaderboards** across GPU kernels, LLM inference, and cryptography.
+> First place on **Runta FrontierHarness Arena** for [**DeepSeek-V4.1-Flash** (`92%`, #1/26)](https://arena.frontierharness.org/deepseek-v4.1-flash-1017/) and [**GLM-5.3** (`81%`, #1/24)](https://arena.frontierharness.org/glm-5.3/) plus [**OpenRSI** by Yukon](https://www.yukon.org/openrsi), backed by [OmniSpace Technologies](https://omni-space.tech)' membership in the **NVIDIA Inception Program**, with **100+ records on Yukon public research leaderboards** across GPU kernels, LLM inference, and cryptography.
 
 ---
 
@@ -159,4 +160,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md#setup).
 
 <p align="center">
   <sub>Created by Jordan Newman (<a href="https://github.com/newjordan">@newjordan</a> · <a href="https://x.com/frostforger">@frostforger</a>). Fork and open a PR against <code>main</code>.</sub>
+</p>
+
+<p align="center">
+  <sub>Support angelX development on <a href="https://lotusmake.com/c/frosty40/projects/angelx" target="_blank" rel="noopener noreferrer"><strong>LotusMake</strong></a> (<a href="https://lotusmake.com/c/frosty40/projects/angelx/fund" target="_blank" rel="noopener noreferrer">donate</a>).</sub>
 </p>

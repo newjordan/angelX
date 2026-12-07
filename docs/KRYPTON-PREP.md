@@ -44,7 +44,7 @@ Before tagging or promoting Krypton on top of `0.2.9`:
    - `cargo test --locked --profile devfast --manifest-path cockpit/Cargo.toml --no-default-features --features delve --bin angel`
    - `cargo test --locked --profile devfast --manifest-path cockpit/Cargo.toml --no-default-features --features glass,delve --bin angel -- loop_card approval_view setup_view`
 4. **Launch media & visual proof**
-   - Regenerate campaign posters via `node scripts/release-report/render-excalibur-posters.cjs`
-     with Krypton telemetry figures and visually inspect every PNG before release.
+   - Regenerate campaign posters with Krypton telemetry figures and visually
+     inspect every PNG before release.
    - Capture live Glass + Terminal screenshots via `ANGEL_PARETO_VISUAL_DUMP_DIR`
      and inspect every updated surface.
