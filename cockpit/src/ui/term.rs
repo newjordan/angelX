@@ -15,6 +15,7 @@ pub(crate) type AngelTerminal = Terminal<CrosstermBackend<crate::ui::term::pipe:
 
 pub(crate) fn init_terminal() -> std::io::Result<AngelTerminal> {
     set_terminal_panic_hook();
+    crate::agent::club::wire_log::set_stderr_suppressed(true);
     enable_raw_mode()?;
     let init = (|| {
         write_enter_sequences(
@@ -98,6 +99,7 @@ pub(crate) fn write_attention_signal<W: std::io::Write>(w: &mut W) -> std::io::R
 pub(crate) fn restore_terminal() {
     let _ = write_restore_sequences(&mut std::io::stdout());
     let _ = disable_raw_mode();
+    crate::agent::club::wire_log::set_stderr_suppressed(false);
 }
 
 #[cfg(unix)]

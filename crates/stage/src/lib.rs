@@ -40,6 +40,101 @@ pub enum LayerKind {
     Particles(Particles),
     Primitive { shape: u32, color: [f32; 4], phase: f32, speed: f32 },
     Stroke(Stroke),
+    /// Translucent frozen-lake dark-ice slab (`kind == 25` in `glass.wgsl`).
+    FrostSlab {
+        color: [f32; 4],
+        frost: f32,
+        depth: f32,
+        focus: [f32; 2],
+    },
+    /// Machined beveled optical glass bar / frosted popover (`kind == 26` in `glass.wgsl`).
+    GlassBar {
+        color: [f32; 4],
+        specular: f32,
+        sheen_x: f32,
+        bevel_px: f32,
+    },
+    /// Analytic per-pixel vertical *Fantasia* optical soundtrack line (`kind == 27..=32` in `glass.wgsl`).
+    /// `state`: `0 = Rest`, `1 = Thinking`, `2 = Reading`, `3 = Building`, `4 = Verified`, `5 = Tension`.
+    FantasiaLine {
+        state: u8,
+        color: [f32; 4],
+        phase: f32,
+        energy: f32,
+    },
+    /// Analytic gradient-ramped optical glass PCB trace with optional traveling light pulse
+    /// (`kind == 33` in `glass.wgsl`). Width ramps `width[0] -> width[1]` and brightness ramps
+    /// `ramp[0] -> ramp[1]` along the rotated segment's start-to-end axis (`u = 0..1`).
+    GlassTrace {
+        color: [f32; 4],
+        width: [f32; 2],
+        ramp: [f32; 2],
+        glow: f32,
+        pulse: f32,
+    },
+    /// High-resolution native-pixel ordered 8x8 Bayer dithered optical Dotmax telemetry rail
+    /// (`kind == 34..=41` in `glass.wgsl`).
+    /// `mode`: `0 = Ambient`, `1 = Thinking/QuantumLoom`, `2 = Work/StreakSurge`,
+    /// `3 = Verifier/SyncLock`, `4 = Swarm/Dispatch`, `5 = Breakthrough`,
+    /// `6 = Heat/Stall`, `7 = SettledHairline`.
+    DotmaxRail {
+        mode: u8,
+        color: [f32; 4],
+        accent: [f32; 4],
+        phase: f32,
+        intensity: f32,
+        progress: f32,
+    },
+    /// Seamless optical living-border bloom for the active Loop / RL top strip
+    /// (`kind == 42` in `glass.wgsl`): razor-thin etched border expanding smoothly
+    /// into hypnotic mathematical sea-coral / ambient-fire silk filaments + 8x8 Bayer aura.
+    LoopBloom {
+        color: [f32; 4],
+        accent: [f32; 4],
+        phase: f32,
+        progress: f32,
+        energy: f32,
+    },
+    /// Reusable whisper-soft `sacred-grid.art` ambient background (`kind == 43` in `glass.wgsl`):
+    /// verbatim `rotation = 0°` 2x recursive fractal 6x-ring Flower-of-Life hexagonal cathedral
+    /// with `-3000ms` half-cycle stacking + subtle breathing sacred lattice & XY grid.
+    /// Can be attached cleanly to any modal, card, Stage panel, or cockpit background at ~0% CPU.
+    SacredLattice {
+        color: [f32; 4],
+        accent: [f32; 4],
+        phase: f32,
+        intensity: f32,
+        scale: f32,
+        center: [f32; 2],
+        /// Bitmask clipping to `NotchedFrame` corners: `0` = rect, `1` = top-right notch,
+        /// `2` = bottom-left notch, `3` = both (Concept B Motherboard Dock).
+        notch_clip: u8,
+    },
+    /// GPU SDF 270° rotary Chronometer sliding arc dial (`kind == 44` in `glass.wgsl`):
+    /// 25 etched outer degree ticks, recessed steel track, luminous swept cyan arc,
+    /// inner hairline ring, and glowing crystal indicator pip at the active stop.
+    ChronoArc {
+        color: [f32; 4],
+        accent: [f32; 4],
+        value: f32,
+        focused: f32,
+        phase: f32,
+    },
+    /// GPU SDF stepped-notch optical-glass housing (`kind == 45` in `glass.wgsl`):
+    /// `style == 0`: Concept B "Motherboard Dock" (asymmetric 45° top-right & bottom-left
+    /// stepped notches, smoked glass edge refraction, double-channel bezel, 4 corner via rings).
+    /// `style == 1`: Concept D "Motherboard Popover" (micro-chamfered smoked obsidian glass
+    /// housing with double-channel perimeter bezel and optical top specular catchlight).
+    NotchedFrame {
+        color: [f32; 4],
+        border: [f32; 4],
+        /// Optional `frost-glass.css` electric shadow & reflection tint `[r, g, b, strength]`
+        /// (`rgb` = bottom rim & cast shadow hue, `a` = directional glass sheen & glow strength).
+        #[cfg_attr(feature = "serde", serde(default))]
+        shadow: [f32; 4],
+        notch_px: f32,
+        style: u8,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -287,6 +382,108 @@ impl Layer {
                 stroke.width = stroke.width.clamp(0.25, MAX_STROKE_PX);
                 stroke.glow = stroke.glow.clamp(0.0, MAX_STROKE_PX);
             }
+            LayerKind::FrostSlab { color, frost, depth, focus } => {
+                if !clamp_rgba(color)
+                    || ![*frost, *depth, focus[0], focus[1]].iter().all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                *frost = frost.clamp(0.0, 1.0);
+                *depth = depth.clamp(0.0, 1.0);
+                focus[0] = focus[0].clamp(0.0, 1.0);
+                focus[1] = focus[1].clamp(0.0, 1.0);
+            }
+            LayerKind::GlassBar { color, specular, sheen_x, bevel_px } => {
+                if !clamp_rgba(color)
+                    || ![*specular, *sheen_x, *bevel_px].iter().all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                *specular = specular.clamp(0.0, 1.0);
+                *sheen_x = sheen_x.clamp(0.0, 1.0);
+                *bevel_px = bevel_px.clamp(0.0, 32.0);
+            }
+            LayerKind::FantasiaLine { state, color, phase, energy } => {
+                if *state > 5
+                    || !clamp_rgba(color)
+                    || ![*phase, *energy].iter().all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                *energy = energy.clamp(0.0, 1.0);
+            }
+            LayerKind::GlassTrace { color, width, ramp, glow, pulse } => {
+                if !clamp_rgba(color)
+                    || ![width[0], width[1], ramp[0], ramp[1], *glow, *pulse]
+                        .iter()
+                        .all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                width[0] = width[0].clamp(0.05, MAX_STROKE_PX);
+                width[1] = width[1].clamp(0.05, MAX_STROKE_PX);
+                ramp[0] = ramp[0].clamp(0.0, 3.0);
+                ramp[1] = ramp[1].clamp(0.0, 3.0);
+                *glow = glow.clamp(0.0, MAX_STROKE_PX);
+                *pulse = pulse.clamp(-1.0, 2.0);
+            }
+            LayerKind::DotmaxRail { mode, color, accent, phase, intensity, progress } => {
+                if *mode > 7
+                    || !clamp_rgba(color)
+                    || !clamp_rgba(accent)
+                    || ![*phase, *intensity, *progress].iter().all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                *intensity = intensity.clamp(0.0, 1.0);
+                *progress = progress.clamp(0.0, 1.0);
+            }
+            LayerKind::LoopBloom { color, accent, phase, progress, energy } => {
+                if !clamp_rgba(color)
+                    || !clamp_rgba(accent)
+                    || ![*phase, *progress, *energy].iter().all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                *progress = progress.clamp(0.0, 1.0);
+                *energy = energy.clamp(0.0, 1.0);
+            }
+            LayerKind::SacredLattice { color, accent, phase, intensity, scale, center, notch_clip } => {
+                if !clamp_rgba(color)
+                    || !clamp_rgba(accent)
+                    || ![*phase, *intensity, *scale, center[0], center[1]]
+                        .iter()
+                        .all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                *intensity = intensity.clamp(0.0, 1.0);
+                *scale = scale.clamp(0.15, 2.0);
+                center[0] = center[0].clamp(0.0, 1.0);
+                center[1] = center[1].clamp(0.0, 1.0);
+                *notch_clip &= 3;
+            }
+            LayerKind::ChronoArc { color, accent, value, focused, phase } => {
+                if !clamp_rgba(color)
+                    || !clamp_rgba(accent)
+                    || ![*value, *focused, *phase].iter().all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                *value = value.clamp(0.0, 1.0);
+                *focused = focused.clamp(0.0, 1.0);
+            }
+            LayerKind::NotchedFrame { color, border, shadow, notch_px, style } => {
+                if !clamp_rgba(color)
+                    || !clamp_rgba(border)
+                    || !clamp_rgba(shadow)
+                    || !notch_px.is_finite()
+                {
+                    return None;
+                }
+                *notch_px = notch_px.clamp(0.0, 32.0);
+                *style = (*style).min(5);
+            }
             LayerKind::Particles(p) => {
                 if !clamp_rgba(&mut p.color)
                     || ![p.size, p.life, p.rise, p.sway].iter().all(|v| v.is_finite())
@@ -353,6 +550,73 @@ impl Layer {
                     rgba_sound(&stroke.color)
                         && (0.25..=MAX_STROKE_PX).contains(&stroke.width)
                         && (0.0..=MAX_STROKE_PX).contains(&stroke.glow)
+                }
+                LayerKind::FrostSlab { color, frost, depth, focus } => {
+                    rgba_sound(color)
+                        && in_unit(*frost)
+                        && in_unit(*depth)
+                        && in_unit(focus[0])
+                        && in_unit(focus[1])
+                }
+                LayerKind::GlassBar { color, specular, sheen_x, bevel_px } => {
+                    rgba_sound(color)
+                        && in_unit(*specular)
+                        && in_unit(*sheen_x)
+                        && (0.0..=32.0).contains(bevel_px)
+                }
+                LayerKind::FantasiaLine { state, color, phase, energy } => {
+                    *state <= 5
+                        && rgba_sound(color)
+                        && phase.is_finite()
+                        && in_unit(*energy)
+                }
+                LayerKind::GlassTrace { color, width, ramp, glow, pulse } => {
+                    rgba_sound(color)
+                        && (0.05..=MAX_STROKE_PX).contains(&width[0])
+                        && (0.05..=MAX_STROKE_PX).contains(&width[1])
+                        && (0.0..=3.0).contains(&ramp[0])
+                        && (0.0..=3.0).contains(&ramp[1])
+                        && (0.0..=MAX_STROKE_PX).contains(glow)
+                        && (-1.0..=2.0).contains(pulse)
+                }
+                LayerKind::DotmaxRail { mode, color, accent, phase, intensity, progress } => {
+                    *mode <= 7
+                        && rgba_sound(color)
+                        && rgba_sound(accent)
+                        && phase.is_finite()
+                        && in_unit(*intensity)
+                        && in_unit(*progress)
+                }
+                LayerKind::LoopBloom { color, accent, phase, progress, energy } => {
+                    rgba_sound(color)
+                        && rgba_sound(accent)
+                        && phase.is_finite()
+                        && in_unit(*progress)
+                        && in_unit(*energy)
+                }
+                LayerKind::SacredLattice { color, accent, phase, intensity, scale, center, notch_clip } => {
+                    rgba_sound(color)
+                        && rgba_sound(accent)
+                        && phase.is_finite()
+                        && in_unit(*intensity)
+                        && (0.15..=2.0).contains(scale)
+                        && in_unit(center[0])
+                        && in_unit(center[1])
+                        && *notch_clip <= 3
+                }
+                LayerKind::ChronoArc { color, accent, value, focused, phase } => {
+                    rgba_sound(color)
+                        && rgba_sound(accent)
+                        && in_unit(*value)
+                        && in_unit(*focused)
+                        && phase.is_finite()
+                }
+                LayerKind::NotchedFrame { color, border, shadow, notch_px, style } => {
+                    rgba_sound(color)
+                        && rgba_sound(border)
+                        && rgba_sound(shadow)
+                        && (0.0..=32.0).contains(notch_px)
+                        && *style <= 5
                 }
                 LayerKind::Particles(p) => {
                     rgba_sound(&p.color)
@@ -478,7 +742,16 @@ pub fn expand(layers: &[Layer], t: f32, size: impl Fn(u32) -> Option<(u32, u32)>
                     }
                 }
             }
-            LayerKind::Solid(c) => {
+            LayerKind::Solid(c)
+            | LayerKind::FrostSlab { color: c, .. }
+            | LayerKind::GlassBar { color: c, .. }
+            | LayerKind::FantasiaLine { color: c, .. }
+            | LayerKind::GlassTrace { color: c, .. }
+            | LayerKind::DotmaxRail { color: c, .. }
+            | LayerKind::LoopBloom { color: c, .. }
+            | LayerKind::SacredLattice { color: c, .. }
+            | LayerKind::ChronoArc { color: c, .. }
+            | LayerKind::NotchedFrame { color: c, .. } => {
                 let a = c[3] * strength;
                 out.push(Quad {
                     rect,

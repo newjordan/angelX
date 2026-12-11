@@ -70,6 +70,8 @@ test('the installer, setup and packaging ship in release archives', () => {
     'scripts/runtime/angel-setup.sh',
     'scripts/release/build-prebuilt.sh',
     'scripts/release/package-prebuilt.sh',
+    'scripts/release/build-delve-cartridge.sh',
+    'scripts/release/package-delve-cartridge.sh',
     'tests/scripts/install.test.mjs',
   ]) {
     assert.ok(RELEASE_PATHS.includes(path), path)
@@ -352,4 +354,112 @@ test('prebuilt angelX only defaults ANGEL_GLASS=1 when PREBUILT.json includes gl
   assert.equal(withGlass.status, 0, withGlass.stderr)
   assert.match(withGlass.stdout, /^ANGEL_GLASS=1$/m)
 })
+
+test('prebuilt angelX stays lean by default and routes to the separate Delve cartridge when installed', (t) => {
+  const dir = scratch(t)
+  const pkg = join(dir, 'prebuilt')
+  const home = join(dir, 'home')
+  write(join(pkg, 'bin/angelX'), readFileSync(join(root, 'bin/angelX'), 'utf8'), 0o755)
+  write(
+    join(pkg, 'scripts/check/angel-club-policy.sh'),
+    readFileSync(join(root, 'scripts/check/angel-club-policy.sh'), 'utf8'),
+    0o755,
+  )
+  write(
+    join(pkg, 'cockpit/target/release/angel'),
+    '#!/bin/sh\nprintf "BIN=core DELVE_DIR=%s\\n" "${ANGEL_DELVE_DIR:-}"\n',
+    0o755,
+  )
+  write(
+    join(pkg, 'PREBUILT.json'),
+    JSON.stringify({ version: '0.2.9', glass: true, delve: false }, null, 2),
+  )
+  write(join(home, '.angelX/angel.env'), "ANGEL_DRIVER='local'\n", 0o600)
+
+  const env = { HOME: home, PATH: process.env.PATH, ANGEL_GLASS: '0' }
+  const lean = spawnSync('bash', [join(pkg, 'bin/angelX')], { env, encoding: 'utf8' })
+  assert.equal(lean.status, 0, lean.stderr)
+  assert.match(lean.stdout, /^BIN=core DELVE_DIR=$/m)
+
+  const missingDelve = spawnSync('bash', [join(pkg, 'bin/angelX'), '--delve'], { env, encoding: 'utf8' })
+  assert.notEqual(missingDelve.status, 0)
+  assert.match(missingDelve.stderr, /Delve cartridge is not installed/)
+
+  const cart = join(home, '.angelX/cartridges/delve')
+  write(
+    join(cart, 'bin/angel-delve'),
+    '#!/bin/sh\nprintf "BIN=delve DELVE_DIR=%s SYSTEM=%s\\n" "${ANGEL_DELVE_DIR:-}" "${ANGEL_DELVE_SYSTEM:-}"\n',
+    0o755,
+  )
+  write(join(cart, 'cockpit/systems/delve/engine'), '#!/bin/sh\nexit 0\n', 0o755)
+
+  const withCart = spawnSync('bash', [join(pkg, 'bin/angelX')], { env, encoding: 'utf8' })
+  assert.equal(withCart.status, 0, withCart.stderr)
+  assert.match(withCart.stdout, new RegExp(`^BIN=delve DELVE_DIR=${cart.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} SYSTEM=`, 'm'))
+
+  const noDelveFlag = spawnSync('bash', [join(pkg, 'bin/angelX'), '--no-delve'], { env, encoding: 'utf8' })
+  assert.equal(noDelveFlag.status, 0, noDelveFlag.stderr)
+  assert.match(noDelveFlag.stdout, /^BIN=core DELVE_DIR=$/m)
+
+  const headless = spawnSync('bash', [join(pkg, 'bin/angelX'), '--version'], { env, encoding: 'utf8' })
+  assert.equal(headless.status, 0, headless.stderr)
+  assert.match(headless.stdout, /^BIN=core DELVE_DIR=$/m)
+})
+
+test('install.sh installs the Delve cartridge when ANGELX_DELVE_ARCHIVE is given', { skip: !platform }, (t) => {
+  const dir = scratch(t)
+  const home = join(dir, 'home')
+  mkdirSync(home)
+
+  const coreTop = join(dir, 'core-pkg', `angelX-0.2.9-${platform}`)
+  write(join(coreTop, 'bin/angelX'), '#!/bin/sh\necho launcher\n', 0o755)
+  write(join(coreTop, 'bin/glass'), '#!/bin/sh\necho glass\n', 0o755)
+  write(join(coreTop, 'cockpit/target/release/angel'), '#!/bin/sh\necho "angelX-cockpit 0.2.9"\n', 0o755)
+  write(join(coreTop, 'PREBUILT.json'), '{\n  "version": "0.2.9",\n  "glass": true,\n  "delve": false\n}\n')
+  write(
+    join(coreTop, 'docs/examples/cartridges/delve/cartridge.toml'),
+    readFileSync(join(root, 'docs/examples/cartridges/delve/cartridge.toml'), 'utf8'),
+  )
+  write(
+    join(coreTop, 'docs/examples/cartridges/delve/setup.sh'),
+    readFileSync(join(root, 'docs/examples/cartridges/delve/setup.sh'), 'utf8'),
+    0o755,
+  )
+  write(
+    join(coreTop, 'docs/examples/cartridges/delve/skills/delve/SKILL.md'),
+    readFileSync(join(root, 'docs/examples/cartridges/delve/skills/delve/SKILL.md'), 'utf8'),
+  )
+  const coreArchive = join(dir, `angelX-${platform}.tar.gz`)
+  assert.equal(
+    spawnSync('tar', ['-czf', coreArchive, '-C', join(dir, 'core-pkg'), `angelX-0.2.9-${platform}`]).status,
+    0,
+  )
+
+  const delveTop = join(dir, 'delve-pkg', `angelX-delve-0.2.9-${platform}`)
+  write(join(delveTop, 'DELVE.json'), '{\n  "schema": "angelX-delve-cartridge/v1",\n  "version": "0.2.9"\n}\n')
+  write(join(delveTop, 'bin/angel-delve'), '#!/bin/sh\necho "angelX-cockpit 0.2.9 (delve)"\n', 0o755)
+  write(join(delveTop, 'cockpit/systems/delve/engine'), '#!/bin/sh\nexit 0\n', 0o755)
+  const delveArchive = join(dir, `angelX-delve-${platform}.tar.gz`)
+  assert.equal(
+    spawnSync('tar', ['-czf', delveArchive, '-C', join(dir, 'delve-pkg'), `angelX-delve-0.2.9-${platform}`]).status,
+    0,
+  )
+
+  const run = spawnSync('sh', [installer], {
+    env: {
+      HOME: home,
+      PATH: process.env.PATH,
+      ANGELX_ARCHIVE: coreArchive,
+      ANGELX_DELVE_ARCHIVE: delveArchive,
+      SHELL: '/bin/bash',
+    },
+    encoding: 'utf8',
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.match(run.stdout, /The Delve cartridge 0\.2\.9 is plugged in/)
+  assert.ok(existsSync(join(home, '.angelX/cartridges/delve/bin/angel-delve')))
+  assert.ok(existsSync(join(home, '.angelX/cartridges/delve/cartridge.toml')))
+  assert.ok(existsSync(join(home, '.angelX/cartridges/delve/DELVE.json')))
+})
+
 

@@ -44,6 +44,42 @@ impl DotProtocol {
         Self::encode_for(geometry, image, size, id, background, tmux_passthrough())
     }
 
+    /// Direct zero-PNG native-pixel RGBA upload for high-resolution ordered-dither
+    /// dotmax surfaces in the `angel-glass` GPU window.
+    pub(crate) fn encode_rgba(
+        rgba: image::RgbaImage,
+        size: Size,
+        id: u32,
+    ) -> Result<Self, String> {
+        if size.width == 0
+            || size.height == 0
+            || size.width > 256
+            || size.height > 256
+            || id == 0
+            || id > 0x00ff_ffff
+        {
+            return Err("dot placement outside bounded cell/id range".into());
+        }
+        let (width, height) = rgba.dimensions();
+        if width == 0 || height == 0 {
+            return Err("empty high-resolution dot canvas".into());
+        }
+        if crate::ui::glass::active() {
+            crate::ui::glass::upload_picture(
+                id,
+                (width, height),
+                rgba.into_raw(),
+                (size.width, size.height),
+            );
+            return Ok(Self {
+                size,
+                id,
+                upload: None,
+            });
+        }
+        Err("high-resolution RGBA dot upload requires glass window".into())
+    }
+
     fn encode_for(
         geometry: DotGeometry,
         image: &ColoredBrailleImage,

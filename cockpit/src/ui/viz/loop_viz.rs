@@ -171,9 +171,17 @@ pub(crate) fn title(st: &LoopState) -> String {
     } else {
         format!("{}/inf", st.iteration)
     };
+    let momentum_tag = st.momentum.hud_tag();
+    let momentum_suffix = if momentum_tag.is_empty() {
+        String::new()
+    } else {
+        format!(" · {momentum_tag}")
+    };
     match cycle_elapsed_secs(st) {
-        Some(secs) => format!(" loop · {status} · iter {iters} · {tier} · cycle {secs}s "),
-        None => format!(" loop · {status} · iter {iters} · {tier} "),
+        Some(secs) => {
+            format!(" loop · {status} · iter {iters} · {tier} · cycle {secs}s{momentum_suffix} ")
+        }
+        None => format!(" loop · {status} · iter {iters} · {tier}{momentum_suffix} "),
     }
 }
 
@@ -216,6 +224,7 @@ pub(crate) fn render_with_flight(
     let dot_w = grid.dot_width();
     let dot_h = grid.dot_height();
     draw_trench_run(&mut grid, dot_w, dot_h, time, st.iteration, slot);
+    draw_momentum_afterburner(&mut grid, dot_w, dot_h, time, &st.momentum);
     let mut text = grid_to_text(&grid);
     text.lines.extend(hud_with_flight(
         st,
@@ -497,6 +506,64 @@ fn fleet_glyph(phase: SubmissionPhase, time: f32) -> (&'static str, TuiColor) {
         SubmissionPhase::Rejected => ("×", TUI_ALERT_RED),
         SubmissionPhase::TimedOut => ("!", TUI_WARNING_AMBER),
         SubmissionPhase::Unknown => ("○", TUI_PHOSPHOR_DIM),
+    }
+}
+
+fn draw_momentum_afterburner(
+    grid: &mut BrailleGrid,
+    dot_w: usize,
+    dot_h: usize,
+    time: f32,
+    momentum: &crate::agent::harness::MomentumSnapshot,
+) {
+    use crate::agent::harness::MomentumTier;
+    if dot_w < 16 || dot_h < 8 {
+        return;
+    }
+    let cx = (dot_w as f32) * 0.5;
+    let cy = (dot_h as f32) * 0.42;
+    let max_r = cx.hypot(cy).max(4.0);
+
+    if momentum.combo_broken && momentum.consecutive_failures >= 2 {
+        // Corner heat-warning brackets along the trench HUD edges
+        let color = if ((time * 4.0) as u64).is_multiple_of(2) {
+            ALERT_RED
+        } else {
+            WARNING_AMBER
+        };
+        let arm = (dot_w / 10).clamp(3, 8) as i32;
+        let w = (dot_w - 1) as i32;
+        let h = (dot_h - 1) as i32;
+        let _ = draw_line_colored(grid, 1, 1, 1 + arm, 1, color, Some(1));
+        let _ = draw_line_colored(grid, w - 1 - arm, 1, w - 1, 1, color, Some(1));
+        let _ = draw_line_colored(grid, 1, h - 1, 1 + arm, h - 1, color, Some(1));
+        let _ = draw_line_colored(grid, w - 1 - arm, h - 1, w - 1, h - 1, color, Some(1));
+        return;
+    }
+
+    let (rays, speed, color) = match momentum.tier {
+        MomentumTier::Cold => return,
+        MomentumTier::Spark => (4usize, 0.55f32, PHOSPHOR),
+        MomentumTier::LockedIn => (8usize, 0.90f32, PHOSPHOR_HOT),
+        MomentumTier::OnFire => (12usize, 1.35f32, WARNING_AMBER),
+        MomentumTier::Overdrive => (16usize, 1.85f32, WARNING_AMBER),
+    };
+    for i in 0..rays {
+        let angle = (i as f32 / rays as f32) * std::f32::consts::TAU + 0.23;
+        let phase = (time * speed + (i as f32 * 0.37)).fract();
+        let r0 = (0.18 + phase * 0.72) * max_r;
+        let len = (0.08 + 0.12 * momentum.tier.intensity()) * max_r;
+        let r1 = (r0 + len).min(max_r * 0.98);
+        let x0 = (cx + angle.cos() * r0).round() as i32;
+        let y0 = (cy + angle.sin() * r0 * 0.65).round() as i32;
+        let x1 = (cx + angle.cos() * r1).round() as i32;
+        let y1 = (cy + angle.sin() * r1 * 0.65).round() as i32;
+        let ray_color = if momentum.tier == MomentumTier::Overdrive && i % 2 == 1 {
+            PHOSPHOR_HOT
+        } else {
+            color
+        };
+        let _ = draw_line_colored(grid, x0, y0, x1, y1, ray_color, Some(1));
     }
 }
 

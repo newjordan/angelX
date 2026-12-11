@@ -290,6 +290,7 @@ fn stream_event_payload_bytes(event: &TurnEvent) -> usize {
         | TurnEvent::RolloutCaptureError(text) => text.len(),
         TurnEvent::Heartbeat | TurnEvent::SuppressPartial | TurnEvent::SpendMilestone { .. } => 0,
         TurnEvent::SubmissionSlot(slot) => slot.payload_bytes(),
+        TurnEvent::Momentum(snap) => snap.payload_bytes(),
         TurnEvent::ResearchEvidence(_) => 0,
         TurnEvent::GraphCrop { id, event } => {
             id.0.len()
@@ -335,6 +336,7 @@ fn stream_event_is_operator_visible(event: &TurnEvent) -> bool {
         | TurnEvent::GraphCrop { .. }
         | TurnEvent::SpendMilestone { .. }
         | TurnEvent::SubmissionSlot(_)
+        | TurnEvent::Momentum(_)
         | TurnEvent::Media { .. } => true,
     }
 }
@@ -730,6 +732,7 @@ impl App {
     }
 
     pub(crate) fn advance(&mut self) {
+        self.advance_control_socket();
         self.tick_approval();
         self.advance_live_modules();
         if let Some(payload) = crate::ui::showcase::poll() {
@@ -848,22 +851,11 @@ impl App {
         } else {
             self.realm.feed(Feed::LoopIdle);
         }
-        if crate::drive::comp_mode::stage_world_mirrors_allowed(self.world_pane_visible) {
-            let at_quintain = self
-                .realm
-                .loop_noted(&|| self.loop_ctl.feed_facts());
-            if at_quintain
-                && !self.quintain_route_presented
-                && self.scryglass.controller.route() == crate::ui::scryglass::StageRoute::Realm
-                && self.scryglass.controller.overlay().is_none()
-            {
-                self.scryglass
-                    .navigate(crate::ui::scryglass::StageRoute::Loop);
-            }
-            self.quintain_route_presented = at_quintain;
-        } else {
-            self.quintain_route_presented = false;
-        }
+        // Legacy green Braille trench-run auto-navigation is retired: starting a `/loop`
+        // keeps the borderless Orrery + silky composer border live without hijacking the
+        // lower-right Stage into the old trench-run box.
+        let _ = crate::drive::comp_mode::stage_world_mirrors_allowed(self.world_pane_visible);
+        self.quintain_route_presented = false;
         self.drain_village_pulses();
         self.advance_comp_fleet();
         if self.pending_approval.is_none()
@@ -1168,6 +1160,9 @@ impl App {
             match event {
                 TurnEvent::Token(delta) => {
                     let delta = self.stream_text_sanitizer.push(&delta);
+                    if !delta.trim().is_empty() {
+                        crate::ui::behavior_state::note_model_responding();
+                    }
                     self.push_stream_token(&delta);
                 }
                 TurnEvent::Reasoning(reasoning) => {
@@ -1236,6 +1231,20 @@ impl App {
                 } => {
                     self.research.result(&id, &name, &summary, outcome);
                     self.note_ops_result(&id.0, outcome.attributable_success());
+                    if outcome.attributable_success() {
+                        let act = crate::ui::views::agent_view::classify_computer_activity(
+                            &name, &summary,
+                        );
+                        let node = crate::ui::behavior_state::OrreryNode::from_subsystem(
+                            act.subsystem,
+                            act.bay_verb,
+                            &summary,
+                        );
+                        crate::ui::behavior_state::note_return_signal(
+                            node,
+                            node == crate::ui::behavior_state::OrreryNode::Verify,
+                        );
+                    }
                     self.realm.feed(Feed::ToolResult {
                         id: &id,
                         name: &name,
@@ -1296,6 +1305,15 @@ impl App {
                         "gold coin · you just spent {} input tokens — continuing",
                         crate::ui::viz::spend_viz::format_input_tokens(input_tokens)
                     ));
+                }
+                TurnEvent::Momentum(snap) => {
+                    if snap.breakthrough_seq > self.momentum.breakthrough_seq {
+                        self.momentum_burst_started = Some(std::time::Instant::now());
+                    }
+                    self.momentum = snap.clone();
+                    if self.loop_ctl.awaiting_turn || self.loop_active() {
+                        self.loop_ctl.momentum = snap;
+                    }
                 }
                 TurnEvent::ResearchEvidence(evidence) => {
                     self.realm.feed(Feed::Evidence(evidence));
@@ -1382,6 +1400,9 @@ impl App {
         match thinking.rx.try_recv() {
             Ok(Ok((new_history, reply, resolved_route, stop_reason))) => {
                 let completed = stop_reason == crate::agent::harness::TurnStopReason::Answer;
+                if completed {
+                    crate::ui::behavior_state::note_model_response_finished();
+                }
                 let outcome_tools = self.tool_strip.snapshot();
                 self.fold_turn_cache(&thinking);
                 self.route_evidence_loaded_at = None;
@@ -2293,8 +2314,8 @@ impl App {
             }
             if shelf {
                 let delta = match code {
-                    KeyCode::Up => Some(-1),
-                    KeyCode::Down => Some(1),
+                    KeyCode::Up | KeyCode::Left => Some(-1),
+                    KeyCode::Down | KeyCode::Right => Some(1),
                     KeyCode::PageUp => Some(-8),
                     KeyCode::PageDown => Some(8),
                     KeyCode::Home => {
@@ -2321,6 +2342,23 @@ impl App {
                     return true;
                 }
             }
+            if matches!(
+                self.scryglass.surface,
+                crate::ui::scryglass::StageSurface::Document(_)
+            ) && self.media.len() > 1
+            {
+                match code {
+                    KeyCode::Left => {
+                        self.apply_world_button(WorldButton::ScryglassPrev);
+                        return true;
+                    }
+                    KeyCode::Right => {
+                        self.apply_world_button(WorldButton::ScryglassNext);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
         }
         if matches!(
             self.scryglass.surface,
@@ -2335,6 +2373,19 @@ impl App {
                     && !(code == KeyCode::Char('+') && modifiers == KeyModifiers::SHIFT))
             {
                 return false;
+            }
+            if self.media.len() > 1 && self.viewer.inspector.status_label() == "Fit 100%" {
+                match code {
+                    KeyCode::Left => {
+                        self.apply_world_button(WorldButton::ScryglassPrev);
+                        return true;
+                    }
+                    KeyCode::Right => {
+                        self.apply_world_button(WorldButton::ScryglassNext);
+                        return true;
+                    }
+                    _ => {}
+                }
             }
             use crate::ui::still_inspector::Action;
             let action = match code {
@@ -2772,19 +2823,46 @@ impl App {
             Overlay::Approval => {
                 use crate::ui::views::approval_view::{KeyOutcome, key_outcome};
                 match key_outcome(key.code, self.approval_choice()) {
-                    KeyOutcome::Answer(d) => self.answer_approval(d),
-                    KeyOutcome::Focus(i) => self.set_approval_choice(i),
+                    KeyOutcome::Answer(d) => {
+                        self.answer_approval(d);
+                        crate::ui::behavior_state::note_panel_pulse(
+                            crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 0 },
+                        );
+                    }
+                    KeyOutcome::Focus(i) => {
+                        if i != self.approval_choice() {
+                            self.set_approval_choice(i);
+                            crate::ui::behavior_state::note_panel_pulse(
+                                crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 0 },
+                            );
+                        }
+                    }
                     KeyOutcome::Ignore => {}
                 }
                 return;
             }
             Overlay::BrowserPicker => {
                 if self.browser_picker_key(key.code) {
+                    if !matches!(key.code, KeyCode::Esc) {
+                        crate::ui::behavior_state::note_panel_pulse(
+                            crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 0 },
+                        );
+                    }
+                    return;
+                }
+            }
+            Overlay::Settings => {
+                if crate::ui::views::settings_view::handle_key(self, key.code) {
                     return;
                 }
             }
             Overlay::LoopDialog => {
                 if self.loop_dialog_key(key.code) {
+                    if !matches!(key.code, KeyCode::Esc) {
+                        crate::ui::behavior_state::note_panel_pulse(
+                            crate::ui::behavior_state::PanelPulseRoute::ComposerBus,
+                        );
+                    }
                     return;
                 }
             }
@@ -2895,6 +2973,13 @@ impl App {
             }
             KeyCode::Char('c') if ctrl => self.interrupt_idle_safe(),
             KeyCode::Char('v') if ctrl && !shift => self.paste_clipboard_image(),
+            KeyCode::Char('o') if ctrl && !shift && self.tool_herald_area.is_some() => {
+                self.tool_strip.toggle_ledger();
+                crate::ui::behavior_state::note_panel_pulse(
+                    crate::ui::behavior_state::PanelPulseRoute::ComposerBus,
+                );
+                self.redraw_requested = true;
+            }
             KeyCode::Char('a') if ctrl && shift => {
                 let end = self.input.chars().count();
                 self.cursor = end;
@@ -2949,7 +3034,11 @@ impl App {
                     .focus(&crate::platform::runtime::ModuleId::new("core"));
             }
             KeyCode::F(3) => self.focus_module("agent"),
-            KeyCode::F(4) => self.focus_module("artifacts"),
+            KeyCode::F(4) => {
+                if !crate::ui::glass::active() || self.has_open_stage() {
+                    self.focus_module("artifacts");
+                }
+            }
             KeyCode::F(5) => self.toggle_module("graph"),
             KeyCode::F(9) => {
                 self.open_agent_menu(crate::ui::agent_panel::controls::AgentMenuKind::Model)
@@ -3031,6 +3120,7 @@ impl App {
             }
             Overlay::Approval
             | Overlay::BrowserPicker
+            | Overlay::Settings
             | Overlay::LoopDialog
             | Overlay::AgentMenu
             | Overlay::MoaDeck => return,
@@ -3423,10 +3513,20 @@ impl App {
                 .find(|(rect, _)| mouse::point_in(*rect, ev.column, ev.row))
                 .map(|&(_, d)| d);
             match (ev.kind, under) {
-                (MouseEventKind::Down(MouseButton::Left), Some(d)) => self.answer_approval(d),
+                (MouseEventKind::Down(MouseButton::Left), Some(d)) => {
+                    self.answer_approval(d);
+                    crate::ui::behavior_state::note_panel_pulse(
+                        crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 0 },
+                    );
+                }
                 (MouseEventKind::Moved, Some(d)) => {
-                    if let Some(i) = crate::ui::views::approval_view::ANSWERS.iter().position(|a| *a == d) {
+                    if let Some(i) = crate::ui::views::approval_view::ANSWERS.iter().position(|a| *a == d)
+                        && i != self.approval_choice()
+                    {
                         self.set_approval_choice(i);
+                        crate::ui::behavior_state::note_panel_pulse(
+                            crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 0 },
+                        );
                     }
                 }
                 _ => {}
@@ -3453,10 +3553,40 @@ impl App {
             }
             return;
         }
+        if overlay == Overlay::Settings {
+            self.viewer.inspector.drag = None;
+            if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(&(_, hit)) = self.world_buttons.iter().find(|(rect, button)| {
+                    matches!(
+                        button,
+                        WorldButton::SettingsTheme(_) | WorldButton::SettingsRow(_)
+                    ) && mouse::point_in(*rect, x, y)
+                })
+            {
+                match hit {
+                    WorldButton::SettingsTheme(theme) => {
+                        crate::ui::views::settings_view::apply_theme(self, theme);
+                    }
+                    WorldButton::SettingsRow(row) => {
+                        if let Some(menu) = self.settings_menu.as_mut() {
+                            menu.selected = row;
+                        }
+                        crate::ui::views::settings_view::step_row(self, row, true);
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         if overlay == Overlay::LoopDialog {
             self.viewer.inspector.drag = None;
             if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
                 self.loop_dialog_click(x, y);
+                if self.loop_dialog.is_some() {
+                    crate::ui::behavior_state::note_panel_pulse(
+                        crate::ui::behavior_state::PanelPulseRoute::ComposerBus,
+                    );
+                }
             }
             return;
         }
@@ -3654,6 +3784,9 @@ impl App {
                     .is_some_and(|rect| mouse::point_in(rect, x, y))
                 {
                     self.tool_strip.toggle_ledger();
+                    crate::ui::behavior_state::note_panel_pulse(
+                        crate::ui::behavior_state::PanelPulseRoute::ComposerBus,
+                    );
                     return;
                 }
                 if let Some(&(_, button)) = self.world_buttons.iter()
@@ -4006,6 +4139,15 @@ impl App {
             }
             WorldButton::StageFormationEffort(index) => self.stage_moa_effort(index),
             WorldButton::BrowserPick(index) => self.commit_browser_pick(index),
+            WorldButton::SettingsTheme(theme) => {
+                crate::ui::views::settings_view::apply_theme(self, theme);
+            }
+            WorldButton::SettingsRow(row) => {
+                if let Some(menu) = self.settings_menu.as_mut() {
+                    menu.selected = row;
+                }
+                crate::ui::views::settings_view::step_row(self, row, true);
+            }
             WorldButton::ArmFormationTurn => self.play_selected_moa_card(false),
             WorldButton::ArmFormationSession => self.play_selected_moa_card(true),
             WorldButton::ClearFormation => self.clear_moa_cards(),
@@ -4029,10 +4171,24 @@ impl App {
                     .navigate(crate::ui::scryglass::StageRoute::Vault);
             }
             WorldButton::ScryglassPrev => {
-                self.scryglass.browse(-1, &self.media);
+                if self.scryglass.surface == crate::ui::scryglass::StageSurface::Assets {
+                    self.scryglass.move_asset_selection(-1, &self.media);
+                } else {
+                    self.scryglass.browse(-1, &self.media);
+                }
+                crate::ui::behavior_state::note_panel_pulse(
+                    crate::ui::behavior_state::PanelPulseRoute::StageRead,
+                );
             }
             WorldButton::ScryglassNext => {
-                self.scryglass.browse(1, &self.media);
+                if self.scryglass.surface == crate::ui::scryglass::StageSurface::Assets {
+                    self.scryglass.move_asset_selection(1, &self.media);
+                } else {
+                    self.scryglass.browse(1, &self.media);
+                }
+                crate::ui::behavior_state::note_panel_pulse(
+                    crate::ui::behavior_state::PanelPulseRoute::StageRead,
+                );
             }
             WorldButton::ScryglassPin => self.scryglass.pin_active(),
             WorldButton::Still(action) => {

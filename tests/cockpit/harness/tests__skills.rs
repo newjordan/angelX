@@ -1261,3 +1261,83 @@ fn registry_skill_hint_has_telemetry_and_an_executable_off_control() {
         "disabled routing must not emit telemetry"
     );
 }
+
+#[test]
+fn activate_skill_for_hint_exposes_skill_on_coding_hot_path_without_tool_search() {
+    let _guard = crate::tests::env_lock();
+    let _profile = EnvGuard::set("ANGEL_TOOL_SCHEMA_PROFILE", "auto");
+    let _bounded = EnvGuard::set("ANGEL_BOUNDED_TASK_SCHEMAS", "1");
+    let skills = vec![Skill {
+        name: "systematic-debugging".into(),
+        description: "Debug failures methodically.".into(),
+        body: String::new(),
+        ..Default::default()
+    }];
+    let mut registry = ToolRegistry::new();
+    registry.set_skill_index(&skills);
+    registry.register(Box::new(SkillTool::new(skills)));
+    registry.enable_tool_search();
+    assert!(
+        !registry
+            .defs_for_driver_turn(Some(1_000_000), true, false, true)
+            .iter()
+            .any(|definition| definition.name == "skill"),
+        "unhinted coding hot path must not advertise skill on Hop 0"
+    );
+    registry.activate_skill_for_hint();
+    assert!(
+        registry
+            .defs_for_driver_turn(Some(1_000_000), true, false, true)
+            .iter()
+            .any(|definition| definition.name == "skill"),
+        "hinted turn must advertise skill on Hop 0 without a cache-wiping tool_search"
+    );
+}
+
+#[test]
+fn write_skill_does_not_misfire_without_skill_intent() {
+    let skills = embedded_skills();
+    let summaries = skill_summaries(&skills);
+    for prompt in [
+        "Write a hierarchical Stan model and format the posterior means into /app/posterior_alpha_mean.txt",
+        "Write a regex script in this format and output the matching lines",
+        "Write the benchmark leaderboard output in the requested format",
+    ] {
+        let hit = relevant_skill_name(&summaries, prompt);
+        assert_ne!(hit, Some("write-skill"), "write-skill must not fire on: {prompt:?}");
+    }
+    assert_eq!(
+        relevant_skill_name(&summaries, "Write a new skill in SKILL.md format for this cockpit"),
+        Some("write-skill")
+    );
+    assert_eq!(
+        relevant_skill_name(&summaries, "Use write-skill to document this"),
+        Some("write-skill")
+    );
+}
+
+#[test]
+fn tdd_skill_does_not_misfire_on_ambient_using_or_check() {
+    let skills = embedded_skills();
+    let summaries = skill_summaries(&skills);
+    for prompt in [
+        "Install Windows 3.11 using QEMU and check the testing setup on port 80",
+        "Reshard the dataset using Python and test the output shards",
+        "Implement pipeline parallelism using PyTorch and check that tests succeed",
+    ] {
+        let hit = relevant_skill_name(&summaries, prompt);
+        assert_ne!(
+            hit,
+            Some("test-driven-development"),
+            "test-driven-development must not fire on ambient using/check: {prompt:?}"
+        );
+    }
+    assert_eq!(
+        relevant_skill_name(&summaries, "Write regression tests for the parser"),
+        Some("test-driven-development")
+    );
+    assert_eq!(
+        relevant_skill_name(&summaries, "Answer using sources what year Rust 1.0 shipped"),
+        Some("research-answer")
+    );
+}

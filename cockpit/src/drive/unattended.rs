@@ -119,6 +119,43 @@ pub(crate) fn next_step(seen: &Seen<'_>, quick_pauses: u32) -> Step {
     }
 }
 
+pub(crate) fn normalize_unattended_loop_start(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or("").to_ascii_lowercase();
+    let rest = parts.next().unwrap_or("").trim();
+    match first.as_str() {
+        "now" | "go" | "fire" | "immediate" | "resume" | "continue" | "stop" | "pause"
+        | "status" | "restart" => trimmed.to_string(),
+        "endless" | "forever" | "infinite" => {
+            if rest.is_empty() {
+                "now".to_string()
+            } else {
+                format!("now {rest}")
+            }
+        }
+        "podrace" | "competition" | "compete" | "race" => {
+            let sub = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(sub.as_str(), "now" | "go" | "fire" | "immediate") {
+                trimmed.to_string()
+            } else if rest.is_empty() {
+                "podrace now".to_string()
+            } else {
+                format!("podrace now {rest}")
+            }
+        }
+        "deli" | "deepthink" => trimmed.to_string(),
+        _ => format!("now {trimmed}"),
+    }
+}
+
 pub(crate) fn resume_delay(quick_pauses: u32) -> Duration {
     match quick_pauses {
         0 => Duration::ZERO,
@@ -175,7 +212,12 @@ impl LaunchLoop {
                 app.system_msg(text);
             }
             if let Some(start) = self.start.take() {
-                let text = app.loop_command(Some(start));
+                let effective = if self.unattended {
+                    normalize_unattended_loop_start(&start)
+                } else {
+                    start
+                };
+                let text = app.loop_command(Some(effective));
                 let started = app.loop_active();
                 app.system_msg(text.clone());
                 if self.unattended && !started {

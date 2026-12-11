@@ -307,7 +307,65 @@ pub(crate) fn copy(text: &str) -> Option<bool> {
 }
 
 #[cfg(feature = "glass")]
-pub(crate) fn set_card(card: Option<angel_glass::card::Card>) {
+pub(crate) fn set_card(mut card: Option<angel_glass::card::Card>) {
+    if let Some(c) = card.as_mut() {
+        let vt = crate::ui::hud::visual_theme();
+        let pal = vt.palette();
+        if c.panel_rgb.is_none() {
+            c.panel_rgb = vt.card_panel_rgb();
+        }
+        if c.theme.is_none() {
+            c.theme = Some(vt.card_theme());
+        }
+        c.pulse_seq = crate::ui::behavior_state::panel_pulse_seq();
+        if let Some(sb) = c.sacred_backdrop.as_mut() {
+            let alpha_orig = sb.color[3];
+            sb.color = [pal.lattice_color[0], pal.lattice_color[1], pal.lattice_color[2], alpha_orig];
+            sb.accent = pal.lattice_accent;
+            sb.intensity = (sb.intensity * crate::ui::hud::ambient_motion().scale()).clamp(0.06, 1.0);
+        }
+        if c.core_anchor.is_none()
+            || c.read_anchor.is_none()
+            || c.verify_anchor.is_none()
+            || c.divider_col.is_none()
+            || c.fantasia_gutter.is_none()
+            || c.composer_rect.is_none()
+        {
+            let snap = crate::ui::behavior_state::snapshot();
+            if let Some(or) = snap.rects.orrery_canvas {
+                if c.core_anchor.is_none() {
+                    let (cx, cy) = crate::ui::behavior_state::OrreryNode::Core.cell_anchor(or);
+                    c.core_anchor = Some([cx as f32 + 0.5, cy as f32 + 0.5]);
+                }
+                if c.read_anchor.is_none() {
+                    let (rx, ry) = crate::ui::behavior_state::OrreryNode::Read.cell_anchor(or);
+                    c.read_anchor = Some([rx as f32 + 0.5, ry as f32 + 0.5]);
+                }
+                if c.verify_anchor.is_none() {
+                    let (vx, vy) = crate::ui::behavior_state::OrreryNode::Verify.cell_anchor(or);
+                    c.verify_anchor = Some([vx as f32 + 0.5, vy as f32 + 0.5]);
+                }
+            }
+            if c.divider_col.is_none() {
+                c.divider_col = snap
+                    .rects
+                    .transcript
+                    .map(|r| f32::from(r.x.saturating_add(r.width)) - 0.5)
+                    .or_else(|| {
+                        snap.rects
+                            .fantasia_gutter
+                            .or(snap.rects.orrery_canvas)
+                            .map(|r| f32::from(r.x))
+                    });
+            }
+            if c.fantasia_gutter.is_none() {
+                c.fantasia_gutter = snap.rects.fantasia_gutter;
+            }
+            if c.composer_rect.is_none() {
+                c.composer_rect = snap.rects.composer;
+            }
+        }
+    }
     if let Some(host) = HOST.get() {
         host.set_card(card);
     }

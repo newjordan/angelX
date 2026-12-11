@@ -181,7 +181,12 @@ fn atlas_data(wishes: &[Wish]) -> Arc<Atlas> {
     }
     let mut scene = Scene::resting();
     scene.tier = 8;
-    scene.ambient = 0.84;
+    // In full light: the atlas is the realm's own colours, and the weather
+    // and the year are laid over each frame by `ambient::grade` from the
+    // run's air. Baked at 0.84 it was dimmed one whole step everywhere
+    // (`light::step_count`: 0.64, always over the seam), a permanent dusk
+    // that also folded the meadow's flowers into their neighbours' inks.
+    scene.ambient = 1.0;
     scene.delve_lit = true;
     scene.knight.x = -1000.0;
     scene.knight.y = -1000.0;

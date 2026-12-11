@@ -1,5 +1,7 @@
 use super::*;
-use crate::ui::agent_panel::controls::{AgentControlMenu, AgentMenuAction, AgentMenuKind};
+use crate::ui::agent_panel::controls::{
+    AgentControlMenu, AgentMenuAction, AgentMenuKind, AgentMenuSection,
+};
 
 const MAX_AGENT_MENU_QUERY_CHARS: usize = 64;
 
@@ -199,6 +201,10 @@ impl App {
         self.agent_menu_search = None;
         self.agent_menu_details = false;
         self.agent_menu_show_unavailable = false;
+        self.agent_menu_section = match kind {
+            AgentMenuKind::Model => AgentMenuSection::Model,
+            AgentMenuKind::Thinking => AgentMenuSection::Intelligence,
+        };
         self.close_moa_deck();
         if self
             .route_evidence_loaded_at
@@ -306,11 +312,17 @@ impl App {
             return;
         }
         let position = indices.iter().position(|index| *index == menu.selected);
+        let step = delta.unsigned_abs() as usize;
+        let last = indices.len() - 1;
         let next = match (position, delta >= 0) {
-            (Some(position), true) => indices[(position + 1) % indices.len()],
-            (Some(position), false) => indices[(position + indices.len() - 1) % indices.len()],
+            (Some(position), true) if step <= 1 => indices[(position + 1) % indices.len()],
+            (Some(position), false) if step <= 1 => {
+                indices[(position + indices.len() - 1) % indices.len()]
+            }
+            (Some(position), true) => indices[position.saturating_add(step).min(last)],
+            (Some(position), false) => indices[position.saturating_sub(step)],
             (None, true) => indices[0],
-            (None, false) => *indices.last().expect("non-empty menu indices"),
+            (None, false) => indices[last],
         };
         if let Some(open) = self.agent_menu.as_mut() {
             open.selected = next;
@@ -416,6 +428,14 @@ impl App {
         if applied {
             self.remember_brain_route();
             self.record_brain_route_receipt();
+            let lane = if matches!(menu.kind, AgentMenuKind::Thinking) {
+                2
+            } else {
+                1
+            };
+            crate::ui::behavior_state::note_panel_pulse(
+                crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane },
+            );
             self.agent_menu = None;
             self.agent_menu_search = None;
         }
@@ -503,6 +523,75 @@ impl App {
         }
     }
 
+    fn tune_inline_intelligence(&mut self, delta: i32) -> bool {
+        let Some(menu) = self.agent_menu else {
+            return false;
+        };
+        let choices = self.bag.route_choices();
+        let choice = match menu.kind {
+            AgentMenuKind::Model => choices.get(menu.selected).cloned(),
+            AgentMenuKind::Thinking => menu
+                .route_target
+                .and_then(|target| self.route_choice_for_target(target)),
+        };
+        let Some(choice) = choice else {
+            return false;
+        };
+        if !choice.available || choice.reasoning_levels.is_empty() {
+            return false;
+        }
+        let levels = &choice.reasoning_levels;
+        let current = choice
+            .reasoning_effort
+            .as_deref()
+            .and_then(|eff| levels.iter().position(|l| l.eq_ignore_ascii_case(eff)))
+            .unwrap_or(0);
+        let next_idx = if delta >= 0 {
+            (current + 1) % levels.len()
+        } else {
+            (current + levels.len() - 1) % levels.len()
+        };
+        let target = (choice.agent_index, choice.slot_index);
+        if self.confirm_context_risk(target)
+            && self
+                .bag
+                .select_route_with_effort(choice.agent_index, choice.slot_index, &levels[next_idx])
+        {
+            self.remember_brain_route();
+            self.record_brain_route_receipt();
+            crate::ui::behavior_state::note_panel_pulse(
+                crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 2 },
+            );
+            return true;
+        }
+        false
+    }
+
+    fn tune_inline_formation(&mut self, delta: i32) {
+        use crate::agent::formations::FormationId;
+        const PRESETS: [FormationId; 3] = [
+            FormationId::SoloStrike,
+            FormationId::Council,
+            FormationId::AllIn,
+        ];
+        let current = self.active_quick_formation();
+        let pos = PRESETS.iter().position(|id| *id == current).unwrap_or(0);
+        let next = if delta >= 0 {
+            PRESETS[(pos + 1) % PRESETS.len()]
+        } else {
+            PRESETS[(pos + PRESETS.len() - 1) % PRESETS.len()]
+        };
+        self.select_quick_formation(next);
+    }
+
+    fn cycle_menu_section(&mut self) {
+        self.agent_menu_section = match self.agent_menu_section {
+            AgentMenuSection::Model => AgentMenuSection::Intelligence,
+            AgentMenuSection::Intelligence => AgentMenuSection::Formation,
+            AgentMenuSection::Formation => AgentMenuSection::Model,
+        };
+    }
+
     pub(crate) fn agent_menu_key(&mut self, code: KeyCode) -> bool {
         if self.agent_menu.is_none() {
             return false;
@@ -556,9 +645,78 @@ impl App {
                 self.agent_menu = None;
                 self.agent_menu_search = None;
             }
-            KeyCode::Up | KeyCode::Char('k') => self.move_agent_menu(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_agent_menu(1),
-            KeyCode::Tab | KeyCode::Left | KeyCode::Right => self.toggle_agent_menu_kind(),
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.agent_menu_section == AgentMenuSection::Formation {
+                    self.agent_menu_section = AgentMenuSection::Intelligence;
+                } else if self.agent_menu_section == AgentMenuSection::Intelligence {
+                    self.agent_menu_section = AgentMenuSection::Model;
+                } else {
+                    self.move_agent_menu(-1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.agent_menu_section == AgentMenuSection::Model {
+                    self.move_agent_menu(1);
+                } else if self.agent_menu_section == AgentMenuSection::Intelligence {
+                    self.agent_menu_section = AgentMenuSection::Formation;
+                } else {
+                    self.agent_menu_section = AgentMenuSection::Model;
+                }
+            }
+            KeyCode::PageUp => {
+                self.agent_menu_section = AgentMenuSection::Model;
+                self.move_agent_menu(-8);
+            }
+            KeyCode::PageDown => {
+                self.agent_menu_section = AgentMenuSection::Model;
+                self.move_agent_menu(8);
+            }
+            KeyCode::Home => {
+                self.agent_menu_section = AgentMenuSection::Model;
+                if let Some(mut menu) = self.agent_menu {
+                    if let Some(first) = self.agent_menu_indices(menu, true).first().copied() {
+                        menu.selected = first;
+                        menu.confirm_target = None;
+                        self.agent_menu = Some(menu);
+                    }
+                }
+            }
+            KeyCode::End => {
+                self.agent_menu_section = AgentMenuSection::Model;
+                if let Some(mut menu) = self.agent_menu {
+                    if let Some(last) = self.agent_menu_indices(menu, true).last().copied() {
+                        menu.selected = last;
+                        menu.confirm_target = None;
+                        self.agent_menu = Some(menu);
+                    }
+                }
+            }
+            KeyCode::Tab => {
+                if self
+                    .agent_menu
+                    .is_some_and(|m| m.kind == AgentMenuKind::Thinking)
+                {
+                    self.toggle_agent_menu_kind();
+                } else {
+                    self.cycle_menu_section();
+                }
+            }
+            KeyCode::Left | KeyCode::Right => {
+                let delta = if code == KeyCode::Right { 1 } else { -1 };
+                if self
+                    .agent_menu
+                    .is_some_and(|m| m.kind == AgentMenuKind::Thinking)
+                {
+                    self.move_agent_menu(delta);
+                } else {
+                    match self.agent_menu_section {
+                        AgentMenuSection::Formation => self.tune_inline_formation(delta),
+                        AgentMenuSection::Model | AgentMenuSection::Intelligence => {
+                            let _ = self.tune_inline_intelligence(delta);
+                        }
+                    }
+                }
+            }
             KeyCode::Char('/') => {
                 self.agent_menu_search = Some(String::new());
                 self.reconcile_agent_menu_search();
@@ -634,15 +792,46 @@ impl App {
                 slot_index,
                 effort,
             } => {
-                self.confirm_context_risk((agent_index, slot_index))
+                let ok = self.confirm_context_risk((agent_index, slot_index))
                     && self
                         .bag
-                        .select_route_with_effort(agent_index, slot_index, &effort)
+                        .select_route_with_effort(agent_index, slot_index, &effort);
+                if ok {
+                    self.remember_brain_route();
+                    self.record_brain_route_receipt();
+                    crate::ui::behavior_state::note_panel_pulse(
+                        crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 2 },
+                    );
+                    // Keep the Concept I2 popover open when tuning inline from the
+                    // unified Model menu so the operator can also tweak Formation;
+                    // close immediately when invoked from a legacy Thinking menu.
+                    if self
+                        .agent_menu
+                        .is_some_and(|m| m.kind == AgentMenuKind::Thinking)
+                    {
+                        self.agent_menu = None;
+                        self.agent_menu_search = None;
+                    }
+                }
+                return;
+            }
+            AgentMenuAction::SelectFormation(id) => {
+                self.select_quick_formation(id);
+                return;
+            }
+            AgentMenuAction::OpenFormationDeck => {
+                self.agent_menu = None;
+                self.agent_menu_search = None;
+                self.open_moa_deck(None);
+                return;
             }
         };
         if applied {
             self.remember_brain_route();
             self.record_brain_route_receipt();
+            crate::ui::behavior_state::note_panel_pulse(
+                crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 1 },
+            );
             self.agent_menu = None;
             self.agent_menu_search = None;
         }

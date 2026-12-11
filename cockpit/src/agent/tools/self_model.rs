@@ -399,6 +399,9 @@ fn scan_modules(root: &Path) -> Result<(Vec<ModuleInput>, Vec<ModuleInput>), Str
 }
 
 const SELF_MAP_FILES: &[&str] = &["scripts/runtime/self-map.mjs", "lib/self-map/report.mjs"];
+const EMBEDDED_SELF_MAP_ENTRY: &[u8] =
+    include_bytes!("../../../../scripts/runtime/self-map.mjs");
+const EMBEDDED_SELF_MAP_LIB: &[u8] = include_bytes!("../../../../lib/self-map/report.mjs");
 
 struct SelfMapModule {
     snapshot: crate::platform::worker_snapshot::Snapshot,
@@ -407,8 +410,14 @@ struct SelfMapModule {
 
 fn self_map_module() -> Result<SelfMapModule, String> {
     let root = crate::platform::runtime_paths::root();
-    let snapshot =
-        crate::platform::worker_snapshot::Snapshot::capture(&root, SELF_MAP_FILES, "self-map")?;
+    let snapshot = crate::platform::worker_snapshot::Snapshot::capture_or_embedded(
+        &root,
+        &[
+            (SELF_MAP_FILES[0], EMBEDDED_SELF_MAP_ENTRY),
+            (SELF_MAP_FILES[1], EMBEDDED_SELF_MAP_LIB),
+        ],
+        "self-map",
+    )?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for path in SELF_MAP_FILES {
         let bytes = crate::platform::worker_snapshot::read(&snapshot.dir.join(path), "self-map")?;

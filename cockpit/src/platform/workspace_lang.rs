@@ -655,28 +655,39 @@ fn parse_runner_output_with(
     } else {
         None
     };
-    let snapshot = crate::platform::worker_snapshot::Snapshot::capture(
-        &crate::platform::runtime_paths::root(),
-        &[
-            "scripts/runtime/test-runner-report.mjs",
-            "lib/test-runner/report.mjs",
-        ],
-        "test-runner",
-    )?;
-    let inline = if *INLINE_COMPATIBLE
+    const SHIPPED: [&str; 2] = [
+        "scripts/runtime/test-runner-report.mjs",
+        "lib/test-runner/report.mjs",
+    ];
+    let root = crate::platform::runtime_paths::root();
+    let shipped_present = SHIPPED.iter().any(|path| root.join(path).exists());
+    let inline_eligible = *INLINE_COMPATIBLE
         .get_or_init(|| inline_runner_generation_compatible(WRAPPER, MODULE))
         && !node_pin
-        && input.len() <= MAX_INLINE_INPUT
-    {
-        let wrapper = crate::platform::worker_snapshot::read(
-            &snapshot.dir.join("scripts/runtime/test-runner-report.mjs"),
+        && input.len() <= MAX_INLINE_INPUT;
+    let snapshot = if shipped_present {
+        Some(crate::platform::worker_snapshot::Snapshot::capture(
+            &root,
+            &SHIPPED,
             "test-runner",
-        )?;
-        let module = crate::platform::worker_snapshot::read(
-            &snapshot.dir.join("lib/test-runner/report.mjs"),
-            "test-runner",
-        )?;
-        wrapper == WRAPPER.as_bytes() && module == MODULE.as_bytes()
+        )?)
+    } else {
+        None
+    };
+    let inline = if inline_eligible {
+        if let Some(ref snapshot) = snapshot {
+            let wrapper = crate::platform::worker_snapshot::read(
+                &snapshot.dir.join(SHIPPED[0]),
+                "test-runner",
+            )?;
+            let module = crate::platform::worker_snapshot::read(
+                &snapshot.dir.join(SHIPPED[1]),
+                "test-runner",
+            )?;
+            wrapper == WRAPPER.as_bytes() && module == MODULE.as_bytes()
+        } else {
+            true
+        }
     } else {
         false
     };
@@ -709,6 +720,16 @@ fn parse_runner_output_with(
         if stopped() {
             return Err("test summary interrupted".into());
         }
+        let snapshot = match snapshot {
+            Some(snapshot) => snapshot,
+            None => crate::platform::worker_snapshot::Snapshot::embedded(
+                &[
+                    (SHIPPED[0], WRAPPER.as_bytes()),
+                    (SHIPPED[1], MODULE.as_bytes()),
+                ],
+                "test-runner",
+            )?,
+        };
         let node = match pinned_node {
             Some(node) => node,
             None => crate::agent::tools::runtime_missing::resolve("node").map_err(|_| {
@@ -717,7 +738,7 @@ fn parse_runner_output_with(
         };
         let mut command = std::process::Command::new(node);
         command
-            .arg(snapshot.dir.join("scripts/runtime/test-runner-report.mjs"))
+            .arg(snapshot.dir.join(SHIPPED[0]))
             .env_clear();
         let output = crate::platform::worker::run_cancellable(
             command,

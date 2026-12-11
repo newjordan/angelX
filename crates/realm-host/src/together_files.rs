@@ -197,6 +197,7 @@ static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
 fn own_path() -> Option<PathBuf> {
     [
+        crate::delve_root().map(|d| d.join("cockpit/assets/dungeon/phrasebook.txt")),
         std::env::var_os("ANGEL_RESOURCE_DIR")
             .map(|d| PathBuf::from(d).join("cockpit/assets/dungeon/phrasebook.txt")),
         angel_live::host::runtime_paths::source_cockpit_dir().map(|d| d.join("assets/dungeon/phrasebook.txt")),

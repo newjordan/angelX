@@ -413,7 +413,7 @@ fn first_message(inlet: &mut impl Inlet, outlet: &mut impl Outlet) -> Result<Vec
                 let _ = outlet.put(Put::Close(c.unwrap_or(code::NORMAL)));
                 return Err((code::NORMAL, ""));
             }
-            Heard::Message(Message::Pong(_)) | Heard::Bytes | Heard::Quiet => {}
+            Heard::Message(Message::Pong(_)) | Heard::Message(Message::Text(_)) | Heard::Bytes | Heard::Quiet => {}
             Heard::Gone => return Err((code::GOING_AWAY, "")),
             Heard::Broke(v) => return Err((v.code(), "the socket broke the protocol")),
         }
@@ -694,7 +694,7 @@ fn read_loop<G: GameServer>(hub: &Arc<Hub<G>>, conn: &Conn, inlet: &mut impl Inl
         }
         match message {
             Message::Ping(p) => conn.answer(Out::Pong(p)),
-            Message::Pong(_) | Message::Close(_) => {}
+            Message::Pong(_) | Message::Close(_) | Message::Text(_) => {}
             Message::Binary(bytes) => match ToServer::decode(&bytes) {
                 Ok(ToServer::Cmds { applied, cmds: raw }) => {
                     let mut held = conn.applied.lock().expect("applied lock");

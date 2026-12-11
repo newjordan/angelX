@@ -1188,9 +1188,23 @@ impl Viewer {
         {
             return None;
         }
-        let pitch = dot_pitch(std::env::var("ANGEL_DOTMAX_PITCH").ok().as_deref())?;
+        let raw_pitch = std::env::var("ANGEL_DOTMAX_PITCH").ok();
         let picker = self.world_pixel_picker();
         let font = picker.font_size();
+        if crate::ui::glass::active() {
+            let pitch = match raw_pitch.as_deref().map(str::trim) {
+                Some("0" | "text" | "off") => return None,
+                Some(v) => v.parse::<u16>().ok().filter(|n| (1..=8).contains(n)).unwrap_or(1),
+                None => 1,
+            };
+            return crate::ui::dots::canvas::DotGeometry::new_for_glass(
+                area.width,
+                area.height,
+                (font.width, font.height),
+                pitch,
+            );
+        }
+        let pitch = dot_pitch(raw_pitch.as_deref())?;
         crate::ui::dots::canvas::DotGeometry::new(
             area.width,
             area.height,

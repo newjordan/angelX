@@ -29,6 +29,7 @@ mod catalog;
 mod events;
 mod replay;
 mod usage;
+mod ws;
 #[cfg(test)]
 pub(crate) use events::parse_responses_event;
 pub(crate) use events::{ResponseEvent, ResponseToolCalls};
@@ -321,11 +322,22 @@ pub(crate) fn normalize_service_tier(raw: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn configured_openai_reasoning_summary() -> String {
+    configured_openai_reasoning_summary_for("auto")
+}
+
+pub(crate) fn configured_openai_reasoning_summary_for(catalog_default: &str) -> String {
     std::env::var("ANGEL_OPENAI_REASONING_SUMMARY")
         .ok()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| matches!(s.as_str(), "none" | "auto" | "concise" | "detailed"))
-        .unwrap_or_else(|| "auto".to_string())
+        .unwrap_or_else(|| {
+            let trimmed = catalog_default.trim().to_ascii_lowercase();
+            if matches!(trimmed.as_str(), "none" | "auto" | "concise" | "detailed") {
+                trimmed
+            } else {
+                "auto".to_string()
+            }
+        })
 }
 
 fn configured_openai_prompt_cache_ttl() -> Option<String> {
@@ -713,6 +725,8 @@ pub struct CodexClub {
     image_detail_original: bool,
     effective_context_window_percent: Option<u8>,
     turn_state: Mutex<Option<([u8; 32], String)>>,
+    cookies: Mutex<std::collections::BTreeMap<String, String>>,
+    ws_session: Mutex<Option<ws::WsSession>>,
     cyber_access_program: Option<&'static str>,
     api_controls: Option<api::ApiControls>,
     max_output_tokens: Option<u32>,
@@ -891,6 +905,8 @@ impl CodexClub {
             image_detail_original: false,
             effective_context_window_percent: None,
             turn_state: Mutex::new(None),
+            cookies: Mutex::new(std::collections::BTreeMap::new()),
+            ws_session: Mutex::new(None),
             cyber_access_program: None,
             api_controls: None,
             max_output_tokens: None,
@@ -949,7 +965,12 @@ impl CodexClub {
         (base_model.starts_with("gpt-")
             && tools.iter().any(|tool| tool.name == "read_file")
             && crate::agent::harness::env_flag("ANGEL_SEAT_PROFILE", true))
-        .then(|| Raise::page(STANDING.0, STANDING.1, None).cells())
+        .then(|| {
+            format!(
+                "{}\n\nEmit no prose between tool calls; batch independent reads/checks into parallel calls or one shell command, and run bounded commands directly with `shell` (reserve `proc_run` for daemons). Before answering, independently verify the actual deliverables written to disk against every explicit and implicit requirement in the prompt — exact file paths, formats, expected stdout/stderr, numerical tolerances, library conventions, and clean end-to-end execution speed. If any check fails, differs from expected output, or runs slowly, diagnose and fix it before answering.",
+                Raise::page(STANDING.0, STANDING.1, None).cells()
+            )
+        })
     }
 
     pub(crate) fn with_reasoning_replay(mut self, on: bool) -> Self {
@@ -1419,7 +1440,17 @@ impl CodexClub {
         wire.phase("auth");
         let (token, account) = self.token()?;
         wire.phase("request");
-        let body = self.build_selected_request(messages, tools, &effective);
+        let mut body = self.build_selected_request(messages, tools, &effective);
+        #[cfg(test)]
+        let responses_url = self
+            .responses_url_override
+            .as_deref()
+            .unwrap_or(&self.responses_url);
+        #[cfg(not(test))]
+        let responses_url = self.responses_url.as_str();
+        if ws::should_promote_developer_cache(self, responses_url) {
+            ws::promote_codex_instructions_for_cache(&mut body);
+        }
         let retained = messages
             .iter()
             .filter(|message| message.responses_replay.is_some())
@@ -1487,13 +1518,6 @@ impl CodexClub {
                 },
             })
             .unwrap_or_else(|| self.output_budget_policy().0);
-        #[cfg(test)]
-        let responses_url = self
-            .responses_url_override
-            .as_deref()
-            .unwrap_or(&self.responses_url);
-        #[cfg(not(test))]
-        let responses_url = self.responses_url.as_str();
         if let Ok(wire) = crate::agent::harness::run_identity::wire_identity_controls(&bytes) {
             let mut defaults = self.defaults_for_selection(&effective);
             defaults["model"] = wire["model"].clone();
@@ -1527,10 +1551,63 @@ impl CodexClub {
             attempt.outcome("cancelled");
             return Ok(ClubReply::Text(String::new()));
         }
+        let turn_key = (self.api_key.is_none()).then(|| turn_boundary_digest(messages));
+        let sticky_turn_state = turn_key.and_then(|key| {
+            self.turn_state
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()))
+        });
+        if ws::should_use_ws(self, responses_url) {
+            let ws_body = if self.pxpipe_candidate || self.api_controls.is_some() {
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_else(|_| body.clone())
+            } else {
+                body.clone()
+            };
+            match ws::run_ws_request(
+                self,
+                responses_url,
+                &token,
+                &account,
+                turn_key,
+                sticky_turn_state.as_deref(),
+                &ws_body,
+                messages,
+                tools,
+                wire_output_cap,
+                wire_output_budget,
+                &mut attempt,
+                cancel,
+                on_delta,
+                wire,
+            ) {
+                ws::WsOutcome::Reply(reply) => return Ok(reply),
+                ws::WsOutcome::Error(err) => return Err(err),
+                ws::WsOutcome::Fallback(reason) => {
+                    wire.note("ws_http_fallback", &reason);
+                }
+            }
+        }
         std::thread::scope(|scope| {
             let abort = ureq::AbortHandle::default();
             let _cancel_read =
                 crate::agent::club::CancelReadGuard::new(scope, cancel, abort.clone());
+            let sticky_cookies = self
+                .cookies
+                .lock()
+                .ok()
+                .and_then(|jar| ws::cookie_header(&jar));
+            let http_sticky_turn_state = turn_key.and_then(|key| {
+                self.turn_state
+                    .lock()
+                    .ok()
+                    .and_then(|guard| {
+                        guard
+                            .as_ref()
+                            .filter(|(k, _)| *k == key)
+                            .map(|(_, v)| v.clone())
+                    })
+            });
             let mut request = self
                 .agent
                 .post(responses_url)
@@ -1538,28 +1615,26 @@ impl CodexClub {
                 .set("Content-Type", "application/json")
                 .set("Accept", "text/event-stream")
                 .set("Authorization", &format!("Bearer {token}"));
-            let turn_key = (self.api_key.is_none()).then(|| turn_boundary_digest(messages));
-            let sticky_turn_state = turn_key.and_then(|key| {
-                self.turn_state
-                    .lock()
-                    .ok()
-                    .and_then(|guard| guard.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()))
-            });
             if self.api_key.is_none() {
                 request = request
                     .set("ChatGPT-Account-Id", &account)
                     .set("OpenAI-Beta", "responses=experimental")
                     .set("originator", ORIGINATOR)
+                    .set("conversation_id", &self.session_id)
                     .set("session_id", &self.session_id)
                     .set("session-id", &self.session_id)
                     .set("thread-id", &self.session_id);
-                if let Some(state) = sticky_turn_state.as_deref() {
+                if let Some(state) = http_sticky_turn_state.as_deref() {
                     request = request.set("x-codex-turn-state", state);
+                }
+                if let Some(cookie) = sticky_cookies.as_deref() {
+                    request = request.set("Cookie", cookie);
                 }
             } else if crate::agent::harness::env_flag("ANGEL_OPENAI_CODEX_HEADERS", false) {
                 request = request
                     .set("OpenAI-Beta", "responses=experimental")
                     .set("originator", ORIGINATOR)
+                    .set("conversation_id", &self.session_id)
                     .set("session_id", &self.session_id)
                     .set("session-id", &self.session_id)
                     .set("thread-id", &self.session_id);
@@ -1593,12 +1668,15 @@ impl CodexClub {
                             "HTTP 400 with {retained} replayed turn(s); retrying without opaque responses_replay"
                         ),
                     );
-                    let fallback_body = self.build_request_with_effort_replay(
+                    let mut fallback_body = self.build_request_with_effort_replay(
                         messages,
                         tools,
                         effective.wire.as_deref(),
                         false,
                     );
+                    if ws::should_promote_developer_cache(self, responses_url) {
+                        ws::promote_codex_instructions_for_cache(&mut fallback_body);
+                    }
                     let fallback_bytes = serde_json::to_vec(&fallback_body)
                         .map_err(|e| format!("encode fallback request: {e}"))?;
                     let mut retry_req = self
@@ -1614,13 +1692,22 @@ impl CodexClub {
                             .set("OpenAI-Beta", "responses=experimental")
                             .set("originator", ORIGINATOR)
                             .set("session_id", &self.session_id)
-                            .set("session-id", &self.session_id);
+                            .set("session-id", &self.session_id)
+                            .set("conversation_id", &self.session_id)
+                            .set("thread-id", &self.session_id);
+                        if let Some(state) = sticky_turn_state.as_deref() {
+                            retry_req = retry_req.set("x-codex-turn-state", state);
+                        }
+                        if let Some(cookie) = sticky_cookies.as_deref() {
+                            retry_req = retry_req.set("Cookie", cookie);
+                        }
                     } else if crate::agent::harness::env_flag("ANGEL_OPENAI_CODEX_HEADERS", false) {
                         retry_req = retry_req
                             .set("OpenAI-Beta", "responses=experimental")
                             .set("originator", ORIGINATOR)
                             .set("session_id", &self.session_id)
-                            .set("session-id", &self.session_id);
+                            .set("session-id", &self.session_id)
+                            .set("conversation_id", &self.session_id);
                     }
                     if self.api_controls.is_some()
                         && let Some(remaining) =
@@ -1659,6 +1746,13 @@ impl CodexClub {
                 format!("{} responses: {detail}", self.provider_label())
             })?;
 
+            if self.api_key.is_none()
+                && let Ok(mut jar) = self.cookies.lock()
+            {
+                for raw in resp.all("set-cookie") {
+                    ws::absorb_set_cookie_value(&mut jar, raw);
+                }
+            }
             if let Some(key) = turn_key
                 && let Some(state) = resp
                     .header("x-codex-turn-state")
@@ -1800,13 +1894,16 @@ impl CodexClub {
             }
             if !saw_done {
                 if tool_calls.pending() {
-                    return Err(
-                    "openai stream ended before response.completed; incomplete tool call discarded"
-                        .to_string(),
-                );
+                    return Err(format!(
+                        "{}: openai stream ended before response.completed; incomplete tool call discarded",
+                        crate::agent::club::INCOMPLETE_STREAM_ERR
+                    ));
                 }
                 if content.is_empty() {
-                    return Err("openai stream ended before response.completed".to_string());
+                    return Err(format!(
+                        "{}: openai stream ended before response.completed",
+                        crate::agent::club::INCOMPLETE_STREAM_ERR
+                    ));
                 }
                 on_delta(StreamDelta::Content(STREAM_INTERRUPTED_SUFFIX));
                 return Ok(ClubReply::Text(mark_stream_interrupted(&content)));
@@ -2027,6 +2124,12 @@ impl Club for CodexClub {
         self.resolve_captured(requested.clone())
             .map(|selection| selection.wire)
             .unwrap_or(requested)
+    }
+
+    fn expects_quiet_tool_calls(&self) -> bool {
+        let base_model = self.model.rsplit('/').next().unwrap_or(&self.model);
+        base_model.starts_with("gpt-")
+            && crate::agent::harness::env_flag("ANGEL_SEAT_PROFILE", true)
     }
 
     fn resolved_model_defaults(&self) -> serde_json::Value {

@@ -6,6 +6,7 @@
 //! so the shell and the mini-viz keep the pane behind the animation.
 
 use crate::ui::dots::canvas::{DotGeometry, TRANSPARENT};
+use crate::ui::dots::hires::{OpticalTint, dither_gray_to_rgba};
 use crate::ui::dots::protocol::DotProtocol;
 use crate::ui::term::art::{ColoredBrailleCell, ColoredBrailleImage, braille_dot_bit};
 use crate::ui::viz::lifecycle_viz::MotionMode;
@@ -99,6 +100,7 @@ struct Key {
     flow: Option<Flow>,
     water: u8,
     opacity: u8,
+    theme: crate::ui::hud::VisualTheme,
     size: Size,
     geometry: Option<DotGeometry>,
 }
@@ -298,6 +300,7 @@ impl StartupIntro {
             flow: (surface == 0).then_some(flow).flatten(),
             water: if surface == 0 { water } else { 0 },
             opacity,
+            theme: crate::ui::hud::visual_theme(),
             size: area.as_size(),
             geometry,
         };
@@ -418,6 +421,22 @@ fn spawn_worker() -> Option<Worker> {
             let mut cache = Cache::default();
             while let Ok((slot, key, id)) = jobs.recv() {
                 let prepared = atlas.as_ref().map_err(Clone::clone).and_then(|atlas| {
+                    if crate::ui::glass::active()
+                        && let Some(g) = key.geometry
+                    {
+                        if let Ok(rgba) = compose_glass_rgba(atlas, &mut cache, &key, g)
+                            && let Ok(protocol) = DotProtocol::encode_rgba(rgba, key.size, id)
+                        {
+                            return Ok(Prepared {
+                                dots: ColoredBrailleImage {
+                                    width: 0,
+                                    height: 0,
+                                    cells: Vec::new(),
+                                },
+                                protocol: Some(protocol),
+                            });
+                        }
+                    }
                     let (w, h) = key.geometry.map_or(
                         (usize::from(key.size.width), usize::from(key.size.height)),
                         |g| (g.grid_width, g.grid_height),
@@ -451,6 +470,30 @@ fn spawn_worker() -> Option<Worker> {
 #[derive(Default)]
 struct Cache {
     slots: Vec<Slot>,
+    glass_slots: Vec<GlassSlot>,
+}
+
+struct GlassSlot {
+    width: u32,
+    height: u32,
+    settled: GrayImage,
+    ripple: Vec<GrayImage>,
+    scratch: GrayImage,
+}
+
+impl GlassSlot {
+    fn new(atlas: &GrayImage, width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            settled: prepare_px(atlas, HOLD, width, height),
+            ripple: RIPPLE
+                .iter()
+                .map(|&index| prepare_px(atlas, index, width, height))
+                .collect(),
+            scratch: GrayImage::new(width, height),
+        }
+    }
 }
 
 struct Slot {
@@ -491,9 +534,28 @@ impl Cache {
         self.slots.push(Slot::new(atlas, columns, rows));
         self.slots.last_mut().expect("just pushed")
     }
+
+    fn glass_slot(&mut self, atlas: &GrayImage, width: u32, height: u32) -> &mut GlassSlot {
+        if let Some(index) = self
+            .glass_slots
+            .iter()
+            .position(|slot| slot.width == width && slot.height == height)
+        {
+            return &mut self.glass_slots[index];
+        }
+        if self.glass_slots.len() >= 2 {
+            self.glass_slots.remove(0);
+        }
+        self.glass_slots.push(GlassSlot::new(atlas, width, height));
+        self.glass_slots.last_mut().expect("just pushed")
+    }
 }
 
 fn prepare(atlas: &GrayImage, index: u8, columns: usize, rows: usize) -> GrayImage {
+    prepare_px(atlas, index, columns as u32 * 2, rows as u32 * 4)
+}
+
+fn prepare_px(atlas: &GrayImage, index: u8, width: u32, height: u32) -> GrayImage {
     let source = imageops::crop_imm(
         atlas,
         u32::from(index % 10) * FRAME_W + CROP_X,
@@ -502,8 +564,6 @@ fn prepare(atlas: &GrayImage, index: u8, columns: usize, rows: usize) -> GrayIma
         CROP_H,
     )
     .to_image();
-    let width = columns as u32 * 2;
-    let height = rows as u32 * 4;
     let scale = (width as f32 / CROP_W as f32).min(height as f32 / CROP_H as f32);
     let fitted = imageops::resize(
         &source,
@@ -528,6 +588,257 @@ fn prepare(atlas: &GrayImage, index: u8, columns: usize, rows: usize) -> GrayIma
     canvas
 }
 
+/// High-resolution native-pixel `angel-glass` renderer for Excalibur & Mountain intro:
+/// renders at full display pixel density (`g.width × g.height`) and quantizes across
+/// 5 calibrated optical-glass tonal stops via canonical 8×8 Bayer ordered dithering.
+fn compose_glass_rgba(
+    atlas: &GrayImage,
+    cache: &mut Cache,
+    key: &Key,
+    geometry: DotGeometry,
+) -> Result<image::RgbaImage, String> {
+    let (w, h) = (geometry.width, geometry.height);
+    if w == 0 || h == 0 {
+        return Err("invalid glass dot geometry".into());
+    }
+    if let Scene::Mountain { tick } = key.scene {
+        if tick >= WIZARD_SETTLE + WIZARD_IDLE_FRAMES {
+            return Err("invalid mountain intro tick".into());
+        }
+        return Ok(compose_mountain_glass_rgba(tick, w, h, key.opacity, key.theme));
+    }
+    if key.frame >= FRAMES
+        || key
+            .flow
+            .is_some_and(|flow| !RIPPLE.contains(&flow.frame) || !RIPPLE.contains(&flow.next))
+        || atlas.dimensions() != (FRAME_W * 10, FRAME_H * 6)
+    {
+        return Err("invalid Excalibur atlas or dot geometry".into());
+    }
+    let GlassSlot {
+        settled,
+        ripple,
+        scratch,
+        ..
+    } = cache.glass_slot(atlas, w, h);
+    match key.flow.filter(|_| key.frame == HOLD) {
+        Some(flow) => {
+            scratch.as_mut().copy_from_slice(settled.as_raw());
+            flow_water(scratch, ripple, flow, key.water);
+        }
+        None => {
+            *scratch = prepare_px(atlas, key.frame, w, h);
+            if key.water > 0 {
+                damp_water(scratch, key.water);
+            }
+        }
+    }
+    Ok(dither_gray_to_rgba(
+        scratch,
+        key.opacity,
+        OpticalTint::for_theme(key.theme),
+    ))
+}
+
+fn compose_mountain_glass_rgba(
+    tick: u8,
+    width: u32,
+    height: u32,
+    opacity: u8,
+    theme: crate::ui::hud::VisualTheme,
+) -> image::RgbaImage {
+    let mut gray = GrayImage::new(width, height);
+    if opacity == 0 || width < 4 || height < 4 {
+        return image::RgbaImage::new(width, height);
+    }
+    let wf = (width - 1) as f32;
+    let hf = (height - 1) as f32;
+
+    // 1. Smooth anti-aliased ascending mountain contour ridge with subtle dithered depth veil.
+    let lengths: Vec<f32> = ASCENT
+        .windows(2)
+        .map(|pair| ((pair[1].0 - pair[0].0) * wf).hypot((pair[1].1 - pair[0].1) * hf))
+        .collect();
+    let reveal = smoothstep(f32::from(tick.min(HOLD)) / f32::from(HOLD));
+    let mut remaining = lengths.iter().sum::<f32>() * reveal;
+    let mut segments: Vec<((f32, f32), (f32, f32))> = Vec::with_capacity(ASCENT.len());
+    for (pair, length) in ASCENT.windows(2).zip(lengths) {
+        if remaining <= 0.0 {
+            break;
+        }
+        let portion = (remaining / length).min(1.0);
+        let p0 = (pair[0].0 * wf, pair[0].1 * hf);
+        let p1 = (
+            (pair[0].0 + (pair[1].0 - pair[0].0) * portion) * wf,
+            (pair[0].1 + (pair[1].1 - pair[0].1) * portion) * hf,
+        );
+        segments.push((p0, p1));
+        remaining -= length;
+    }
+
+    let put_max = |img: &mut GrayImage, x: i32, y: i32, v: u8| {
+        if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+            let p = img.get_pixel_mut(x as u32, y as u32);
+            if v > p[0] {
+                p[0] = v;
+            }
+        }
+    };
+
+    let draw_aa_seg = |img: &mut GrayImage, a: (f32, f32), b: (f32, f32), width_px: f32, peak: f32| {
+        let pad = (width_px * 2.5).ceil() as i32;
+        let x0 = (a.0.min(b.0).floor() as i32 - pad).max(0);
+        let x1 = (a.0.max(b.0).ceil() as i32 + pad).min(width as i32 - 1);
+        let y0 = (a.1.min(b.1).floor() as i32 - pad).max(0);
+        let y1 = (a.1.max(b.1).ceil() as i32 + pad).min(height as i32 - 1);
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len2 = (dx * dx + dy * dy).max(1e-5);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let t = (((x as f32 - a.0) * dx + (y as f32 - a.1) * dy) / len2).clamp(0.0, 1.0);
+                let cx = a.0 + dx * t;
+                let cy = a.1 + dy * t;
+                let d = (x as f32 - cx).hypot(y as f32 - cy);
+                let cov = (-(d * d) / (width_px * width_px)).exp() * peak;
+                if cov > 0.02 {
+                    put_max(img, x, y, (cov * 255.0).round().clamp(0.0, 255.0) as u8);
+                }
+            }
+        }
+    };
+
+    let ridge_thick = (height as f32 * 0.006).clamp(1.15, 2.2);
+    let ridge_x0 = ASCENT[0].0 * wf;
+    let ridge_x1 = ASCENT[ASCENT.len() - 1].0 * wf;
+    let ridge_span = (ridge_x1 - ridge_x0).max(1.0);
+    for &(a, b) in &segments {
+        draw_aa_seg(&mut gray, a, b, ridge_thick, 0.96);
+        // Subtle descending misty cliff shadow veil directly beneath the ridge crest,
+        // softly feathered at the left/right edges so there are zero hard vertical cuts.
+        let vx0 = (a.0.min(b.0).floor() as i32).max(0);
+        let vx1 = (a.0.max(b.0).ceil() as i32).min(width as i32 - 1);
+        let span_x = (b.0 - a.0).abs().max(1.0);
+        let veil_h = (height as f32 * 0.14).max(10.0);
+        for x in vx0..=vx1 {
+            let t = ((x as f32 - a.0) / (b.0 - a.0).clamp(1.0, span_x)).clamp(0.0, 1.0);
+            let rx_u = ((x as f32 - ridge_x0) / ridge_span).clamp(0.0, 1.0);
+            let edge_env = smoothstep(rx_u / 0.08) * smoothstep((1.0 - rx_u) / 0.08);
+            let ry = a.1 + (b.1 - a.1) * t;
+            let y_start = ry.ceil() as i32;
+            let y_end = ((ry + veil_h).floor() as i32).min(height as i32 - 1);
+            for y in y_start..=y_end {
+                let f = ((y as f32 - ry) / veil_h).clamp(0.0, 1.0);
+                let luma = (1.0 - f).powf(2.1) * 0.34 * edge_env;
+                if luma > 0.02 {
+                    put_max(&mut gray, x, y, (luma * 255.0).round() as u8);
+                }
+            }
+        }
+    }
+
+    // 2. Native-resolution shaded silhouette of the summit wizard (8×8 Bayer via dither_gray_to_rgba).
+    if let Some(wx) = wizard_x_at(tick) {
+        let centre_x = wx * wf;
+        let ground_y = ASCENT[8].1 * hf - 1.0;
+        let wiz_h = (height as f32 * 0.23).min(width as f32 * 0.28).max(24.0) * 0.5;
+        let scale = wiz_h / 100.0;
+        let walk_pose = if tick >= WIZARD_SETTLE {
+            tick - WIZARD_SETTLE
+        } else {
+            (tick - HOLD) / 3
+        };
+        let settled = tick >= WIZARD_SETTLE;
+        let wind = [0.0, 0.7, 1.0, 0.7, 0.0, -0.7, -1.0, -0.7][walk_pose as usize % 8];
+        const OUTLINE: &[(f32, f32)] = &[
+            (-19.0, -96.0), (-7.0, -100.0), (1.0, -96.0), (7.0, -84.0),
+            (10.0, -77.0), (21.0, -72.0), (8.0, -70.0), (9.0, -63.0),
+            (15.0, -56.0), (17.0, -42.0), (22.0, -24.0), (29.0, -8.0),
+            (36.0, -3.0), (21.0, -5.0), (13.0, -2.0), (3.0, -4.0),
+            (-9.0, -2.0), (-16.0, -5.0), (-11.0, -22.0), (-7.0, -39.0),
+            (-15.0, -44.0), (-22.0, -42.0), (-28.0, -47.0), (-28.0, -52.0),
+            (-22.0, -50.0), (-14.0, -55.0), (-10.0, -60.0), (-15.0, -54.0),
+            (-18.0, -48.0), (-18.0, -62.0), (-21.0, -64.0), (-16.0, -68.0),
+            (-16.0, -71.0), (-29.0, -72.0), (-24.0, -76.0), (-12.0, -79.0),
+            (-9.0, -88.0), (-9.0, -94.0),
+        ];
+        const BEARD_GAP: &[(f32, f32)] = &[(-9.0, -66.0), (-5.0, -62.0), (-7.0, -53.0), (-15.0, -44.0)];
+        const BRIM_SHADOW: &[(f32, f32)] = &[(-14.0, -71.0), (6.0, -71.0), (1.0, -67.0), (-10.0, -68.0)];
+        const CLOAK_SHADOW: &[(f32, f32)] = &[
+            (11.0, -53.0), (13.0, -33.0), (24.0, -10.0), (15.0, -15.0), (8.0, -32.0),
+        ];
+        const CLOAK_FOLD: &[(f32, f32)] = &[(4.0, -44.0), (3.0, -24.0), (10.0, -7.0), (6.0, -25.0)];
+        let inside = |x: f32, y: f32, polygon: &[(f32, f32)]| {
+            let mut hit = false;
+            let mut prev = polygon[polygon.len() - 1];
+            for &next in polygon {
+                if (next.1 > y) != (prev.1 > y)
+                    && x < (prev.0 - next.0) * (y - next.1) / (prev.1 - next.1) + next.0
+                {
+                    hit = !hit;
+                }
+                prev = next;
+            }
+            hit
+        };
+        let left = (centre_x - 32.0 * scale).floor().max(0.0) as i32;
+        let right = (centre_x + 39.0 * scale).ceil().min(wf) as i32;
+        let top = (ground_y - 102.0 * scale).floor().max(0.0) as i32;
+        let bottom = ground_y.ceil().min(hf) as i32;
+        for y in top..=bottom {
+            for x in left..=right {
+                let local_y = (y as f32 - ground_y) / scale;
+                let cloth = ((local_y + 48.0) / 48.0).clamp(0.0, 1.0);
+                let hat = ((-local_y - 80.0) / 20.0).clamp(0.0, 1.0);
+                let local_x = (x as f32 - centre_x) / scale - wind * (cloth * 5.0 + hat * 4.0);
+                if inside(local_x, local_y, OUTLINE)
+                    && !inside(local_x, local_y, BEARD_GAP)
+                    && !inside(local_x, local_y, CLOAK_FOLD)
+                    && !inside(local_x, local_y, BRIM_SHADOW)
+                    && !inside(local_x, local_y, CLOAK_SHADOW)
+                {
+                    let lit_edge = !inside(local_x - 1.5 / scale.max(0.25), local_y, OUTLINE);
+                    let shade = if lit_edge || local_y < -92.0 {
+                        0.96
+                    } else if !(-79.0..=-58.0).contains(&local_y) {
+                        (0.84 - ((local_x + 18.0) / 56.0).clamp(0.0, 1.0) * 0.36).clamp(0.42, 0.88)
+                    } else {
+                        0.92
+                    };
+                    put_max(&mut gray, x, y, (shade * 255.0).round() as u8);
+                }
+            }
+        }
+        let wpt = |lx: f32, ly: f32| (centre_x + lx * scale, ground_y + ly * scale);
+        let staff = [
+            (-30.0, 0.0), (-29.0, -36.0), (-31.0, -65.0), (-35.0, -74.0),
+            (-33.0, -80.0), (-27.0, -82.0), (-23.0, -78.0), (-25.0, -74.0),
+        ];
+        for seg in staff.windows(2) {
+            draw_aa_seg(&mut gray, wpt(seg[0].0, seg[0].1), wpt(seg[1].0, seg[1].1), (scale * 1.4).max(1.1), 0.94);
+        }
+        let stride = if settled {
+            0.0
+        } else {
+            [-3.0, 0.0, 3.0, 0.0][walk_pose as usize % 4]
+        };
+        for (ankle, toe) in [(-7.0, -13.0 - stride), (10.0, 15.0 + stride)] {
+            draw_aa_seg(&mut gray, wpt(ankle, -5.0), wpt(toe, 0.0), (scale * 1.5).max(1.1), 0.88);
+        }
+    }
+
+    dither_gray_to_rgba(&gray, opacity, OpticalTint::for_theme(theme))
+}
+
+fn intro_ink_for_theme(theme: crate::ui::hud::VisualTheme) -> [u8; 3] {
+    match theme {
+        crate::ui::hud::VisualTheme::Frost => INTRO_INK,
+        crate::ui::hud::VisualTheme::DeepDark => [232, 246, 255],
+        crate::ui::hud::VisualTheme::Neon => [138, 214, 255],
+        crate::ui::hud::VisualTheme::Matrix => [110, 245, 168],
+    }
+}
+
 fn compose(
     atlas: &GrayImage,
     cache: &mut Cache,
@@ -538,11 +849,12 @@ fn compose(
     if columns == 0 || rows == 0 || columns > 1024 || rows > 512 {
         return Err("invalid Excalibur atlas or dot geometry".into());
     }
+    let ink = intro_ink_for_theme(key.theme);
     if let Scene::Mountain { tick } = key.scene {
         if tick >= WIZARD_SETTLE + WIZARD_IDLE_FRAMES {
             return Err("invalid mountain intro tick".into());
         }
-        return compose_mountain(tick, columns, rows, key.opacity);
+        return compose_mountain_tinted(tick, columns, rows, key.opacity, ink);
     }
     if key.frame >= FRAMES
         || key
@@ -570,7 +882,7 @@ fn compose(
             }
         }
     }
-    render_cells(scratch, columns, rows, key.opacity)
+    render_cells(scratch, columns, rows, key.opacity, ink)
 }
 
 fn water_band(height: u32) -> (u32, u32) {
@@ -599,8 +911,23 @@ fn flow_water(canvas: &mut GrayImage, ripple: &[GrayImage], flow: Flow, water: u
     let first = &ripple[(flow.frame - RIPPLE[0]) as usize];
     let second = &ripple[(flow.next - RIPPLE[0]) as usize];
     let melt = u32::from(flow.melt);
+    let w_f = canvas.width().max(1) as f32;
+    let h_f = canvas.height().max(1) as f32;
+    let cx = w_f * 0.5;
+    let cy = band_top as f32 + (h_f - band_top as f32) * 0.14;
+    let period = RIPPLE.len() as f32 + f32::from(SEAM);
+    let step_f = if flow.melt == 0 {
+        f32::from(flow.frame - RIPPLE[0])
+    } else {
+        (RIPPLE.len() - 1) as f32 + (f32::from(flow.melt) / 255.0) * f32::from(SEAM + 1)
+    };
+    let theta = (step_f / period) * std::f32::consts::TAU;
+    let water_scale = f32::from(water) / 255.0;
+
     for y in band_top..canvas.height() {
         let weight = band_weight(y, band_top, feather);
+        let dy = (y as f32 - cy) * 3.15;
+        let depth_t = ((y - band_top) as f32 / (canvas.height() - band_top).max(1) as f32).clamp(0.0, 1.0);
         for x in 0..canvas.width() {
             let pixel = canvas.get_pixel_mut(x, y);
             let base = u32::from(pixel[0]);
@@ -614,7 +941,22 @@ fn flow_water(canvas: &mut GrayImage, ripple: &[GrayImage], flow: Flow, water: u
             }
             let a = u32::from(first.get_pixel(x, y)[0]);
             let b = u32::from(second.get_pixel(x, y)[0]);
-            let shimmer = (a * (255 - melt) + b * melt) / 255;
+            let mut shimmer = (a * (255 - melt) + b * melt) / 255;
+
+            // Continuous multi-ring concentric elliptical pond ripples radiating gently from Excalibur's hilt
+            // (100% periodic across `0..TAU` for serene, zero-jump long-form ambiance).
+            let dx = x as f32 - cx;
+            let rad = (dx * dx + dy * dy).sqrt();
+            let norm_r = rad / (w_f * 0.42).max(1.0);
+            if norm_r < 1.35 {
+                let env = (1.0 - (norm_r / 1.35)).powi(2) * (0.35 + 0.65 * depth_t);
+                let ring1 = (norm_r * 16.5 - theta).sin();
+                let ring2 = (norm_r * 29.0 - theta * 2.0 + 1.1).sin() * 0.42;
+                let caustic = ((dx * 0.085 + theta).cos() * (dy * 0.065 - theta).sin()) * 0.28;
+                let ripple_mod = (ring1 + ring2 + caustic) * env * 22.0 * water_scale;
+                shimmer = (shimmer as f32 + ripple_mod).clamp(0.0, 255.0) as u32;
+            }
+
             pixel[0] = ((base * (255 - blend) + shimmer * blend) / 255).min(255) as u8;
         }
     }
@@ -639,6 +981,7 @@ fn render_cells(
     columns: usize,
     rows: usize,
     opacity: u8,
+    ink: [u8; 3],
 ) -> Result<ColoredBrailleImage, String> {
     let binary = dotmax::image::dither::bayer(canvas).map_err(|e| e.to_string())?;
     let mut cells = vec![
@@ -657,7 +1000,7 @@ fn render_cells(
                 cell.glyph =
                     char::from_u32(cell.glyph as u32 | u32::from(braille_dot_bit(x % 2, y % 4)))
                         .unwrap();
-                cell.fg = [255; 3];
+                cell.fg = ink;
             }
         }
     }
@@ -971,11 +1314,22 @@ fn wizard_x_at(tick: u8) -> Option<f32> {
     Some(1.24 + (0.84 - 1.24) * walk)
 }
 
+#[cfg(test)]
 fn compose_mountain(
     tick: u8,
     columns: usize,
     rows: usize,
     opacity: u8,
+) -> Result<ColoredBrailleImage, String> {
+    compose_mountain_tinted(tick, columns, rows, opacity, INTRO_INK)
+}
+
+fn compose_mountain_tinted(
+    tick: u8,
+    columns: usize,
+    rows: usize,
+    opacity: u8,
+    ink: [u8; 3],
 ) -> Result<ColoredBrailleImage, String> {
     if columns == 0
         || rows == 0
@@ -1015,7 +1369,7 @@ fn compose_mountain(
             &mut image,
             plot_point(pair[0], dot_w, dot_h),
             plot_point(end, dot_w, dot_h),
-            INTRO_INK,
+            ink,
             opacity,
         );
         remaining -= length;
@@ -1035,6 +1389,13 @@ fn compose_mountain(
             tick >= WIZARD_SETTLE,
             opacity,
         );
+        if ink != WIZARD_INK {
+            for cell in &mut image.cells {
+                if cell.fg == WIZARD_INK {
+                    cell.fg = ink;
+                }
+            }
+        }
     }
     Ok(image)
 }

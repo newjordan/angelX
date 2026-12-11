@@ -7,7 +7,7 @@ use crate::agent::club::Bag;
 use crate::agent::club::ChatRole;
 use crate::agent::formations::{self};
 use crate::agent::turn::Thinking;
-use crate::app::{AgentButton, WorldButton};
+use crate::app::WorldButton;
 use crate::tests::env_lock;
 use crate::ui::scryglass;
 use crate::ui::transcript::Role;
@@ -520,31 +520,34 @@ fn clearing_a_session_moa_restores_the_pre_moa_route() {
 
 #[test]
 fn header_formation_control_opens_the_canonical_deck() {
+    use crate::ui::agent_panel::controls::{AgentMenuAction, AgentMenuKind};
     use ratatui::crossterm::event::{MouseButton, MouseEventKind};
 
     let _guard = env_lock();
     let mut app = seed_preview_app();
+    app.bag = Bag::for_render_test(&[("alpha", &[("model-a", true)])]);
+    app.open_agent_menu(AgentMenuKind::Model);
     let world = render_app_text(&mut app, 144, 48);
     assert!(
-        world.contains("FORMATION"),
-        "formation rail missing\n{world}"
+        world.contains("FORMATION") && world.contains("Roster ▸"),
+        "Concept I2 popover must expose inline FORMATION + Roster trigger\n{world}"
     );
     assert!(
         !world.contains("horde") && !world.contains("◈75%"),
         "obsolete preset/quorum controls leaked into the world\n{world}"
     );
-    let formation = app
-        .agent_buttons
+    let roster = app
+        .agent_menu_hits
         .iter()
-        .find(|(_, button)| *button == crate::app::AgentButton::MoaDeck)
+        .find(|(_, action)| *action == AgentMenuAction::OpenFormationDeck)
         .map(|(rect, _)| *rect)
-        .expect("formation rail hitbox");
+        .expect("Concept I2 Roster hitbox");
     app.on_mouse(mouse_ev(
         MouseEventKind::Down(MouseButton::Left),
-        formation.x,
-        formation.y,
+        roster.x,
+        roster.y,
     ));
-    assert!(app.moa_deck.is_some(), "formation rail opens the deck");
+    assert!(app.moa_deck.is_some(), "Roster trigger opens the canonical Formation deck");
 }
 
 #[test]
@@ -832,21 +835,24 @@ fn grok_war_formation_sets_frontier_trio_env_contract() {
 
 #[test]
 fn agent_panel_moa_button_opens_formation_deck() {
+    use crate::ui::agent_panel::controls::{AgentMenuAction, AgentMenuKind};
     use ratatui::crossterm::event::{MouseButton, MouseEventKind};
 
     let _guard = env_lock();
     let mut app = seed_preview_app();
+    app.bag = Bag::for_render_test(&[("alpha", &[("model-a", true)])]);
+    app.open_agent_menu(AgentMenuKind::Model);
     let text = render_app_text(&mut app, 144, 48);
     assert!(
-        text.contains("FORMATION ▾") || text.contains("FORMATION:"),
-        "agent panel should expose the formation deck button\n{text}"
+        text.contains("FORMATION") && text.contains("Solo") && text.contains("Council") && text.contains("Swarm"),
+        "Concept I2 popover should expose inline formation pills and Roster deck trigger\n{text}"
     );
     let (rect, _) = app
-        .agent_buttons
+        .agent_menu_hits
         .iter()
-        .find(|(_, btn)| *btn == AgentButton::MoaDeck)
-        .copied()
-        .expect("moa button hitbox");
+        .find(|(_, action)| *action == AgentMenuAction::OpenFormationDeck)
+        .cloned()
+        .expect("Roster deck hitbox");
     app.on_mouse(mouse_ev(
         MouseEventKind::Down(MouseButton::Left),
         rect.x,

@@ -388,6 +388,41 @@ fn the_small_workspace_route_advertises_five_tools_and_keeps_the_rest_findable()
         )
         .unwrap();
     assert!(found.contains("grep"), "grep must stay findable: {found}");
+    let proc_found = reg
+        .dispatch(
+            "tool_search",
+            &serde_json::json!({"query": "proc_run background process"}),
+        )
+        .unwrap();
+    assert!(
+        proc_found.contains("proc_run"),
+        "proc_run must stay findable via tool_search in essential small-workspace mode: {proc_found}"
+    );
+
+    let _auto = EnvGuard::set("ANGEL_TOOL_SCHEMA_PROFILE", "auto");
+    let mut auto_reg = ToolRegistry::with_defaults();
+    auto_reg.enable_tool_search();
+    let mut auto_names: Vec<_> = auto_reg
+        .defs_for_driver_turn(Some(1_000_000), false, false, true)
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    auto_names.sort();
+    assert_eq!(
+        auto_names,
+        [
+            "proc_run",
+            "proc_status",
+            "proc_stop",
+            "proc_wait",
+            "read_file",
+            "shell",
+            "str_replace",
+            "tool_search",
+            "web_fetch",
+            "write_file",
+        ]
+    );
 }
 
 #[test]
@@ -620,8 +655,14 @@ fn coding_hot_path_drops_swarm_compile_from_bounded_set() {
     assert!(!is_coding_hot_path_tool("swarm_compile"));
     assert!(
         !is_coding_hot_path_tool("skill"),
-        "skill-name catalog is recoverably hidden on the coding hop path"
+        "skill stays off the unhinted coding hot path and activates on relevant_skill_hint or tool_search"
     );
+    assert!(is_coding_hot_path_tool("proc_run"));
+    assert!(is_coding_hot_path_tool("proc_status"));
+    assert!(is_coding_hot_path_tool("proc_wait"));
+    assert!(is_coding_hot_path_tool("proc_stop"));
+    assert!(is_coding_hot_path_tool("web_fetch"));
+    assert!(is_coding_hot_path_tool("vision_look"));
     assert!(
         !is_coding_hot_path_tool("handoff"),
         "session handoff is recoverably hidden on the coding hop path"

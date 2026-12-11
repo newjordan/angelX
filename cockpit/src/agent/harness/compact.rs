@@ -1281,6 +1281,43 @@ pub(crate) fn summarizer_for(club: Arc<dyn Club>, aux: &[Arc<dyn Club>]) -> Arc<
     club
 }
 
+const COMPACT_URL_FAILURE_COOLDOWN_SECS: u64 = 300;
+const COMPACT_URL_PROBE_LEASE_SECS: u64 = 15;
+static COMPACT_URL_COOLDOWN_UNTIL_SECS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn unix_secs_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub(crate) fn is_compact_url_label(label: &str) -> bool {
+    label == "compact" || label.starts_with("compact/")
+}
+
+pub(crate) fn compact_url_in_cooldown() -> bool {
+    let until = COMPACT_URL_COOLDOWN_UNTIL_SECS.load(Ordering::Acquire);
+    until > 0 && unix_secs_now() < until
+}
+
+pub(crate) fn note_compact_url_failure() {
+    COMPACT_URL_COOLDOWN_UNTIL_SECS.store(
+        unix_secs_now().saturating_add(COMPACT_URL_FAILURE_COOLDOWN_SECS),
+        Ordering::Release,
+    );
+}
+
+pub(crate) fn note_compact_url_success() {
+    COMPACT_URL_COOLDOWN_UNTIL_SECS.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn arm_compact_url_expired_for_test() {
+    COMPACT_URL_COOLDOWN_UNTIL_SECS.store(1, Ordering::Release);
+}
+
 /// An optional cheap club dedicated to compaction summaries, configured via
 /// `ANGEL_COMPACT_URL` (+ `ANGEL_COMPACT_MODEL`, `ANGEL_COMPACT_KEY`). Returning
 /// `Some` routes the (frequent, bulky) summarizer calls to a small/fast endpoint
@@ -1290,6 +1327,25 @@ pub(crate) fn compaction_summarizer() -> Option<crate::agent::club::HttpClub> {
     let url = std::env::var("ANGEL_COMPACT_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())?;
+    let now = unix_secs_now();
+    let until = COMPACT_URL_COOLDOWN_UNTIL_SECS.load(Ordering::Acquire);
+    if now < until {
+        return None;
+    }
+    // Single-flight probe after cooldown expiry: only one caller claims a short
+    // lease while peers stay on the fallback club until success clears cooldown.
+    if until > 0
+        && COMPACT_URL_COOLDOWN_UNTIL_SECS
+            .compare_exchange(
+                until,
+                now.saturating_add(COMPACT_URL_PROBE_LEASE_SECS),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+    {
+        return None;
+    }
     let model = std::env::var("ANGEL_COMPACT_MODEL")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -2308,33 +2364,69 @@ fn maybe_compact_measured(
     // fleet model takes the bulk work instead of the expensive driver. Only a
     // plain local in-hand club summarizes itself.
     let env_summarizer = compaction_summarizer();
-    let local_summarizer = if env_summarizer.is_none() && wants_cheap_summarizer(club) {
+    let local_summarizer = if wants_cheap_summarizer(club) {
         pick_local_summarizer(&registry.aux_clubs)
     } else {
         None
     };
-    let summarizer: &dyn Club = env_summarizer
-        .as_ref()
-        .map(|c| c as &dyn Club)
-        .or(local_summarizer.as_deref())
-        .unwrap_or(club);
-    if let Some(local) = &local_summarizer {
-        let _ = events.send(TurnEvent::Notice(format!(
-            "compaction summarizing on local {} (in-hand {} stays free)",
-            local.label(),
-            club.label()
-        )));
-    }
+    let summary_window = compaction_summary_window(&history[sys_end..window_end]);
     registry.auxiliary.utility_entered("sync_compaction");
-    let Some(result) = crate::agent::compaction::compact_window_with_state_budget(
-        summarizer,
-        &compaction_summary_window(&history[sys_end..window_end]),
-        &wing,
-        &source,
-        chunk_threshold,
-        budget,
-        live,
-    ) else {
+    let result = if let Some(env_club) = env_summarizer.as_ref() {
+        match crate::agent::compaction::compact_window_with_state_budget(
+            env_club,
+            &summary_window,
+            &wing,
+            &source,
+            chunk_threshold,
+            budget,
+            live,
+        ) {
+            Some(result) => {
+                note_compact_url_success();
+                Some(result)
+            }
+            None => {
+                // Dedicated compaction endpoint failed (e.g. Treebeard down):
+                // trip the shared cooldown immediately and fall back to a
+                // local helper or the in-hand club so sync compaction still lands.
+                note_compact_url_failure();
+                let fallback: &dyn Club = local_summarizer.as_deref().unwrap_or(club);
+                let _ = events.send(TurnEvent::Notice(format!(
+                    "compaction endpoint {} unreachable; falling back to {}",
+                    env_club.label(),
+                    fallback.label()
+                )));
+                crate::agent::compaction::compact_window_with_state_budget(
+                    fallback,
+                    &summary_window,
+                    &wing,
+                    &source,
+                    chunk_threshold,
+                    budget,
+                    live,
+                )
+            }
+        }
+    } else {
+        if let Some(local) = &local_summarizer {
+            let _ = events.send(TurnEvent::Notice(format!(
+                "compaction summarizing on local {} (in-hand {} stays free)",
+                local.label(),
+                club.label()
+            )));
+        }
+        let summarizer: &dyn Club = local_summarizer.as_deref().unwrap_or(club);
+        crate::agent::compaction::compact_window_with_state_budget(
+            summarizer,
+            &summary_window,
+            &wing,
+            &source,
+            chunk_threshold,
+            budget,
+            live,
+        )
+    };
+    let Some(result) = result else {
         return (false, false); // best effort: leave history untouched on any failure
     };
     // Splice the inline note in place of the window first — that alone preserves
@@ -3095,6 +3187,9 @@ fn try_splice_bg_compact_measured(
         // Summarizer failed — best effort, the sync path remains. Arm the
         // retry cooldown so a sick route cannot respawn-and-spam every
         // boundary, and tell the operator where compaction is routed.
+        if is_compact_url_label(&bg.summarizer_label) {
+            note_compact_url_failure();
+        }
         let cooldown = state.note_failure(Instant::now());
         drop(state);
         let _ = events.send(TurnEvent::Notice(format!(
@@ -3106,6 +3201,9 @@ fn try_splice_bg_compact_measured(
     };
     // The summarizer produced a result — the route is healthy either way the
     // splice goes, so clear any failure backoff now.
+    if is_compact_url_label(&bg.summarizer_label) {
+        note_compact_url_success();
+    }
     state.note_success();
     drop(state);
     let Some(start) = find_window(history, &bg.window) else {

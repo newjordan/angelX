@@ -29,6 +29,9 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const SESSION_SCHEMA: &str = "angel-project-session/v1";
+#[cfg(not(test))]
+const SESSION_FLUSH_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(test)]
 const SESSION_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(not(test))]
 const SESSION_WRITER_QUEUE_CAPACITY: usize = 8;

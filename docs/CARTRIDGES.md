@@ -328,23 +328,35 @@ screen, and binds a hosted game only to a loopback, tailnet or LAN address.
 
 ### The console without the Delve
 
-The cockpit is a console, and the Delve is one cartridge in it: the cargo
-feature `delve`, in the default set. The Delve's crates (`angel-delve`,
-`angel-realm-host`, `angel-delve-cart`) and everything they draw are compiled
-in only with that feature. Build the console without it:
+The cockpit is a console, and the Delve is a separate cartridge in it: the
+optional cargo feature `delve` (off by default) and the separate
+`angelX-delve-<platform>.tar.gz` cartridge package (`docs/examples/cartridges/delve`).
+The core `angelX` release ships only Glass and the coding CLI — no Delve binary,
+no `delve-system` engine, and no dungeon or kingdom assets.
+
+Build from source with or without the Delve:
 
 ```
-ANGEL_DELVE=0 bin/angelX
-cargo build --no-default-features --features glass,scryglass-video --bin angel
+bin/angelX                       # default: Glass + coding CLI (no Delve)
+angelX --delve                   # or ANGEL_DELVE=1 bin/angelX: include Delve
+cargo build --no-default-features --features glass --bin angel
+```
+
+On a prebuilt install, plug the Delve cartridge into `~/.angelX/cartridges/delve`:
+
+```
+ANGELX_WITH_DELVE=1 curl -fsSL https://raw.githubusercontent.com/newjordan/angelX/main/install.sh | sh
+# or later:
+angelX plugin install delve
 ```
 
 Without the Delve, the stage pane is the cartridge shelf (each cartridge in
 the slot, running or ready). While a loop runs, it shows the loop stage instead,
-with its HUD and trench run. `/game` lists only the cartridges, and the realm's
-commands (`/dungeon`, `/world`, `/together`, `/village`) say that this console
-holds no Delve. The agent's turn, its loop and every panel work as they do with
-the Delve. Builds that turn the default features off add `--features delve` to
-keep it.
+with its HUD and Night-Watch art. `/game` lists only the cartridges, and the realm's
+commands (`/dungeon`, `/world`, `/together`, `/village`) tell you how to plug in
+the Delve cartridge. The agent's turn, its loop and every panel work as they do
+with the Delve. Remove `~/.angelX/cartridges/delve` (or pass `--no-delve`) to
+return to the lean console.
 
 ### The plug
 

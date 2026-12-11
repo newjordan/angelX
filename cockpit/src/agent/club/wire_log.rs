@@ -17,11 +17,20 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static CALL_SEQ: AtomicU64 = AtomicU64::new(0);
+static STDERR_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_stderr_suppressed(suppressed: bool) {
+    STDERR_SUPPRESSED.store(suppressed, Ordering::Relaxed);
+}
+
+fn stderr_enabled() -> bool {
+    !STDERR_SUPPRESSED.load(Ordering::Relaxed)
+}
 const ARGS_RECORD_LIMIT: usize = 2_000;
 const ARGS_NOTE_LIMIT: usize = 300;
 const ERROR_RECORD_LIMIT: usize = 500;
@@ -193,7 +202,9 @@ impl WireCall {
         let observed = Arc::clone(&self.shared);
         let handle = std::thread::spawn(move || {
             while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(every) {
-                eprintln!("{}", observed.status_line());
+                if stderr_enabled() {
+                    eprintln!("{}", observed.status_line());
+                }
             }
         });
         *heartbeat = Some((stop, handle));
@@ -297,7 +308,7 @@ impl WireCall {
             *count += 1;
             *count == 1
         };
-        if first {
+        if first && stderr_enabled() {
             eprintln!("[wire:{}] note {kind}: {message}", self.shared.label);
         }
     }
@@ -358,7 +369,9 @@ impl WireCall {
             if let Err(error) = result {
                 line.push_str(&format!(" · {}", truncate(error, ARGS_NOTE_LIMIT)));
             }
-            eprintln!("{line}");
+            if stderr_enabled() {
+                eprintln!("{line}");
+            }
         }
         let Some(dir) = log_dir() else {
             return;
@@ -403,7 +416,7 @@ impl WireCall {
             line.push('\n');
             file.write_all(line.as_bytes())
         });
-        if let Err(error) = written {
+        if let Err(error) = written && stderr_enabled() {
             eprintln!("[wire] cannot append {}: {error}", path.display());
         }
     }

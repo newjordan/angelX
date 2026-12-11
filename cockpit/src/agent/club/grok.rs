@@ -1707,9 +1707,12 @@ struct GrokOauthAuth {
     expires_at: Option<u64>,
 }
 
+const GROK_OAUTH_REFRESH_FAILURE_COOLDOWN_SECS: u64 = 300;
+
 pub(crate) struct GrokOauthShared {
     auth: Mutex<GrokOauthAuth>,
     refresh_gate: (Mutex<bool>, std::sync::Condvar),
+    last_refresh_failure: Mutex<Option<(Instant, String)>>,
     agent: ureq::Agent,
 }
 
@@ -1885,6 +1888,7 @@ impl GrokOauthShared {
         Arc::new(Self {
             auth: Mutex::new(auth),
             refresh_gate: (Mutex::new(false), std::sync::Condvar::new()),
+            last_refresh_failure: Mutex::new(None),
             agent,
         })
     }
@@ -1905,6 +1909,13 @@ impl GrokOauthShared {
                     "Grok OAuth access token expired with no refresh token; {GROK_LOGIN_HINT}"
                 ));
             }
+        }
+
+        if let Ok(guard) = self.last_refresh_failure.lock()
+            && let Some((failed_at, err)) = guard.as_ref()
+            && failed_at.elapsed() < Duration::from_secs(GROK_OAUTH_REFRESH_FAILURE_COOLDOWN_SECS)
+        {
+            return Err(err.clone());
         }
 
         let (lock, cvar) = &self.refresh_gate;
@@ -1949,6 +1960,12 @@ impl GrokOauthShared {
             "[grok] oauth-refresh start 0 ms; HTTP bound 55000 ms"
         ));
         let result = self.perform_refresh();
+        if let Ok(mut guard) = self.last_refresh_failure.lock() {
+            match &result {
+                Ok(_) => *guard = None,
+                Err(err) => *guard = Some((Instant::now(), err.clone())),
+            }
+        }
         grok_diagnostic(format_args!(
             "[grok] oauth-refresh {} {} ms",
             if result.is_ok() { "complete" } else { "failed" },

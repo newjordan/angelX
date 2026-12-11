@@ -65,6 +65,10 @@ impl<'a> Attempt<'a> {
         self.accounting.response_reader(reader)
     }
 
+    pub(super) fn add_response_bytes(&mut self, bytes: usize) {
+        self.accounting.add_response_bytes(bytes);
+    }
+
     pub(super) fn outcome(&mut self, outcome: &'static str) {
         self.receipt.as_mut().unwrap().outcome = outcome;
     }

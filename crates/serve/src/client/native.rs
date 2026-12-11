@@ -531,7 +531,7 @@ fn read_socket(url: &str, trust: &Trust, shared: &Shared, said: &Sender<Said>, u
                 let _ = said.send(Said::Heard(Instant::now()));
                 let _ = up.send(Up::Pong(p));
             }
-            Ok(Some(Message::Pong(_))) => {
+            Ok(Some(Message::Pong(_))) | Ok(Some(Message::Text(_))) => {
                 let _ = said.send(Said::Heard(Instant::now()));
             }
             Ok(Some(Message::Close(close))) => {

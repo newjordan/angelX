@@ -31,11 +31,7 @@ fn agent_panel_model_button_opens_exact_route_deck_and_selects() {
         ("beta", &[("model-c", true)]),
     ]);
     let text = render_app_text(&mut app, 144, 48);
-    assert!(
-        text.contains("[MODEL:model-a ▾]") || text.contains("[PREF:model-a ▾]"),
-        "{text}"
-    );
-    assert!(text.contains("[THINK:native]"), "{text}");
+    assert!(text.contains("◈ model-a ▾"), "{text}");
     let (rect, _) = app
         .agent_buttons
         .iter()
@@ -52,8 +48,9 @@ fn agent_panel_model_button_opens_exact_route_deck_and_selects() {
     assert_eq!(app.bag.in_hand_mode().as_deref(), Some("model-a"));
 
     let deck = render_app_text(&mut app, 144, 48);
-    assert!(deck.contains("Brain Route · MODEL"), "{deck}");
-    assert!(deck.contains("alpha"), "{deck}");
+    assert!(deck.contains("MODEL"), "{deck}");
+    assert!(deck.contains("INTELLIGENCE"), "{deck}");
+    assert!(deck.contains("FORMATION"), "{deck}");
     assert!(deck.contains("model-b"), "{deck}");
     assert!(!deck.contains("model-offline"), "{deck}");
     app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
@@ -167,14 +164,14 @@ fn model_route_deck_leads_with_model_and_keeps_connections_explicit() {
     app.open_agent_menu(AgentMenuKind::Model);
     let deck = render_app_text(&mut app, 144, 48);
 
-    assert!(deck.contains("Brain Route · MODEL:native"), "{deck}");
+    assert!(deck.contains("MODEL") && deck.contains("INTELLIGENCE"), "{deck}");
     assert!(!deck.contains("┌ spark"), "{deck}");
     let mut terminal = Terminal::new(TestBackend::new(144, 48)).unwrap();
     terminal.draw(|frame| draw::ui(frame, &mut app)).unwrap();
-    for (agent, slot, model, connection) in [
-        (0, 0, "checkpoint-a", "spark"),
-        (0, 1, "checkpoint-b", "spark"),
-        (1, 0, "model-c", "turbo"),
+    for (agent, slot, model) in [
+        (0, 0, "checkpoint-a"),
+        (0, 1, "checkpoint-b"),
+        (1, 0, "model-c"),
     ] {
         let rect = app.agent_menu_hits.iter().find_map(|(rect, action)| {
             matches!(action, crate::ui::agent_panel::controls::AgentMenuAction::SelectRoute { agent_index, slot_index }
@@ -184,13 +181,11 @@ fn model_route_deck_leads_with_model_and_keeps_connections_explicit() {
         let row = (rect.x..rect.right())
             .map(|x| buffer[(x, rect.y)].symbol())
             .collect::<String>();
-        let model_offset = row.find(model).expect("model identity in its row");
-        let connection_offset = row.find(connection).expect("connection in its row");
-        assert!(
-            model_offset < connection_offset,
-            "model precedes its connection: {row}"
-        );
+        assert!(row.contains(model), "model identity in its row: {row}");
     }
+    app.apply_agent_menu_action(crate::ui::agent_panel::controls::AgentMenuAction::ToggleDetails);
+    let details = render_app_text(&mut app, 144, 48);
+    assert!(details.contains("via spark"), "details mode surfaces explicit connection: {details}");
 }
 
 #[test]
@@ -201,10 +196,7 @@ fn model_button_remains_an_inspector_with_only_one_concrete_route() {
     let mut app = seed_preview_app();
     app.bag = Bag::for_render_test(&[("alpha", &[("model-a", true)])]);
     let text = render_app_text(&mut app, 144, 48);
-    assert!(
-        text.contains("[MODEL:model-a ▾]") || text.contains("[PREF:model-a ▾]"),
-        "{text}"
-    );
+    assert!(text.contains("◈ model-a ▾"), "{text}");
     let model = app
         .agent_buttons
         .iter()
@@ -217,7 +209,7 @@ fn model_button_remains_an_inspector_with_only_one_concrete_route() {
         model.y,
     ));
     let deck = render_app_text(&mut app, 144, 48);
-    assert!(deck.contains("Brain Route · MODEL"), "{deck}");
+    assert!(deck.contains("MODEL"), "{deck}");
     assert!(deck.contains("model-a"), "{deck}");
 
     let mut practice = seed_preview_app();
@@ -390,20 +382,20 @@ fn thinking_cursor_previews_effort_without_committing() {
 
 #[test]
 fn thinking_button_and_model_command_are_keyboard_accessible() {
-    use crate::ui::agent_panel::controls::AgentMenuKind;
+    use crate::ui::agent_panel::controls::{AgentMenuAction, AgentMenuKind, AgentMenuSection};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 
     let _guard = env_lock();
     let mut app = seed_preview_app();
     app.bag = Bag::for_reasoning_render_test();
     let text = render_app_text(&mut app, 144, 48);
-    assert!(text.contains("[THINK:medium ▾]"), "{text}");
+    assert!(text.contains("◈ gpt-5.6-sol ▾"), "{text}");
     let (rect, _) = app
         .agent_buttons
         .iter()
-        .find(|(_, button)| *button == AgentButton::ReasoningEffort)
+        .find(|(_, button)| *button == AgentButton::Model)
         .copied()
-        .expect("thinking button hitbox");
+        .expect("single top model button hitbox");
     app.on_mouse(mouse_ev(
         MouseEventKind::Down(MouseButton::Left),
         rect.x,
@@ -411,14 +403,24 @@ fn thinking_button_and_model_command_are_keyboard_accessible() {
     ));
     assert_eq!(
         app.agent_menu.map(|menu| menu.kind),
-        Some(AgentMenuKind::Thinking)
+        Some(AgentMenuKind::Model)
     );
     let deck = render_app_text(&mut app, 144, 48);
-    assert!(deck.contains("Brain Route · THINK:medium"), "{deck}");
-    assert!(deck.contains("low"), "{deck}");
-    assert!(deck.contains("high"), "{deck}");
-    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(deck.contains("INTELLIGENCE"), "{deck}");
+    assert!(deck.contains("Low") && deck.contains("High"), "{deck}");
+    let high_pill = app
+        .agent_menu_hits
+        .iter()
+        .find_map(|(r, action)| match action {
+            AgentMenuAction::SelectEffort { effort, .. } if effort == "high" => Some(*r),
+            _ => None,
+        })
+        .expect("inline High intelligence pill hitbox");
+    app.on_mouse(mouse_ev(
+        MouseEventKind::Down(MouseButton::Left),
+        high_pill.x,
+        high_pill.y,
+    ));
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("high"));
 
     app.input = "/model".to_string();
@@ -427,13 +429,12 @@ fn thinking_button_and_model_command_are_keyboard_accessible() {
     assert_eq!(
         app.agent_menu.map(|menu| menu.kind),
         Some(AgentMenuKind::Model),
-        "/model should open the keyboard-operable route deck"
+        "/model should open the keyboard-operable Concept I2 popover"
     );
     app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(
-        app.agent_menu.map(|menu| menu.kind),
-        Some(AgentMenuKind::Thinking)
-    );
+    assert_eq!(app.agent_menu_section, AgentMenuSection::Intelligence);
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.agent_menu_section, AgentMenuSection::Formation);
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.agent_menu.is_none());
 
@@ -466,7 +467,7 @@ fn thinking_command_prefilters_without_mutating_until_enter() {
     assert_eq!(app.agent_menu_search.as_deref(), Some("high"));
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("medium"));
     let deck = render_app_text(&mut app, 144, 48);
-    assert!(deck.contains("Brain Route · THINK:high · /high"), "{deck}");
+    assert!(deck.contains("INTELLIGENCE  /high"), "{deck}");
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("high"));
     assert!(app.agent_menu.is_none());
@@ -496,17 +497,14 @@ fn thinking_deck_disables_rows_if_its_route_goes_offline() {
     app.bag.set_route_available_for_test(0, 0, false);
 
     let deck = render_app_text(&mut app, 144, 48);
+    assert!(deck.contains("INTELLIGENCE · OFFLINE"), "{deck}");
     assert!(
-        deck.contains("openai ▸ gpt-5.6-sol · OFFLINE · selection locked"),
-        "{deck}"
-    );
-    assert!(
-        app.agent_menu_hits.iter().all(|(_, action)| matches!(
+        app.agent_menu_hits.iter().all(|(_, action)| !matches!(
             action,
-            crate::ui::agent_panel::controls::AgentMenuAction::ToggleDetails
-                | crate::ui::agent_panel::controls::AgentMenuAction::ToggleUnavailable
+            crate::ui::agent_panel::controls::AgentMenuAction::SelectEffort { .. }
+                | crate::ui::agent_panel::controls::AgentMenuAction::SelectRoute { .. }
         )),
-        "offline effort rows must not retain mouse actions"
+        "offline effort rows must not retain route/effort mouse actions"
     );
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("medium"));
@@ -538,25 +536,17 @@ fn header_dropdowns_and_f9_f10_open_route_decks_without_keymap_collisions() {
     let mut app = seed_preview_app();
     app.bag = Bag::for_reasoning_render_test();
     let wide = render_app_text(&mut app, 200, 48);
-    assert!(wide.contains("[MODEL:gpt-5.6-sol ▾]"), "{wide}");
-    assert!(wide.contains("[THINK:medium ▾]"), "{wide}");
+    assert!(wide.contains("◈ gpt-5.6-sol ▾"), "{wide}");
     assert!(!wide.contains("ENTER >> SEND"), "{wide}");
 
     let collapsed = render_app_text(&mut app, 60, 20);
-    assert!(collapsed.contains("[MODEL:gpt-5.6-sol ▾]"), "{collapsed}");
-    assert!(collapsed.contains("[THINK:medium ▾]"), "{collapsed}");
+    assert!(collapsed.contains("◈ gpt-5.6-sol ▾"), "{collapsed}");
     let collapsed_model = app
         .agent_buttons
         .iter()
         .find(|(_, button)| *button == AgentButton::Model)
         .map(|(area, _)| *area)
         .expect("collapsed header MODEL button");
-    let collapsed_think = app
-        .agent_buttons
-        .iter()
-        .find(|(_, button)| *button == AgentButton::ReasoningEffort)
-        .map(|(area, _)| *area)
-        .expect("collapsed header THINK button");
     app.on_mouse(mouse_ev(
         MouseEventKind::Down(MouseButton::Left),
         collapsed_model.x,
@@ -567,22 +557,15 @@ fn header_dropdowns_and_f9_f10_open_route_decks_without_keymap_collisions() {
         Some(AgentMenuKind::Model)
     );
     let deck = render_app_text(&mut app, 60, 20);
-    let toolbar = app.agent_control_area.expect("header toolbar anchor");
+    let header_bottom = app
+        .panel_frames
+        .get(crate::ui::panels::PanelKind::Header)
+        .map(|h| h.bottom())
+        .unwrap();
     let menu = app.agent_menu_area.expect("opened route deck");
-    assert_eq!(
-        menu.y,
-        toolbar.y + toolbar.height,
-        "the route deck should drop directly beneath the header button\n{deck}"
-    );
-    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    app.on_mouse(mouse_ev(
-        MouseEventKind::Down(MouseButton::Left),
-        collapsed_think.x,
-        collapsed_think.y,
-    ));
-    assert_eq!(
-        app.agent_menu.map(|menu| menu.kind),
-        Some(AgentMenuKind::Thinking)
+    assert!(
+        menu.y <= header_bottom,
+        "the Concept I2 popover anchors directly beneath the top bar\n{deck}"
     );
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
@@ -602,8 +585,7 @@ fn header_dropdowns_and_f9_f10_open_route_decks_without_keymap_collisions() {
     busy.bag = Bag::for_reasoning_render_test();
     busy.thinking = Some(Thinking::pending_for_test("openai"));
     let busy_rail = render_app_text(&mut busy, 60, 20);
-    assert!(busy_rail.contains("[RUN:gpt-5.6-sol]"), "{busy_rail}");
-    assert!(busy_rail.contains("[THINK:medium]"), "{busy_rail}");
+    assert!(busy_rail.contains("◈ gpt-5.6-sol]"), "{busy_rail}");
     assert!(
         busy.agent_buttons.iter().all(|(_, button)| !matches!(
             button,

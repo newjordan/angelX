@@ -576,8 +576,138 @@ fn hash_workspace_path(root: &Path, relative: &Path, hasher: &mut DefaultHasher)
     }
 }
 
+fn has_git_marker(root: &Path) -> bool {
+    let mut cur = Some(root);
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            return true;
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
+/// Fast bounded filesystem fingerprint for non-Git workspaces (e.g. Docker
+/// evaluation containers) so progress tracking and unproductive-streak /
+/// clock checkpoints accurately detect shell-driven file writes and builds
+/// without spawning failing `git` subprocesses on every hop.
+pub(crate) fn non_git_workspace_fingerprint(root: &Path) -> Option<u64> {
+    if workspace_is_home(root, std::env::var_os("HOME").as_deref()) || !root.is_dir() {
+        return None;
+    }
+    const MAX_DEPTH: usize = 3;
+    const MAX_ENTRIES: usize = 512;
+    let mut entries: Vec<(String, u8, u64, i128)> = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = read_dir
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        children.sort();
+        for path in children {
+            if entries.len() >= MAX_ENTRIES {
+                break;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if matches!(
+                name,
+                ".git" | "node_modules" | "target" | ".venv" | "__pycache__" | ".cache" | ".lake"
+            ) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let kind = if meta.file_type().is_symlink() {
+                2
+            } else if meta.is_dir() {
+                1
+            } else {
+                0
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as i128);
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            entries.push((rel, kind, meta.len(), mtime));
+            if kind == 1 && depth < MAX_DEPTH {
+                stack.push((path, depth + 1));
+            }
+        }
+        if entries.len() >= MAX_ENTRIES {
+            break;
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = DefaultHasher::new();
+    "angel-non-git-workspace-v1".hash(&mut hasher);
+    entries.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+fn nested_git_workspace_fingerprint(root: &Path) -> Option<u64> {
+    if workspace_is_home(root, std::env::var_os("HOME").as_deref()) || !root.is_dir() {
+        return None;
+    }
+    const MAX_CHILD_REPOS: usize = 16;
+    let Ok(read_dir) = std::fs::read_dir(root) else {
+        return None;
+    };
+    let mut children: Vec<(String, PathBuf)> = read_dir
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() || !path.join(".git").exists() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            Some((name, path))
+        })
+        .collect();
+    if children.is_empty() {
+        return None;
+    }
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    children.truncate(MAX_CHILD_REPOS);
+    let mut child_hashes = Vec::new();
+    for (name, path) in children {
+        if let Some(fp) = workspace_fingerprint(&path) {
+            child_hashes.push((name, fp));
+        }
+    }
+    if child_hashes.is_empty() {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    "angel-nested-git-workspace-v1".hash(&mut hasher);
+    child_hashes.hash(&mut hasher);
+    if let Some(outer) = non_git_workspace_fingerprint(root) {
+        outer.hash(&mut hasher);
+    }
+    Some(hasher.finish())
+}
+
+pub(crate) fn workspace_activity_fingerprint(root: &Path) -> Option<u64> {
+    workspace_fingerprint(root)
+        .or_else(|| nested_git_workspace_fingerprint(root))
+        .or_else(|| non_git_workspace_fingerprint(root))
+}
+
 pub(crate) fn workspace_fingerprint(root: &Path) -> Option<u64> {
-    if workspace_is_home(root, std::env::var_os("HOME").as_deref()) {
+    if workspace_is_home(root, std::env::var_os("HOME").as_deref()) || !has_git_marker(root) {
         return None;
     }
     let deadline = Instant::now() + Duration::from_secs(5);

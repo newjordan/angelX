@@ -1,6 +1,6 @@
 [package]
 name = "angelX-cockpit"
-version = "0.2.9"
+version = "0.2.10"
 edition = "2024"
 resolver = "3"
 rust-version = "1.95"
@@ -11,8 +11,8 @@ publish = false
 autotests = false
 
 [features]
-default = ["scryglass-video", "glass", "delve"]
-delve = ["dep:angel-delve", "dep:angel-realm-host", "dep:angel-delve-cart"]
+default = ["scryglass-video", "glass"]
+delve = ["dep:angel-delve", "dep:angel-realm-host", "dep:angel-delve-cart", "dep:angel-web-bundle"]
 scryglass-video = ["dotmax/video-playback"]
 glass = ["dep:angel-glass", "angel-glass/remote", "angel-plug/glass", "angel-delve-cart?/glass", "dep:angel-face"]
 
@@ -74,7 +74,7 @@ codegen-units = 1024
 opt-level = 1
 
 [dependencies]
-angel-web-bundle = { path = "web-bundle" }
+angel-web-bundle = { path = "web-bundle", optional = true }
 angel-native = { path = "native" }
 angel-live = { path = "../crates/live", features = ["v8"] }
 angel-net = { path = "../crates/net" }
@@ -113,7 +113,6 @@ unicode-width = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
 syntect = { version = "5", default-features = false, features = ["parsing", "regex-onig", "default-syntaxes", "default-themes"] }
 angel-code-mode = { path = "code-mode" }
-terrain-forge = "0.7.0"
 unicode-segmentation = "=1.13.3"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

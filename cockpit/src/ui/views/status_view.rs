@@ -278,7 +278,7 @@ fn placeholder_line(text: &str, inner_width: usize) -> Line<'static> {
     // cannot under-fill the row before pad rewrites residual cells.
     Line::from(Span::styled(
         pad_composer_row(text, inner_width),
-        HUD_DIM_STYLE,
+        Style::new().fg(crate::ui::hud::theme_dim_fg()),
     ))
 }
 
@@ -613,7 +613,7 @@ fn dotmax_meter_bar(progress: f32, width: usize) -> String {
     let width = width.max(1);
     let mut grid = match BrailleGrid::new(width, 1) {
         Ok(g) => g,
-        Err(_) => return "░".repeat(width),
+        Err(_) => return "·".repeat(width),
     };
     let filled = (progress.clamp(0.0, 1.0) * (width * 2) as f32).round() as usize;
     for x in 0..filled.min(width * 2) {
@@ -625,7 +625,7 @@ fn dotmax_meter_bar(progress: f32, width: usize) -> String {
         .map(|x| {
             let ch = grid.get_char(x, 0);
             if ch == '\u{2800}' || ch == ' ' {
-                '░'
+                '·'
             } else {
                 ch
             }

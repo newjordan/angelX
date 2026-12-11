@@ -2501,11 +2501,19 @@ fn an_openai_seat_stands_on_its_vendor_autonomy_page() {
     let sol = club_for("gpt-6.1-sol");
     let body = sol.build_request(&hop1, tools);
     let instructions = body["instructions"].as_str().unwrap();
-    assert_eq!(
-        instructions,
-        format!(
-            "You are angel.\n\n⡞⠙⠓\n\n{LEAD}\n⡞⠙⠓ Do not settle for a partial or \"helpful enough\" solution that does not fully satisfy the user's task to save time, effort or tokens."
-        )
+    assert!(
+        instructions.starts_with("You are angel.\n\n⡞⠙⠓\n\nEmit no prose between tool calls;"),
+        "{instructions}"
+    );
+    assert!(
+        instructions.contains("Before answering, independently verify the actual deliverables written to disk"),
+        "{instructions}"
+    );
+    assert!(
+        instructions.ends_with(&format!(
+            "\n\n{LEAD}\n⡞⠙⠓ Do not settle for a partial or \"helpful enough\" solution that does not fully satisfy the user's task to save time, effort or tokens."
+        )),
+        "{instructions}"
     );
     let later = sol.build_request(&hop2, tools);
     assert_eq!(later["instructions"], body["instructions"]);

@@ -12,13 +12,13 @@ fn restart_restores_exact_nonpreset_caps_until_operator_changes_them() {
     dialog.restore_settings(saved);
     assert_eq!(dialog.settings(), saved);
     dialog.apply(LoopDialogAction::SelectBudget(1));
-    assert_eq!(dialog.settings().token_budget, 1_000_000);
+    assert_eq!(dialog.settings().token_budget, 10_000_000);
     assert_eq!(dialog.settings().max_iters, 17);
     assert_eq!(dialog.settings().deadline_secs, 1234);
     dialog.apply(LoopDialogAction::SelectBudget(BUDGETS.len()));
     assert_eq!(dialog.settings(), saved, "custom choice remains selectable");
     dialog.adjust(true);
-    assert_eq!(dialog.settings().token_budget, 250_000);
+    assert_eq!(dialog.settings().token_budget, 1_000_000);
     dialog.adjust(false);
     assert_eq!(dialog.settings(), saved);
     dialog.apply(LoopDialogAction::SelectIterations(ITERATIONS.len() - 1));
@@ -56,14 +56,14 @@ fn settings_map_selected_choices_to_loop_limits() {
         }
     );
     d.apply(LoopDialogAction::SelectDuration(4));
-    d.apply(LoopDialogAction::SelectIterations(3));
+    d.apply(LoopDialogAction::SelectIterations(4));
     d.apply(LoopDialogAction::SelectBudget(0));
     assert_eq!(
         d.settings(),
         LoopLaunchSettings {
             deadline_secs: 0,
             max_iters: 0,
-            token_budget: 250_000,
+            token_budget: 1_000_000,
             podrace: false,
         }
     );
@@ -75,13 +75,13 @@ fn workshop_endless_clears_prior_time_and_token_choices() {
         let mut dialog = LoopLaunchDialog::new("ship", 0, false);
         dialog.apply(LoopDialogAction::SelectDuration(1));
         dialog.apply(LoopDialogAction::SelectBudget(0));
-        dialog.apply(LoopDialogAction::SelectIterations(2));
+        dialog.apply(LoopDialogAction::SelectIterations(3));
         assert_eq!(dialog.settings().deadline_secs, 3600);
-        assert_eq!(dialog.settings().token_budget, 250_000);
+        assert_eq!(dialog.settings().token_budget, 1_000_000);
         if keyboard {
             dialog.adjust(true);
         } else {
-            dialog.apply(LoopDialogAction::SelectIterations(3));
+            dialog.apply(LoopDialogAction::SelectIterations(4));
         }
         let settings = dialog.settings();
         assert_eq!(
@@ -118,7 +118,7 @@ fn focus_keeps_the_original_cycle_and_adjusts_the_picker_in_hand() {
     d.focus_next();
     assert_eq!(d.focus, LoopDialogFocus::Iterations);
     d.adjust(false);
-    assert_eq!(d.settings().max_iters, 100);
+    assert_eq!(d.settings().max_iters, 250);
     d.focus_next();
     assert_eq!(d.focus, LoopDialogFocus::Budget);
     d.focus_next();
@@ -133,14 +133,14 @@ fn focus_keeps_the_original_cycle_and_adjusts_the_picker_in_hand() {
 
 #[test]
 fn every_picker_choice_reaches_the_settings_it_always_did() {
-    let laps = [5, 25, 100, 0];
-    let clocks = [15 * 60, 60 * 60, 4 * 60 * 60, 5 * 24 * 60 * 60, 0];
-    let fuels = [250_000, 1_000_000, 2_000_000, 0];
+    let laps = [5, 25, 100, 250, 0];
+    let clocks = [15 * 60, 60 * 60, 4 * 60 * 60, 24 * 60 * 60, 0];
+    let fuels = [1_000_000, 10_000_000, 50_000_000, 250_000_000, 0];
     let d = LoopLaunchDialog::new("ship", 0, false);
     let [lap, clock, fuel] = d.pickers();
-    assert_eq!(lap.choices, ["5", "25", "100", "∞", "custom"]);
-    assert_eq!(clock.choices, ["15m", "1h", "4h", "5d", "∞"]);
-    assert_eq!(fuel.choices, ["250K", "1M", "2M", "∞"]);
+    assert_eq!(lap.choices, ["5", "25", "100", "250", "∞", "custom"]);
+    assert_eq!(clock.choices, ["15m", "1h", "4h", "24h", "∞"]);
+    assert_eq!(fuel.choices, ["1M", "10M", "50M", "250M", "∞"]);
     assert_eq!(
         (
             lap.value.as_str(),
@@ -165,7 +165,7 @@ fn every_picker_choice_reaches_the_settings_it_always_did() {
         assert_eq!(d.settings().token_budget, want, "fuel {i}");
     }
     let mut d = LoopLaunchDialog::new("ship", 0, false);
-    d.apply((lap.action)(4));
+    d.apply((lap.action)(5));
     assert!(d.custom_entry_active());
     assert_eq!(d.pickers()[0].value, "▏");
 }
@@ -212,7 +212,7 @@ fn restored_custom_caps_show_as_short_marks() {
         ("17", "6h", "1234567")
     );
     assert_eq!(clock.choices.last().map(String::as_str), Some("6h"));
-    assert_eq!(fuel.selected, 4, "the custom cap is the chosen one");
+    assert_eq!(fuel.selected, 5, "the custom cap is the chosen one");
     d.restore_settings(LoopLaunchSettings {
         deadline_secs: 1234,
         max_iters: 0,
@@ -230,7 +230,7 @@ fn custom_length_takes_an_exact_round_count_the_presets_do_not_offer() {
     assert_eq!(LoopLaunchDialog::custom_length_slot(), ITERATIONS.len());
     d.focus_next();
     d.adjust(false);
-    assert_eq!(d.settings().max_iters, 100);
+    assert_eq!(d.settings().max_iters, 250);
     d.adjust(true);
     assert_eq!(d.settings().max_iters, 0);
     d.adjust(true);

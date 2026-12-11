@@ -11,7 +11,11 @@ const MAX_INK: u8 = 190;
 const MAX_WIDTH: u32 = 2048;
 const MAX_HEIGHT: u32 = 1536;
 const MAX_PIXELS: u64 = 2_000_000;
+const GLASS_MAX_WIDTH: u32 = 3840;
+const GLASS_MAX_HEIGHT: u32 = 2160;
+const GLASS_MAX_PIXELS: u64 = 4_500_000;
 const MIN_PITCH: u16 = 2;
+const GLASS_MIN_PITCH: u16 = 1;
 const MAX_PITCH: u16 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +44,43 @@ impl DotGeometry {
         let width = u32::from(columns).checked_mul(u32::from(cell_pixels.0))?;
         let height = u32::from(rows).checked_mul(u32::from(cell_pixels.1))?;
         if !canvas_bounds_ok(width, height) {
+            return None;
+        }
+        let cell_w = pitch.checked_mul(2)?;
+        let cell_h = pitch.checked_mul(4)?;
+        let grid_width = usize::try_from(width / cell_w).ok()?;
+        let grid_height = usize::try_from(height / cell_h).ok()?;
+        if grid_width == 0 || grid_height == 0 {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            grid_width,
+            grid_height,
+            pitch,
+        })
+    }
+
+    /// High-resolution native-pixel geometry for the `angel-glass` GPU window:
+    /// unlocks 1:1 native display pixel pitch (`pitch = 1`) and HiDPI bounds up
+    /// to 4K while keeping terminal Kitty transport limits untouched in [`Self::new`].
+    pub(crate) fn new_for_glass(
+        columns: u16,
+        rows: u16,
+        cell_pixels: (u16, u16),
+        pitch: u16,
+    ) -> Option<Self> {
+        if columns == 0 || rows == 0 || cell_pixels.0 == 0 || cell_pixels.1 == 0 {
+            return None;
+        }
+        if !(GLASS_MIN_PITCH..=MAX_PITCH).contains(&pitch) {
+            return None;
+        }
+        let pitch = u32::from(pitch);
+        let width = u32::from(columns).checked_mul(u32::from(cell_pixels.0))?;
+        let height = u32::from(rows).checked_mul(u32::from(cell_pixels.1))?;
+        if !glass_canvas_bounds_ok(width, height) {
             return None;
         }
         let cell_w = pitch.checked_mul(2)?;
@@ -119,13 +160,13 @@ impl DotGeometry {
     }
 
     fn geometry_ok(&self) -> bool {
-        if self.pitch < u32::from(MIN_PITCH) || self.pitch > u32::from(MAX_PITCH) {
+        if self.pitch < u32::from(GLASS_MIN_PITCH) || self.pitch > u32::from(MAX_PITCH) {
             return false;
         }
         if self.grid_width == 0 || self.grid_height == 0 {
             return false;
         }
-        canvas_bounds_ok(self.width, self.height)
+        glass_canvas_bounds_ok(self.width, self.height)
     }
 
     fn origin(&self) -> Option<(u32, u32)> {
@@ -150,6 +191,14 @@ fn canvas_bounds_ok(width: u32, height: u32) -> bool {
         && width <= MAX_WIDTH
         && height <= MAX_HEIGHT
         && u64::from(width).saturating_mul(u64::from(height)) <= MAX_PIXELS
+}
+
+fn glass_canvas_bounds_ok(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && width <= GLASS_MAX_WIDTH
+        && height <= GLASS_MAX_HEIGHT
+        && u64::from(width).saturating_mul(u64::from(height)) <= GLASS_MAX_PIXELS
 }
 
 fn clamp_ink([r, g, b]: [u8; 3]) -> [u8; 4] {

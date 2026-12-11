@@ -47,6 +47,15 @@ impl ResponseReplay {
         })
     }
 
+    pub(crate) fn has_reasoning(&self) -> bool {
+        self.items.iter().any(|item| {
+            item["type"] == "reasoning"
+                && item["encrypted_content"]
+                    .as_str()
+                    .is_some_and(|value| !value.is_empty())
+        })
+    }
+
     pub(super) fn new(
         route: &str,
         prefix: &[ChatMsg],

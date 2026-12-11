@@ -428,7 +428,7 @@ fn typed_control_operation_cells_and_semantics_share_one_cached_frame() {
         .filter_map(|cell| cell["symbol"].as_str())
         .collect::<String>();
     assert!(
-        visible_text.contains("Brain Route · MODEL"),
+        visible_text.contains("MODEL") && visible_text.contains("INTELLIGENCE"),
         "{visible_text}"
     );
 }

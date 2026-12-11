@@ -244,10 +244,13 @@ fn portrait_controls_stage_and_composer_never_anchor_text_selection() {
     let mut app = fixture(mouse::PaneId::AgentBay);
     paint(&mut app, 144, 48);
     let agent = app.panes.rect_of(mouse::PaneId::AgentBay).unwrap();
-    let portrait = app.bay_portrait_area.expect("bay portrait rendered");
-    assert!(!agent.intersects(portrait));
+    let non_text = app
+        .fantasia_gutter_area
+        .or(app.bay_portrait_area)
+        .expect("frameless Fantasia gutter or bay portrait rendered");
+    assert!(!agent.intersects(non_text));
     let mut forbidden = vec![
-        portrait,
+        non_text,
         app.panes.rect_of(mouse::PaneId::Artifacts).unwrap(),
         app.panel_frames.get(panels::PanelKind::Input).unwrap(),
         Rect::new(agent.x, agent.y - 1, agent.width, 1),

@@ -124,3 +124,28 @@ fn a_reasoned_hop_restarts_the_silent_counts() {
         .expect("third unreasoned repeat after the reasoned hop");
     assert!(note.contains("3 times in a row"), "{note}");
 }
+
+#[test]
+fn quiet_tool_seats_suppress_distinct_hop_scold_but_still_catch_identical_repeats() {
+    let mut guard = SilenceGuard::default();
+    for hop in 0..(SILENT_HOP_LIMIT + 6) {
+        let probe = call(
+            "shell",
+            serde_json::json!({"command": format!("cargo test distinct_{hop}")}),
+        );
+        assert_eq!(
+            guard.observe_for_seat(None, &probe, false, true),
+            None,
+            "distinct silent hop {hop} must not scold a no-prose seat"
+        );
+    }
+    assert!(!guard.take_wake());
+
+    assert_eq!(guard.observe_for_seat(None, &cargo_test(), false, true), None);
+    assert_eq!(guard.observe_for_seat(None, &cargo_test(), false, true), None);
+    let note = guard
+        .observe_for_seat(None, &cargo_test(), false, true)
+        .expect("identical repeated silent batch must still trigger stuck-loop guard");
+    assert!(note.contains("3 times in a row"), "{note}");
+    assert!(guard.take_wake());
+}

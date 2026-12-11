@@ -249,9 +249,22 @@ impl Land {
         glade_of(x, y).and_then(|g| self.vitality.get(g).copied()).unwrap_or(REST)
     }
 
+    /// What land no one has ever worked reads: the blank-slate realm starts
+    /// with an empty grid, and that virgin country is `UNTOUCHED`, so the
+    /// living land (`render::overworld::ambient::dressing`) blooms in full
+    /// on it and thins only where something has really been built or felled.
+    /// The old realm's resting land is `REST`.
+    pub fn resting() -> u16 {
+        if crate::world::plan::tabula() {
+            UNTOUCHED
+        } else {
+            REST
+        }
+    }
+
     pub fn smooth(&self, x: i32, y: i32) -> u16 {
         if self.vitality.is_empty() {
-            return REST;
+            return Self::resting();
         }
         let (fx, fy) = ((x as f32 + 0.5) / GLADE as f32 - 0.5, (y as f32 + 0.5) / GLADE as f32 - 0.5);
         let (gx, gy) = (fx.floor() as i32, fy.floor() as i32);

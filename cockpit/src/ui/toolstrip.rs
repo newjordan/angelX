@@ -72,6 +72,7 @@ pub(crate) struct ToolStripSnapshot {
     pub(crate) verifier_failures: Vec<(String, String)>,
     pub(crate) verifier_failure_details: Vec<VerifierFailure>,
     pub(crate) measurement_results: Vec<MeasurementResult>,
+    pub(crate) dry_run_submissions: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -130,9 +131,54 @@ pub(crate) struct ToolStrip {
     warp_last_tick: Cell<Option<Instant>>,
     ambience: RefCell<ambient::Ambient>,
     ledger_open: bool,
+    last_turn: Option<CompletedTurnPill>,
+}
+
+pub(crate) struct CompletedTurnPill {
+    entries: Vec<ToolEntry>,
+    headline: String,
+    state: ToolState,
 }
 
 impl ToolStrip {
+    /// Default empty tool strip, or when `ANGEL_SHOWCASE_TOOL_PILL=1` is set for
+    /// headless visual verification, seeded with a realistic completed green pill.
+    pub(crate) fn for_session() -> Self {
+        let mut strip = Self::default();
+        if std::env::var("ANGEL_SHOWCASE_TOOL_PILL")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        {
+            let calls = [
+                ("s1", "read_file", "crates/gpu/src/glass.wgsl"),
+                ("s2", "edit_file", "cockpit/src/ui/orrery.rs"),
+                ("s3", "edit_file", "cockpit/src/ui/views/settings_view.rs"),
+                ("s4", "shell", "cargo test --features glass --bin angel"),
+            ];
+            for (id, name, args) in calls {
+                let tid = ToolEventId(id.to_string());
+                strip.call_event(tid.clone(), name, args);
+                strip.result_event(
+                    &tid,
+                    name,
+                    "ok",
+                    ToolOutcome {
+                        execution: ExecutionOutcome::Succeeded,
+                        verification: if name == "shell" {
+                            VerificationOutcome::Passed
+                        } else {
+                            VerificationOutcome::NotApplicable
+                        },
+                    },
+                );
+            }
+            let _ = strip.take_summary();
+            if let Some(pill) = strip.last_turn.as_mut() {
+                pill.headline = "cargo test · 4 tools · 4.2s".to_string();
+            }
+        }
+        strip
+    }
+
     pub(crate) fn begin_turn(&mut self) {
         self.entries.clear();
         self.started = None;
@@ -253,6 +299,7 @@ impl ToolStrip {
             self.diagnostics = self.diagnostics.saturating_add(1);
             return;
         }
+        self.last_turn = None;
         if self.started.is_none() {
             self.started = Some(Instant::now());
         }
@@ -468,81 +515,52 @@ impl ToolStrip {
         }
     }
 
-    pub(crate) fn ledger_rows(&self, width: usize, rows: usize) -> Vec<LedgerRow> {
-        let rows = rows.min(self.ledger_height());
-        if rows == 0 || width == 0 {
-            return Vec::new();
-        }
-        let total = self.entries.len();
-        let folded = if total > rows && rows > 1 {
-            total - (rows - 1)
+    pub(crate) fn has_completed_pill(&self) -> bool {
+        self.entries.is_empty() && self.last_turn.is_some()
+    }
+
+    pub(crate) fn completed_pill(&self) -> Option<(&str, ToolState, usize)> {
+        self.last_turn
+            .as_ref()
+            .map(|pill| (pill.headline.as_str(), pill.state, pill.entries.len()))
+    }
+
+    pub(crate) fn completed_ledger_height(&self) -> usize {
+        if self.ledger_open {
+            self.last_turn
+                .as_ref()
+                .map_or(0, |pill| pill.entries.len().min(LEDGER_ROWS))
         } else {
-            total.saturating_sub(rows)
+            0
+        }
+    }
+
+    pub(crate) fn completed_ledger_rows(&self, width: usize, rows: usize) -> Vec<LedgerRow> {
+        let Some(pill) = self.last_turn.as_ref() else {
+            return Vec::new();
         };
-        let mut out = Vec::with_capacity(rows);
-        if folded > 0 && rows > 1 {
-            out.push(LedgerRow {
-                branch: "├ ",
-                state: None,
-                mark: "",
-                call: format!("⋯ {folded} earlier"),
-                args: String::new(),
-                padding: 0,
-                note: String::new(),
-                age: String::new(),
-            });
+        format_ledger_rows(&pill.entries, width, rows.min(self.completed_ledger_height()))
+    }
+
+    pub(crate) fn live_state(&self) -> ToolState {
+        if let Some(entry) = self.current() {
+            entry_state(entry)
+        } else {
+            ToolState::Passed
         }
-        let shown = &self.entries[total - (rows - out.len())..];
-        let name_col = shown
-            .iter()
-            .map(|entry| UnicodeWidthStr::width(entry.name.as_str()))
-            .max()
-            .unwrap_or(0)
-            .min(LEDGER_NAME_COLS);
-        for (index, entry) in shown.iter().enumerate() {
-            let state = entry_state(entry);
-            let age = ledger_age(
-                entry
-                    .elapsed_ms
-                    .unwrap_or_else(|| entry.started.elapsed().as_millis() as u64),
-            );
-            let note = failure_note(entry)
-                .map(|note| format!("{note} "))
-                .unwrap_or_default();
-            let room = width.saturating_sub(
-                4 + 1
-                    + UnicodeWidthStr::width(note.as_str())
-                    + UnicodeWidthStr::width(age.as_str()),
-            );
-            let call = ellipsize(&entry.name, room.min(name_col));
-            let gap = name_col.saturating_sub(UnicodeWidthStr::width(call.as_str())) + 2;
-            let args_room = room.saturating_sub(UnicodeWidthStr::width(call.as_str()) + gap);
-            let args = if entry.args.is_empty() || args_room < 2 {
-                String::new()
-            } else {
-                format!("{}{}", " ".repeat(gap), ellipsize(&entry.args, args_room))
-            };
-            let used = 4
-                + UnicodeWidthStr::width(call.as_str())
-                + UnicodeWidthStr::width(args.as_str())
-                + UnicodeWidthStr::width(note.as_str())
-                + UnicodeWidthStr::width(age.as_str());
-            out.push(LedgerRow {
-                branch: if index + 1 == shown.len() {
-                    "└ "
-                } else {
-                    "├ "
-                },
-                state: Some(state),
-                mark: state_mark(state),
-                call,
-                args,
-                padding: width.saturating_sub(used),
-                note,
-                age,
-            });
+    }
+
+    pub(crate) const fn pill_tone(state: ToolState) -> u8 {
+        match state {
+            ToolState::Running => 1,
+            ToolState::Passed => 2,
+            ToolState::Failed => 3,
+            ToolState::NotStarted | ToolState::Inconclusive => 4,
         }
-        out
+    }
+
+    pub(crate) fn ledger_rows(&self, width: usize, rows: usize) -> Vec<LedgerRow> {
+        format_ledger_rows(&self.entries, width, rows.min(self.ledger_height()))
     }
 
     pub(crate) fn elapsed_secs(&self) -> u64 {
@@ -628,6 +646,22 @@ impl ToolStrip {
                     Some((action, entry.err_tail.clone()))
                 })
                 .collect(),
+            dry_run_submissions: self
+                .entries
+                .iter()
+                .filter(|entry| {
+                    entry.done
+                        && !entry.err
+                        && entry.execution == ExecutionOutcome::Succeeded
+                        && entry.verifier_failure.is_none()
+                })
+                .filter(|entry| {
+                    let name_key = entry.name.trim().to_ascii_lowercase();
+                    !name_key.contains("proc_run")
+                        && runs_commands(&name_key)
+                        && shell_dry_run_submission_segment(entry.args.trim()).is_some()
+                })
+                .count(),
         }
     }
 
@@ -733,9 +767,136 @@ impl ToolStrip {
                 note_tally_text(self.notes, &self.note_prefixes)
             ));
         }
+        let elapsed_ms = self
+            .started
+            .map(|s| s.elapsed().as_millis() as u64)
+            .unwrap_or_else(|| {
+                self.entries
+                    .iter()
+                    .map(|e| e.elapsed_ms.unwrap_or(0))
+                    .sum()
+            });
+        let elapsed_str = format_pill_elapsed(elapsed_ms);
+        let verifier_entry = self
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| entry.verifier.is_some());
+        let pill_state = if errs > 0 {
+            ToolState::Failed
+        } else if verifier_entry.is_some_and(|v| v.inconclusive) {
+            ToolState::Inconclusive
+        } else if not_started > 0 {
+            ToolState::NotStarted
+        } else {
+            ToolState::Passed
+        };
+        let headline = if let Some(v) = verifier_entry {
+            let vlabel = v.verifier.unwrap_or(v.name.as_str());
+            if total == 1 {
+                format!("{vlabel} · {elapsed_str}")
+            } else {
+                format!("{vlabel} · {total} tools · {elapsed_str}")
+            }
+        } else if total == 1 {
+            format!("{} · {elapsed_str}", self.entries[0].name)
+        } else {
+            format!("{total} tools · {elapsed_str}")
+        };
+        let archived = std::mem::take(&mut self.entries);
         self.begin_turn();
+        self.ledger_open = false;
+        self.last_turn = Some(CompletedTurnPill {
+            entries: archived,
+            headline,
+            state: pill_state,
+        });
         Some(out)
     }
+}
+
+fn format_pill_elapsed(ms: u64) -> String {
+    if ms < 60_000 {
+        format!("{}.{}s", ms / 1000, (ms % 1000) / 100)
+    } else {
+        format_age_secs(ms / 1000)
+    }
+}
+
+fn format_ledger_rows(entries: &[ToolEntry], width: usize, rows: usize) -> Vec<LedgerRow> {
+    if rows == 0 || width == 0 || entries.is_empty() {
+        return Vec::new();
+    }
+    let total = entries.len();
+    let folded = if total > rows && rows > 1 {
+        total - (rows - 1)
+    } else {
+        total.saturating_sub(rows)
+    };
+    let mut out = Vec::with_capacity(rows);
+    if folded > 0 && rows > 1 {
+        out.push(LedgerRow {
+            branch: "├ ",
+            state: None,
+            mark: "",
+            call: format!("⋯ {folded} earlier"),
+            args: String::new(),
+            padding: 0,
+            note: String::new(),
+            age: String::new(),
+        });
+    }
+    let shown = &entries[total - (rows - out.len())..];
+    let name_col = shown
+        .iter()
+        .map(|entry| UnicodeWidthStr::width(entry.name.as_str()))
+        .max()
+        .unwrap_or(0)
+        .min(LEDGER_NAME_COLS);
+    for (index, entry) in shown.iter().enumerate() {
+        let state = entry_state(entry);
+        let age = ledger_age(
+            entry
+                .elapsed_ms
+                .unwrap_or_else(|| entry.started.elapsed().as_millis() as u64),
+        );
+        let note = failure_note(entry)
+            .map(|note| format!("{note} "))
+            .unwrap_or_default();
+        let room = width.saturating_sub(
+            4 + 1
+                + UnicodeWidthStr::width(note.as_str())
+                + UnicodeWidthStr::width(age.as_str()),
+        );
+        let call = ellipsize(&entry.name, room.min(name_col));
+        let gap = name_col.saturating_sub(UnicodeWidthStr::width(call.as_str())) + 2;
+        let args_room = room.saturating_sub(UnicodeWidthStr::width(call.as_str()) + gap);
+        let args = if entry.args.is_empty() || args_room < 2 {
+            String::new()
+        } else {
+            format!("{}{}", " ".repeat(gap), ellipsize(&entry.args, args_room))
+        };
+        let used = 4
+            + UnicodeWidthStr::width(call.as_str())
+            + UnicodeWidthStr::width(args.as_str())
+            + UnicodeWidthStr::width(note.as_str())
+            + UnicodeWidthStr::width(age.as_str());
+        out.push(LedgerRow {
+            branch: if index + 1 == shown.len() {
+                "└ "
+            } else {
+                "├ "
+            },
+            state: Some(state),
+            mark: state_mark(state),
+            call,
+            args,
+            padding: width.saturating_sub(used),
+            note,
+            age,
+        });
+    }
+    out
 }
 
 const LEDGER_ROWS: usize = 8;
@@ -1083,7 +1244,7 @@ fn outcome_action_fingerprint(name: &str, args: &str) -> Option<String> {
         .then(|| format!("outcome:{name_key}:{}", args_key.trim()))
 }
 
-const MEASUREMENT_WORDS: [&str; 7] = [
+const MEASUREMENT_WORDS: [&str; 11] = [
     "benchmark",
     "bench",
     "measure",
@@ -1091,6 +1252,10 @@ const MEASUREMENT_WORDS: [&str; 7] = [
     "validate",
     "baseline",
     "score",
+    "evaluate",
+    "replay",
+    "comparator",
+    "leanchecker",
 ];
 
 const READ_ONLY_PROGRAMS: [&str; 24] = [
@@ -1098,10 +1263,10 @@ const READ_ONLY_PROGRAMS: [&str; 24] = [
     "stat", "wc", "diff", "sed", "awk", "cp", "mv", "ln", "file", "tree", "bat", "git",
 ];
 
-const RUNNERS: [&str; 25] = [
+const RUNNERS: [&str; 26] = [
     "bash", "sh", "zsh", "python", "python3", "uv", "cargo", "npm", "npx", "node", "bun",
     "timeout", "nice", "env", "sudo", "time", "make", "just", "poetry", "pnpm", "yarn", "exec",
-    "nohup", "setsid", "stdbuf",
+    "nohup", "setsid", "stdbuf", "taskset",
 ];
 
 const MEASUREMENT_NAME_WORDS: [&str; 3] = ["ab", "abab", "abba"];
@@ -1228,29 +1393,82 @@ fn looks_like_program(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-' | '_' | '~' | '+'))
 }
 
+fn looks_like_timeout_duration(token: &str) -> bool {
+    let trimmed = token
+        .strip_suffix(['s', 'm', 'h', 'd'])
+        .unwrap_or(token);
+    !trimmed.is_empty()
+        && trimmed.bytes().any(|b| b.is_ascii_digit())
+        && trimmed.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+fn runner_takes_value_flag(runner: &str, flag: &str) -> bool {
+    match runner {
+        "timeout" => matches!(flag, "-k" | "--kill-after" | "-s" | "--signal"),
+        "nice" => matches!(flag, "-n" | "--adjustment"),
+        "time" => matches!(flag, "-f" | "--format" | "-o" | "--output"),
+        "taskset" => matches!(flag, "-c" | "--cpu-list"),
+        "env" => matches!(flag, "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"),
+        "stdbuf" => matches!(flag, "-i" | "-o" | "-e" | "--input" | "--output" | "--error"),
+        _ => false,
+    }
+}
+
 fn segment_program(segment: &str) -> Option<(String, Option<String>)> {
     let words = shell_words(segment);
     let mut tokens = words
         .iter()
         .map(String::as_str)
-        .filter(|token| !is_env_assignment(token));
+        .skip_while(|token| is_env_assignment(token));
     let mut program = tokens.next()?;
     if !looks_like_program(program) {
         return None;
     }
-    for _ in 0..4 {
-        if !RUNNERS.contains(&basename(program)) {
+    for _ in 0..6 {
+        let runner = basename(program);
+        if !RUNNERS.contains(&runner) {
             break;
         }
-        let shell = matches!(basename(program), "bash" | "sh" | "zsh");
-        let next = tokens.by_ref().find(|token| {
-            !(token.starts_with('-') || token.chars().all(|c| c.is_ascii_digit()))
-                || (shell && shell_noexec_flag(token))
-        });
-        match next {
-            Some(token) if shell && (shell_noexec_flag(token) || token == "noexec") => {
+        let shell = matches!(runner, "bash" | "sh" | "zsh");
+        let mut saw_taskset_mask = false;
+        let mut next = None;
+        while let Some(token) = tokens.next() {
+            if shell && (shell_noexec_flag(token) || token == "noexec") {
                 return None;
             }
+            if token == "--" {
+                continue;
+            }
+            if runner == "env" && is_env_assignment(token) {
+                continue;
+            }
+            if runner_takes_value_flag(runner, token) {
+                if runner == "taskset" {
+                    saw_taskset_mask = true;
+                }
+                tokens.next();
+                continue;
+            }
+            if token.starts_with('-') {
+                if runner == "taskset" && token.starts_with("--cpu-list=") {
+                    saw_taskset_mask = true;
+                }
+                continue;
+            }
+            if runner == "timeout" && looks_like_timeout_duration(token) {
+                continue;
+            }
+            if runner == "taskset" && !saw_taskset_mask {
+                saw_taskset_mask = true;
+                continue;
+            }
+            if token.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            next = Some(token);
+            break;
+        }
+        match next {
             Some(token) => program = token,
             None => break,
         }
@@ -1284,7 +1502,7 @@ fn segment_detaches(segment: &str) -> bool {
     let mut words = words
         .iter()
         .map(String::as_str)
-        .filter(|word| !is_env_assignment(word));
+        .skip_while(|word| is_env_assignment(word));
     let Some(mut program) = words.next() else {
         return false;
     };
@@ -1317,7 +1535,9 @@ fn segment_detaches(segment: &str) -> bool {
         let next = words.by_ref().find(|word| {
             waited |= *word == "--wait"
                 || (word.starts_with('-') && !word.starts_with("--") && word.contains('w'));
-            !(word.starts_with('-') || word.chars().all(|c| c.is_ascii_digit()))
+            !(word.starts_with('-')
+                || word.chars().all(|c| c.is_ascii_digit())
+                || (program_name == "env" && is_env_assignment(word)))
         });
         if program_name == "setsid" && !waited {
             return true;
@@ -1384,8 +1604,57 @@ fn carried_line(segment: &str) -> Option<String> {
     let mut words = words
         .iter()
         .map(String::as_str)
-        .filter(|word| !is_env_assignment(word));
-    match basename(words.next()?) {
+        .skip_while(|word| is_env_assignment(word));
+    let mut head = words.next()?;
+    // Peel outer wrappers (`timeout`, `nice`, `env`, `time`, `taskset`, etc.)
+    // before inspecting `ssh` / `bash -c` / `flock` so `timeout 600 ssh host '...'`
+    // unwraps into the remote command instead of stopping at `timeout`.
+    for _ in 0..4 {
+        let name = basename(head);
+        if matches!(name, "ssh" | "bash" | "sh" | "zsh" | "flock") || !RUNNERS.contains(&name) {
+            break;
+        }
+        let mut saw_taskset_mask = false;
+        let mut next = None;
+        while let Some(token) = words.next() {
+            if token == "--" {
+                continue;
+            }
+            if name == "env" && is_env_assignment(token) {
+                continue;
+            }
+            if runner_takes_value_flag(name, token) {
+                if name == "taskset" {
+                    saw_taskset_mask = true;
+                }
+                words.next();
+                continue;
+            }
+            if token.starts_with('-') {
+                if name == "taskset" && token.starts_with("--cpu-list=") {
+                    saw_taskset_mask = true;
+                }
+                continue;
+            }
+            if name == "timeout" && looks_like_timeout_duration(token) {
+                continue;
+            }
+            if name == "taskset" && !saw_taskset_mask {
+                saw_taskset_mask = true;
+                continue;
+            }
+            if token.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            next = Some(token);
+            break;
+        }
+        match next {
+            Some(token) => head = token,
+            None => return None,
+        }
+    }
+    match basename(head) {
         "ssh" => {
             while let Some(word) = words.next() {
                 if let Some(flag) = word.strip_prefix('-') {
@@ -1479,6 +1748,16 @@ fn shell_measurement_segment(args_key: &str) -> Option<String> {
                 return false;
             }
             MEASUREMENT_WORDS.iter().any(|word| program.contains(word))
+                || (program != "eval"
+                    && (program.starts_with("eval.")
+                        || program.contains("eval_")
+                        || program.contains("_eval")
+                        || program.contains("-eval")
+                        || program.contains("eval-")))
+                || (program == "run.py"
+                    && shell_words(segment)
+                        .iter()
+                        .any(|token| token == "--mode" || token.starts_with("--mode=")))
                 || program
                     .split(|c: char| !c.is_ascii_alphanumeric())
                     .any(|word| MEASUREMENT_NAME_WORDS.contains(&word))
@@ -1518,6 +1797,27 @@ fn shell_submission_segment(args_key: &str) -> Option<String> {
             .split_whitespace()
             .any(|token| matches!(token, "--help" | "-h" | "help" | "--dry-run"))
         {
+            return false;
+        }
+        segment_program(segment).is_some_and(|(program, operand)| {
+            !READ_ONLY_PROGRAMS.contains(&program.as_str())
+                && (program.contains("submit") || operand.as_deref() == Some("submit"))
+        })
+    })
+}
+
+fn shell_dry_run_submission_segment(args_key: &str) -> Option<String> {
+    qualifying_segment(args_key, CARRY_DEPTH, &|segment| {
+        let mut saw_dry_run = false;
+        for token in segment.split_whitespace() {
+            if matches!(token, "--help" | "-h" | "help") {
+                return false;
+            }
+            if token == "--dry-run" {
+                saw_dry_run = true;
+            }
+        }
+        if !saw_dry_run {
             return false;
         }
         segment_program(segment).is_some_and(|(program, operand)| {
@@ -2125,6 +2425,205 @@ impl ProgressStyle for AgentRendezvous {
     }
 }
 
+pub(crate) struct QuantumLoom;
+
+impl ProgressStyle for QuantumLoom {
+    fn name(&self) -> &str {
+        "quantum-loom"
+    }
+    fn theme(&self) -> &str {
+        "cockpit"
+    }
+    fn describe(&self) -> &str {
+        "Dual counter-propagating harmonic braille waves with constructive interference nodes"
+    }
+    fn render(&self, grid: &mut BrailleGrid, ctx: &BarContext) -> Result<(), DotmaxError> {
+        let (w, h) = draw::dot_dims(grid);
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let mid = (h as f32 - 1.0) / 2.0;
+        let amp = (h as f32 * 0.42).max(1.0);
+        let energy = ctx.progress.clamp(0.25, 1.0);
+        let speed = 3.2 + energy * 2.4;
+
+        for x in 0..w {
+            let xf = x as f32;
+            let wave_a = (xf * 0.19 - ctx.time * speed).sin();
+            let wave_b = (xf * 0.31 + ctx.time * (speed * 0.65)).cos();
+            let y_a = (mid + amp * wave_a).round() as i32;
+            let y_b = (mid + amp * 0.72 * wave_b).round() as i32;
+            draw::dot_i(grid, x as i32, y_a.clamp(0, h as i32 - 1));
+            if x % 2 == 0 || (wave_a - wave_b).abs() < 0.35 {
+                draw::dot_i(grid, x as i32, y_b.clamp(0, h as i32 - 1));
+            }
+            // Bright interference node when both waves cross in phase
+            if (wave_a + wave_b).abs() > 1.55 {
+                let y_mid = ((y_a + y_b) / 2).clamp(0, h as i32 - 1);
+                draw::dot_i(grid, x as i32, y_mid);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct StreakSurge;
+
+impl ProgressStyle for StreakSurge {
+    fn name(&self) -> &str {
+        "streak-surge"
+    }
+    fn theme(&self) -> &str {
+        "cockpit"
+    }
+    fn describe(&self) -> &str {
+        "Velocity-scaled phosphor wave with twin racing comet packets driven by momentum streak"
+    }
+    fn render(&self, grid: &mut BrailleGrid, ctx: &BarContext) -> Result<(), DotmaxError> {
+        let (w, h) = draw::dot_dims(grid);
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let mid = (h as f32 - 1.0) / 2.0;
+        let intensity = ctx.progress.clamp(0.15, 1.0);
+        let amp = (h as f32 * (0.30 + 0.16 * intensity)).max(1.0);
+        let freq = 0.16 + 0.08 * intensity;
+        let speed = 4.2 + 5.0 * intensity;
+
+        for x in 0..w {
+            let phase = x as f32 * freq - ctx.time * speed;
+            let y = (mid + amp * phase.sin()).round() as i32;
+            draw::dot_i(grid, x as i32, y.clamp(0, h as i32 - 1));
+            if intensity >= 0.85 && x % 3 == 0 {
+                let harmonic = (mid + amp * 0.55 * (phase * 1.7 + 0.8).cos()).round() as i32;
+                draw::dot_i(grid, x as i32, harmonic.clamp(0, h as i32 - 1));
+            }
+        }
+
+        // Twin racing comet packets whose trail length grows with streak tier
+        let span = (w as f32 + 12.0).max(1.0);
+        let trail = 3.0 + 4.0 * intensity;
+        let c1 = (ctx.time * (22.0 + 18.0 * intensity)) % span - 6.0;
+        let c2 = w as f32 - ((ctx.time * (16.0 + 14.0 * intensity) + span * 0.5) % span - 6.0);
+        for x in 0..w {
+            let xf = x as f32;
+            let d1 = c1 - xf;
+            let d2 = xf - c2;
+            if (0.0..=trail).contains(&d1) || (intensity >= 0.6 && (0.0..=trail * 0.8).contains(&d2))
+            {
+                let phase = xf * freq - ctx.time * speed;
+                let base_y = (mid + amp * phase.sin()).round() as i32;
+                draw::dot_i(grid, x as i32, (base_y - 1).clamp(0, h as i32 - 1));
+                draw::dot_i(grid, x as i32, (base_y + 1).clamp(0, h as i32 - 1));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct BreakthroughBurst;
+
+impl ProgressStyle for BreakthroughBurst {
+    fn name(&self) -> &str {
+        "breakthrough-burst"
+    }
+    fn theme(&self) -> &str {
+        "cockpit"
+    }
+    fn describe(&self) -> &str {
+        "Expanding celebratory braille shockwave and twinkling stardust on verified breakthroughs"
+    }
+    fn render(&self, grid: &mut BrailleGrid, ctx: &BarContext) -> Result<(), DotmaxError> {
+        let (w, h) = draw::dot_dims(grid);
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let center = (w.saturating_sub(1)) as f32 / 2.0;
+        let reach = center.max(1.0);
+        let mid = (h as f32 - 1.0) / 2.0;
+        let p = ctx.progress.clamp(0.0, 1.0);
+
+        // Primary and trailing shockwave fronts expanding symmetrically from center
+        let r1 = p * reach * 1.15;
+        let r2 = (p - 0.18).max(0.0) * reach * 1.15;
+        for x in 0..w {
+            let dist = (x as f32 - center).abs();
+            if (dist - r1).abs() <= 2.2 {
+                for y in 0..h {
+                    draw::dot_i(grid, x as i32, y as i32);
+                }
+            } else if (dist - r2).abs() <= 1.5 {
+                let y_top = (mid - 1.0).round().max(0.0) as i32;
+                let y_bot = (mid + 1.0).round().min(h as f32 - 1.0) as i32;
+                draw::dot_i(grid, x as i32, y_top);
+                draw::dot_i(grid, x as i32, y_bot);
+            } else if dist < r1 {
+                // Twinkling stardust left in the wake of the shockwave
+                let hash = ((x as u32)
+                    .wrapping_mul(2654435761)
+                    ^ ((ctx.time * 12.0) as u32).wrapping_mul(2246822519))
+                    >> 24;
+                if hash < 52 {
+                    let y = (hash as usize) % h;
+                    draw::dot_i(grid, x as i32, y as i32);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct HeatPulse;
+
+impl ProgressStyle for HeatPulse {
+    fn name(&self) -> &str {
+        "heat-pulse"
+    }
+    fn theme(&self) -> &str {
+        "cockpit"
+    }
+    fn describe(&self) -> &str {
+        "Traveling EKG double-spike braille heartbeat signaling consecutive failures or stalls"
+    }
+    fn render(&self, grid: &mut BrailleGrid, ctx: &BarContext) -> Result<(), DotmaxError> {
+        let (w, h) = draw::dot_dims(grid);
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let mid = (h as i32 - 1) / 2;
+        let span = (w as f32 + 10.0).max(1.0);
+        let head = (ctx.time * 18.0) % span - 5.0;
+
+        for x in 0..w {
+            let dx = x as f32 - head;
+            if dx.abs() <= 1.0 {
+                // Tall upward QRS spike
+                for y in 0..=mid {
+                    draw::dot_i(grid, x as i32, y);
+                }
+            } else if (dx + 2.5).abs() <= 0.8 {
+                // Sharp downward dip
+                draw::dot_i(grid, x as i32, (h as i32 - 1).max(0));
+            } else if (dx - 3.0).abs() <= 1.0 {
+                // Secondary recovery bump
+                draw::dot_i(grid, x as i32, (mid - 1).max(0));
+            } else if x % 3 == 0 {
+                draw::dot_i(grid, x as i32, mid);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarTone {
+    Default,
+    Thinking,
+    Momentum(crate::agent::harness::MomentumTier),
+    Breakthrough,
+    Heat,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MotionCue {
     Thinking,
@@ -2178,6 +2677,99 @@ fn motion_cue_with_silence(strip: &ToolStrip, stalled: bool) -> MotionCue {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn bar_row(strip: &ToolStrip, width: usize, time: f32) -> String {
     bar_row_with_silence(strip, width, time, false)
+}
+
+/// Map the live toolstrip & momentum telemetry to `(mode, intensity, progress, tone)`
+/// for the native-pixel GPU `DotmaxRail` shader in `angel-glass`.
+pub(crate) fn glass_rail_spec(
+    strip: &ToolStrip,
+    stalled: bool,
+    momentum: &crate::agent::harness::MomentumSnapshot,
+    burst_progress: Option<f32>,
+) -> (u8, f32, f32, BarTone) {
+    if let Some(p) = burst_progress {
+        return (5, 1.0, p.clamp(0.0, 1.0), BarTone::Breakthrough);
+    }
+    if stalled || (momentum.combo_broken && momentum.consecutive_failures >= 2) {
+        return (6, 0.94, 0.0, BarTone::Heat);
+    }
+    match motion_cue(strip) {
+        MotionCue::Thinking => {
+            let tone = if momentum.tier >= crate::agent::harness::MomentumTier::LockedIn {
+                BarTone::Momentum(momentum.tier)
+            } else {
+                BarTone::Thinking
+            };
+            (1, momentum.tier.intensity().max(0.55), 0.0, tone)
+        }
+        MotionCue::Work => {
+            let tone = if momentum.tier >= crate::agent::harness::MomentumTier::LockedIn {
+                BarTone::Momentum(momentum.tier)
+            } else {
+                BarTone::Default
+            };
+            (2, momentum.tier.intensity().max(0.60), 0.0, tone)
+        }
+        MotionCue::VerifierLock => (3, 0.84, 0.72, BarTone::Default),
+        MotionCue::AgentDispatch | MotionCue::AgentRendezvous => (4, 0.86, 0.0, BarTone::Default),
+        MotionCue::Stalled => (6, 0.85, 0.0, BarTone::Heat),
+        MotionCue::Settled(_) => (7, 0.65, 0.0, BarTone::Default),
+    }
+}
+
+pub(crate) fn bar_row_with_momentum(
+    strip: &ToolStrip,
+    width: usize,
+    time: f32,
+    stalled: bool,
+    momentum: &crate::agent::harness::MomentumSnapshot,
+    burst_progress: Option<f32>,
+) -> (String, BarTone) {
+    if width == 0 {
+        return (String::new(), BarTone::Default);
+    }
+    if let Some(p) = burst_progress {
+        let ctx = BarContext::new(p.clamp(0.0, 1.0), time, width, 1);
+        let row = dotmax::progress::render_lines(&BreakthroughBurst, &ctx)
+            .ok()
+            .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
+            .unwrap_or_default();
+        return (row, BarTone::Breakthrough);
+    }
+    if stalled || (momentum.combo_broken && momentum.consecutive_failures >= 2) {
+        let ctx = BarContext::new(1.0, time, width, 1);
+        let row = dotmax::progress::render_lines(&HeatPulse, &ctx)
+            .ok()
+            .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
+            .unwrap_or_default();
+        return (row, BarTone::Heat);
+    }
+    match motion_cue(strip) {
+        MotionCue::Thinking => {
+            let ctx = BarContext::new(momentum.tier.intensity(), time, width, 1);
+            let row = dotmax::progress::render_lines(&QuantumLoom, &ctx)
+                .ok()
+                .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
+                .unwrap_or_default();
+            let tone = if momentum.tier >= crate::agent::harness::MomentumTier::LockedIn {
+                BarTone::Momentum(momentum.tier)
+            } else {
+                BarTone::Thinking
+            };
+            (row, tone)
+        }
+        MotionCue::Work
+            if momentum.tier >= crate::agent::harness::MomentumTier::LockedIn =>
+        {
+            let ctx = BarContext::new(momentum.tier.intensity(), time, width, 1);
+            let row = dotmax::progress::render_lines(&StreakSurge, &ctx)
+                .ok()
+                .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
+                .unwrap_or_default();
+            (row, BarTone::Momentum(momentum.tier))
+        }
+        _ => (bar_row_with_silence(strip, width, time, stalled), BarTone::Default),
+    }
 }
 
 pub(crate) fn bar_row_with_silence(

@@ -263,9 +263,12 @@ const CODEX_CMDS: &[&str] = &[
     "approvals",
     "yolo",
     "yolos",
+    "daybreak",
     "approve",
     "experimental",
     "hooks",
+    "settings",
+    "prefs",
     "theme",
     "statusline",
     "title",
@@ -310,7 +313,6 @@ const CODEX_CMDS: &[&str] = &[
     "research",
     "labyrinth",
     "village",
-    "quest",
     "moa",
     "dossier",
     "ledger",
@@ -337,7 +339,6 @@ const DEDICATED_CMDS: &[&str] = &[
     "campaign",
     "clear",
     "close",
-    "cube",
     "diff",
     "effort",
     "exit",
@@ -352,8 +353,6 @@ const DEDICATED_CMDS: &[&str] = &[
     "init",
     "kg",
     "layout",
-    "learn",
-    "library",
     "loop",
     "mcp",
     "media",
@@ -364,7 +363,6 @@ const DEDICATED_CMDS: &[&str] = &[
     "open",
     "quit",
     "rate",
-    "raytrace",
     "redo",
     "reinforce",
     "resume",
@@ -382,7 +380,6 @@ const DEDICATED_CMDS: &[&str] = &[
     "tools",
     "tower",
     "tourney",
-    "tutor",
     "undo",
 ];
 
@@ -452,8 +449,6 @@ fn slash_usage_ghost(cmd: &str) -> Option<&'static str> {
             " [iterations=25] <task>  | marathon | endless | console"
         }
         "goal" => " [<text>|go|criteria|cmd|note|done|clear]",
-        "learn" => " [topic] · open Librarium or begin a local lesson",
-        "library" | "tutor" => " [topic] · alias for /learn",
         "ask" => " opens an editable tutor question; /ask <question> asks directly",
         "model" => " [filter|exact@effort|auto]",
         "connect" => " [grok|openai|daybreak|glm|deepseek|openrouter|anthropic|local]",
@@ -487,7 +482,10 @@ fn slash_usage_ghost(cmd: &str) -> Option<&'static str> {
         "moa" => " [cards|ledger|<message>]",
         "self" => " [<goal>|status|integrate|discard|reborn]",
         "solo" | "relentless" | "yolo" | "yolos" => " [on|off|status]",
+        "daybreak" => " [on|off|status|<model>]",
         "status" => " · inspect route, tokens, cache, and active run state",
+        "settings" | "prefs" => " · theme (frost/dark/neon/matrix), lighting & motion panel",
+        "theme" => " [frost|dark|neon|matrix|next] · switch visual glass theme",
         "usage" => " · show token spend and prompt-cache savings",
         "context" => " [all] · inspect context window budget and handles",
         "sessions" | "resume" => " [id] · resume a previous project session",
@@ -507,7 +505,7 @@ fn slash_usage_ghost(cmd: &str) -> Option<&'static str> {
 
 /// Curated default commands shown when the operator types bare `/`.
 const SLASH_PALETTE_FEATURED: &[&str] = &[
-    "setup", "model", "loop", "goal", "moa", "status", "sessions", "help",
+    "setup", "model", "settings", "loop", "goal", "moa", "status", "help",
 ];
 
 /// Matching `(command, hint)` rows for the floating slash-command palette above
@@ -854,7 +852,7 @@ pub fn parse(raw: &str) -> Result<ParsedInput, String> {
     if let Some(rest) = trimmed.strip_prefix('/') {
         let mut it = rest.splitn(2, char::is_whitespace);
         let word = it.next().unwrap_or("");
-        if CODEX_CMDS.contains(&word) {
+        if CODEX_CMDS.contains(&word) || word == "quest" {
             if matches!(word, "atlas" | "vault") && crate::knowledge::atlas::atlas_env_disabled() {
                 return parse_user_message(raw).map(ParsedInput::Message);
             }

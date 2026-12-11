@@ -800,6 +800,12 @@ impl App {
             };
             self.system_msg(notice.to_string());
         }
+        if matches!(
+            &parsed,
+            ParsedInput::Message(_) | ParsedInput::AskQuestion(_)
+        ) {
+            crate::ui::behavior_state::note_prompt_submitted();
+        }
         // The single turn slot is taken: turn-starting (or history-rewriting)
         // input must wait — but local commands still run; `/goal`, `/loop pause`,
         // `/status` are exactly what an operator reaches for mid-run.
@@ -1107,31 +1113,17 @@ impl App {
                 self.system_msg(text.to_string());
                 return;
             }
-            // Toggle the live CPU-raytraced cube that borrows the artifacts pane.
+            // Retired legacy demo cube — keep the borderless Orrery intact.
             ParsedInput::Raytrace => {
-                let opening =
-                    self.scryglass.controller.route() != crate::ui::scryglass::StageRoute::Raytrace;
-                if opening {
-                    self.observatory.clear_viewport();
-                    self.scryglass
-                        .navigate(crate::ui::scryglass::StageRoute::Raytrace);
-                } else {
-                    self.scryglass
-                        .controller
-                        .leave_route(crate::ui::scryglass::StageRoute::Raytrace);
-                }
-                let text = if opening {
-                    let _ = self
-                        .module_host
-                        .activate(&crate::platform::runtime::ModuleId::new("graph"));
-                    "raytrace · cube on — rotating debug cube in the artifacts pane (/raytrace to close)"
-                } else {
-                    let _ = self
-                        .module_host
-                        .suspend(&crate::platform::runtime::ModuleId::new("graph"));
-                    "raytrace · cube off — artifacts pane restored"
-                };
-                self.system_msg(text.to_string());
+                self.scryglass
+                    .controller
+                    .leave_route(crate::ui::scryglass::StageRoute::Raytrace);
+                let _ = self
+                    .module_host
+                    .suspend(&crate::platform::runtime::ModuleId::new("graph"));
+                self.system_msg(
+                    "raytrace retired · demo cube removed from Stage".to_string(),
+                );
                 return;
             }
             ParsedInput::Rl(arg) => {
@@ -1299,43 +1291,11 @@ impl App {
                 }
                 return;
             }
-            ParsedInput::Learn(topic) => {
-                self.scryglass.back_overlay();
-                if let Some(destination) = self.realm.lesson_opened(topic.as_deref()) {
-                    self.scryglass
-                        .navigate(crate::ui::scryglass::StageRoute::Explore(destination));
-                }
-                let opened = if let Some(topic) = topic {
-                    self.scryglass.begin_lesson(topic)
-                } else {
-                    self.scryglass.open_catalog()
-                };
-                if opened {
-                    self.focus_module("artifacts");
-                    // Name what actually opened: a lesson names its topic and
-                    // resident tutor and advertises the Recall check at its
-                    // end; the bare catalog names the roster size instead.
-                    let message = match self.scryglass.lesson() {
-                        Some(lesson) => format!(
-                            "Librarium opened · “{}” with {} — the lesson ends \
-                             with a Recall check; reference enrichment never blocks it.",
-                            lesson.term(),
-                            lesson.tutor_name()
-                        ),
-                        None => format!(
-                            "Librarium catalog opened — {} residents, {} shelves; \
-                             /learn <topic> begins a lesson.",
-                            crate::knowledge::library::TUTORS.len(),
-                            crate::knowledge::library::CURRICULUM.len()
-                        ),
-                    };
-                    self.system_msg(message);
-                } else {
-                    self.system_msg(
-                        "Librarium is behind another active Scryglass surface; close it and retry."
-                            .to_string(),
-                    );
-                }
+            ParsedInput::Learn(_topic) => {
+                self.system_msg(
+                    "library retired · use /vault for Living Atlas or /open <file> for Scryglass"
+                        .to_string(),
+                );
                 return;
             }
             ParsedInput::Status => {
@@ -3267,6 +3227,102 @@ handoff restart queued until the foreground worker drains"),
                 let t = self.toggle_yolo(arg);
                 self.system_msg(t);
             }
+            "daybreak" => {
+                let choices = self.bag.route_choices();
+                let daybreak_choices: Vec<_> = choices
+                    .iter()
+                    .filter(|c| c.driver == "daybreak")
+                    .collect();
+                let on_daybreak = self.bag.in_hand_label() == "daybreak";
+                let sub = arg.map(str::trim).filter(|s| !s.is_empty());
+                match sub {
+                    None | Some("status") => {
+                        if daybreak_choices.is_empty() {
+                            self.system_msg(
+                                "daybreak: unavailable on current ChatGPT account catalog (no daybreak_blue models listed). \
+                                 Sign in with an approved Daybreak Blue account/hardware key and reload."
+                                    .to_string(),
+                            );
+                        } else {
+                            let models: Vec<&str> =
+                                daybreak_choices.iter().map(|c| c.model.as_str()).collect();
+                            let active_mode = self
+                                .bag
+                                .in_hand_mode()
+                                .unwrap_or_else(|| self.bag.in_hand_label().to_string());
+                            self.system_msg(format!(
+                                "daybreak: {} (active: {} · {}); available: {} — use /daybreak on | off | <model>",
+                                if on_daybreak { "ON" } else { "OFF" },
+                                self.bag.in_hand_label(),
+                                active_mode,
+                                models.join(", "),
+                            ));
+                        }
+                    }
+                    Some("off") => {
+                        if !on_daybreak {
+                            self.system_msg("daybreak: already off".to_string());
+                        } else if let Some(openai) =
+                            choices.iter().find(|c| c.driver == "openai")
+                        {
+                            self.bag.select_route(openai.agent_index, openai.slot_index);
+                            self.system_msg(format!(
+                                "daybreak: OFF — switched to openai · {}",
+                                openai.model
+                            ));
+                        } else {
+                            self.system_msg(
+                                "daybreak: no standard openai seat available to switch back to"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    Some(target) => {
+                        if daybreak_choices.is_empty() {
+                            self.system_msg(
+                                "daybreak: unavailable on current ChatGPT account catalog (no daybreak_blue models listed)."
+                                    .to_string(),
+                            );
+                        } else {
+                            let picked = if target.eq_ignore_ascii_case("on") {
+                                daybreak_choices
+                                    .iter()
+                                    .find(|c| c.model == "gpt-daybreak-blue-latest")
+                                    .or_else(|| {
+                                        daybreak_choices.iter().find(|c| c.model == "gpt-6-sol")
+                                    })
+                                    .or_else(|| daybreak_choices.first())
+                                    .copied()
+                            } else {
+                                daybreak_choices
+                                    .iter()
+                                    .find(|c| c.model.eq_ignore_ascii_case(target))
+                                    .or_else(|| {
+                                        let needle = target.to_ascii_lowercase();
+                                        daybreak_choices.iter().find(|c| {
+                                            c.model.to_ascii_lowercase().contains(&needle)
+                                        })
+                                    })
+                                    .copied()
+                            };
+                            if let Some(choice) = picked {
+                                self.bag.select_route(choice.agent_index, choice.slot_index);
+                                self.system_msg(format!(
+                                    "daybreak: ON — active route daybreak · {} (access_programs.cyber=daybreak_blue)",
+                                    choice.model
+                                ));
+                            } else {
+                                let models: Vec<&str> =
+                                    daybreak_choices.iter().map(|c| c.model.as_str()).collect();
+                                self.system_msg(format!(
+                                    "daybreak: unknown model {target:?}; available: {}",
+                                    models.join(", ")
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
             "yolos" => {
                 let t = self.toggle_yolos(arg);
                 self.system_msg(t);
@@ -3283,12 +3339,51 @@ handoff restart queued until the foreground worker drains"),
                 self.system_msg(t);
             }
             "hooks" => self.system_msg(hooks_text()),
+            "settings" | "prefs" => {
+                self.settings_menu = Some(crate::ui::views::settings_view::SettingsMenu::new());
+                self.request_redraw("settings open");
+            }
             "theme" => {
-                let _ = arg;
-                self.system_msg(
-                    "runtime terminal-theme mutation is removed; the cockpit uses its built-in palette"
-                        .to_string(),
-                );
+                use crate::ui::hud::{VisualTheme, set_visual_theme, visual_theme};
+                let raw = arg.map(str::trim).unwrap_or("");
+                if raw.is_empty() || matches!(raw.to_ascii_lowercase().as_str(), "status" | "show")
+                {
+                    let cur = visual_theme();
+                    self.system_msg(format!(
+                        "visual mode: {} · switch: /theme frost | dark | neon | matrix | next · or open /settings",
+                        cur.label()
+                    ));
+                } else {
+                    let target = if matches!(
+                        raw.to_ascii_lowercase().as_str(),
+                        "toggle" | "next" | "switch"
+                    ) {
+                        Some(visual_theme().next())
+                    } else if raw.eq_ignore_ascii_case("prev") {
+                        Some(visual_theme().prev())
+                    } else {
+                        VisualTheme::parse(raw)
+                    };
+                    match target {
+                        Some(next) => {
+                            let note = match set_visual_theme(next, true) {
+                                Ok(true) => "saved",
+                                Ok(false) => "session",
+                                Err(_) => "session (save failed)",
+                            };
+                            crate::ui::behavior_state::note_panel_pulse(
+                                crate::ui::behavior_state::PanelPulseRoute::ComposerBus,
+                            );
+                            self.request_redraw(&format!(
+                                "visual mode: {} · {note}",
+                                next.label()
+                            ));
+                        }
+                        None => self.system_msg(format!(
+                            "unknown visual mode `{raw}` · use /theme frost | dark | neon | matrix | next"
+                        )),
+                    }
+                }
             }
             "statusline" => match arg {
                 Some(a) if matches!(a.to_ascii_lowercase().as_str(), "off" | "none" | "clear") => {
@@ -3483,85 +3578,13 @@ handoff restart queued until the foreground worker drains"),
                 return self.carry_out(steps);
             }
             "quest" => {
-                // The quest thinking map: chart reasoning as a branching
-                // adventure (every "But…"/"Wait…" pivot = a new expedition).
-                // `/quest gauntlet <question>` fans it across the fleet; `/quest
-                // lex` shows the per-step classification (the M2 lexicon-tuning
-                // view); `/quest sample` charts the built-in sample trace; the
-                // bare form charts the last turn's own think.
-                //
-                // A subcommand only fires on a real word boundary ("lexx" is not
-                // "lex"), so a `/quest <theme>` override is never swallowed.
-                fn sub<'a>(arg: Option<&'a str>, cmd: &str) -> Option<&'a str> {
-                    arg.and_then(|a| a.strip_prefix(cmd)).and_then(|rest| {
-                        (rest.is_empty() || rest.starts_with(char::is_whitespace))
-                            .then(|| rest.trim())
-                    })
-                }
-                if let Some(question) = sub(arg, "gauntlet") {
-                    let t = self.spawn_quest_gauntlet(question);
-                    self.system_msg(t);
-                } else if let Some(which) = sub(arg, "lex") {
-                    let source = if which.eq_ignore_ascii_case("sample") {
-                        Some((
-                            "sample".to_string(),
-                            crate::stage::questmap::SAMPLE_TRACE.to_string(),
-                        ))
-                    } else if self.reasoning.trim().is_empty() {
-                        None
-                    } else {
-                        Some((self.bag.in_hand_label().to_string(), self.reasoning.clone()))
-                    };
-                    if let Some((label, trace)) = source {
-                        self.quest_stage = Some(crate::app::QuestStage {
-                            label,
-                            trace,
-                            theme: None,
-                            lexicon: true,
-                        });
-                        self.scryglass
-                            .navigate(crate::ui::scryglass::StageRoute::Quest);
-                        self.focus_module("artifacts");
-                        self.system_msg("Quest Board open · reasoning lexicon".to_string());
-                    } else {
-                        self.system_msg(
-                            "/quest lex: no reasoning trace from the last turn — run a thinking turn first, or `/quest lex sample`"
-                                .to_string(),
-                        );
-                    }
-                } else {
-                    let (theme, sample) = match arg {
-                        Some(a) if a.eq_ignore_ascii_case("sample") => (None, true),
-                        other => (other, false),
-                    };
-                    let source = if sample {
-                        Some((
-                            "sample".to_string(),
-                            crate::stage::questmap::SAMPLE_TRACE.to_string(),
-                        ))
-                    } else if self.reasoning.trim().is_empty() {
-                        None
-                    } else {
-                        Some((self.bag.in_hand_label().to_string(), self.reasoning.clone()))
-                    };
-                    if let Some((label, trace)) = source {
-                        self.quest_stage = Some(crate::app::QuestStage {
-                            label,
-                            trace,
-                            theme: theme.map(str::to_string),
-                            lexicon: false,
-                        });
-                        self.scryglass
-                            .navigate(crate::ui::scryglass::StageRoute::Quest);
-                        self.focus_module("artifacts");
-                        self.system_msg("Quest Board open · source trace retained".to_string());
-                    } else {
-                        self.system_msg(
-                            "/quest: no reasoning trace from the last turn — run a thinking turn first, or `/quest sample`, `/quest lex`, or `/quest gauntlet <question>`"
-                                .to_string(),
-                        );
-                    }
-                }
+                self.quest_stage = None;
+                self.scryglass
+                    .controller
+                    .leave_route(crate::ui::scryglass::StageRoute::Quest);
+                self.system_msg(
+                    "quest retired · legacy game trace view removed from Stage".to_string(),
+                );
             }
             "fork" => {
                 let t = self.fork_session();
@@ -3936,6 +3959,22 @@ handoff restart queued until the foreground worker drains"),
             chars / 4,
             self.cache_meter.usage_line(),
         );
+        if self.momentum.xp > 0 || self.momentum.streak > 0 {
+            let bounties = if self.momentum.bounties.is_empty() {
+                "none".to_string()
+            } else {
+                self.momentum.bounties.join(", ")
+            };
+            text.push_str(&format!(
+                "\n  momentum {} {} (streak {} · best {} · {} · {} XP · bounties: {bounties})",
+                self.momentum.tier.glyph(),
+                self.momentum.tier.label(),
+                self.momentum.streak,
+                self.momentum.best_streak,
+                self.momentum.tier.multiplier_text(),
+                self.momentum.xp,
+            ));
+        }
         // Per-hop cache ledger rows (perf-cache-ledger): one line per route
         // that made a provider call, with hit rate and miss attribution. The
         // ledger is process-wide measurement, so rows span `/new` by design;

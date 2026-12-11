@@ -149,3 +149,49 @@ fn panicking_teacher_releases_lease_and_recovers_scheduler_state() {
     assert!(atlas.next_harvest().is_some());
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn failing_teacher_backs_off_instead_of_tight_looping() {
+    let root = std::env::temp_dir().join(format!(
+        "angel-atlas-clerk-backoff-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let atlas = crate::knowledge::atlas::AtlasService::open_in(&workspace, root.clone());
+    atlas.enqueue_harvest("task", "answer", &[], &[]).unwrap();
+    let worker = AtlasClerkWorker::shared(Arc::clone(&atlas));
+    let registry = Arc::new(BackplaneRegistry::default());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let make_route = {
+        let calls = Arc::clone(&calls);
+        move || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(ClerkRoute {
+                route_id: RouteId::chat("teacher", "panicking-teacher", "panicking-teacher", None),
+                model_revision: ModelRevision::chat("panicking-teacher"),
+                resource_group: "teacher-backoff".to_string(),
+                club: Arc::new(PanickingTeacher),
+            })
+        }
+    };
+
+    worker.tick(true, make_route.clone(), Arc::clone(&registry));
+    for _ in 0..100 {
+        if worker.status().health != ClerkHealth::Running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    worker.tick(true, make_route, Arc::clone(&registry));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "backoff must suppress immediate tight-loop retry after failure"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

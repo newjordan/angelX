@@ -43,6 +43,7 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     Binary(Vec<u8>),
+    Text(String),
     Ping(Vec<u8>),
     Pong(Vec<u8>),
     Close(Option<u16>),
@@ -69,17 +70,35 @@ impl Violation {
     }
 }
 
+enum Partial {
+    Binary(Vec<u8>),
+    Text(Vec<u8>),
+}
+
+impl Partial {
+    fn len(&self) -> usize {
+        match self {
+            Partial::Binary(v) | Partial::Text(v) => v.len(),
+        }
+    }
+}
+
 pub struct Parser {
     role: Role,
     max: usize,
+    allow_text: bool,
     buf: Vec<u8>,
     at: usize,
-    partial: Option<Vec<u8>>,
+    partial: Option<Partial>,
 }
 
 impl Parser {
     pub fn new(role: Role, max: usize) -> Parser {
-        Parser { role, max, buf: Vec::new(), at: 0, partial: None }
+        Parser { role, max, allow_text: false, buf: Vec::new(), at: 0, partial: None }
+    }
+
+    pub fn new_with_text(role: Role, max: usize) -> Parser {
+        Parser { role, max, allow_text: true, buf: Vec::new(), at: 0, partial: None }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -140,10 +159,11 @@ impl Parser {
             }
             match opcode {
                 CONTINUATION | BINARY | CLOSE | PING | PONG => {}
+                TEXT if self.allow_text => {}
                 TEXT => return Err(Violation::Text),
                 _ => return Err(Violation::Reserved),
             }
-            let so_far = self.partial.as_ref().map_or(0, Vec::len) as u64;
+            let so_far = self.partial.as_ref().map_or(0, Partial::len) as u64;
             if !control && so_far + len > self.max as u64 {
                 return Err(Violation::TooBig);
             }
@@ -176,17 +196,37 @@ impl Parser {
                     if fin {
                         return Ok(Some(Message::Binary(payload)));
                     }
-                    self.partial = Some(payload);
+                    self.partial = Some(Partial::Binary(payload));
+                }
+                TEXT => {
+                    if self.partial.is_some() {
+                        return Err(Violation::Continuation);
+                    }
+                    if fin {
+                        let text = String::from_utf8(payload).map_err(|_| Violation::Text)?;
+                        return Ok(Some(Message::Text(text)));
+                    }
+                    self.partial = Some(Partial::Text(payload));
                 }
                 CONTINUATION => {
-                    let Some(mut message) = self.partial.take() else {
+                    let Some(mut partial) = self.partial.take() else {
                         return Err(Violation::Continuation);
                     };
-                    message.extend_from_slice(&payload);
-                    if fin {
-                        return Ok(Some(Message::Binary(message)));
+                    match &mut partial {
+                        Partial::Binary(message) | Partial::Text(message) => {
+                            message.extend_from_slice(&payload);
+                        }
                     }
-                    self.partial = Some(message);
+                    if fin {
+                        return match partial {
+                            Partial::Binary(message) => Ok(Some(Message::Binary(message))),
+                            Partial::Text(message) => {
+                                let text = String::from_utf8(message).map_err(|_| Violation::Text)?;
+                                Ok(Some(Message::Text(text)))
+                            }
+                        };
+                    }
+                    self.partial = Some(partial);
                 }
                 PING => return Ok(Some(Message::Ping(payload))),
                 PONG => return Ok(Some(Message::Pong(payload))),
@@ -379,5 +419,24 @@ mod tests {
         c.feed(&out);
         assert_eq!(c.message(), Ok(Some(Message::Binary(vec![7u8; 300]))));
         assert_eq!(c.message(), Ok(Some(Message::Ping(vec![]))));
+    }
+
+    #[test]
+    fn text_parser_reassembles_fragmented_text_with_control_frames() {
+        let mut c = Parser::new_with_text(Role::Client, 1024);
+        let mut out = Vec::new();
+        frame(&mut out, TEXT, b"{\"type\":", None);
+        out[0] &= 0x7f;
+        let ping_start = out.len();
+        frame(&mut out, PING, b"k", None);
+        let cont1 = out.len();
+        frame(&mut out, CONTINUATION, b"\"ok\"", None);
+        out[cont1] &= 0x7f;
+        frame(&mut out, CONTINUATION, b"}", None);
+        assert!(ping_start > 0);
+        c.feed(&out);
+        assert_eq!(c.message(), Ok(Some(Message::Ping(b"k".to_vec()))));
+        assert_eq!(c.message(), Ok(Some(Message::Text("{\"type\":\"ok\"}".to_string()))));
+        assert_eq!(c.message(), Ok(None));
     }
 }

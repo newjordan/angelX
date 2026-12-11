@@ -16,9 +16,16 @@ use crate::ui::scryglass::StageSurface;
 use angel_live::realm::{Facts, HostCx, Move, Oracle, Panel, RealmHost};
 
 #[cfg(feature = "delve")]
-pub(crate) type GameHost = crate::delve::cart::Delve;
+mod host {
+    pub(crate) type GameHost = crate::delve::cart::Delve;
+    pub(crate) const HAS_DELVE_HOST: bool = true;
+}
 #[cfg(not(feature = "delve"))]
-pub(crate) type GameHost = crate::console::Shelf;
+mod host {
+    pub(crate) type GameHost = crate::console::Shelf;
+    pub(crate) const HAS_DELVE_HOST: bool = false;
+}
+pub(crate) use host::{GameHost, HAS_DELVE_HOST};
 
 struct ClubOracle(Arc<dyn crate::agent::club::Club>);
 

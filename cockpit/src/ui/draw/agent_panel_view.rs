@@ -496,8 +496,9 @@ pub(crate) fn header_portrait_bar_fits(area: Rect) -> bool {
     area.width >= HEADER_PORTRAIT_MIN_INNER_W && area.height == HEADER_PORTRAIT_MIN_INNER_H
 }
 
-/// AngelX/version left, MODEL/THINK/FORMATION chips in the remaining space,
-/// workspace on the right. Portrait paint stays in the agent bay.
+/// Concept J top beveled glass bar content:
+/// Left: `angelX <version>` + ONE single model button (`◈ <Model> ▾`).
+/// Right: muted warm-gold workspace path (`▸ ~/angelX`).
 pub(crate) fn render_header_portrait_bar(
     frame: &mut Frame,
     app: &mut App,
@@ -515,28 +516,22 @@ pub(crate) fn render_header_portrait_bar(
     let ident = if save_degraded {
         "SESSION SAVE DEGRADED".to_string()
     } else {
-        format!("angelX {version}")
+        format!(" angelX {version}")
     };
-    let mut ident_w = control_width_u16(&ident).saturating_add(1);
-    let context = super::header_workspace_context(app);
+    let mut ident_w = control_width_u16(&ident).saturating_add(2);
+    let context = super::header_workspace_display(app);
     let mut context_w = if context.is_empty() {
         0
     } else {
-        control_width_u16(&context).saturating_add(2)
+        control_width_u16(&context).saturating_add(3)
     };
-    // Keep the actual route controls clickable; drop workspace then identity
-    // before starving MODEL/THINK/FORMATION.
+    // Keep the single top Model button clickable; shrink workspace then identity if narrow.
     let route = app
         .moa_armed()
         .map(|engagement| crate::agent::formations::formation(engagement.formation).name)
         .or(chrome.mode())
         .unwrap_or_else(|| app.bag.in_hand_label());
-    let effort = chrome.effort().unwrap_or("native");
-    let model_need = control_width(route) + 10;
-    let think_need = control_width(effort) + 10 + if chrome.effort_selectable() { 0 } else { 6 };
-    let formation_need = control_width(&app.moa_formation_chip_label()) + 4;
-    let min_chips =
-        (model_need + think_need + formation_need + 2).min(usize::from(area.width)) as u16;
+    let min_chips = (control_width(route) + 8).min(usize::from(area.width)) as u16;
     let chrome_w = ident_w.saturating_add(context_w);
     if chrome_w.saturating_add(min_chips) > area.width {
         let overflow = chrome_w.saturating_add(min_chips) - area.width;
@@ -574,10 +569,15 @@ pub(crate) fn render_header_portrait_bar(
     } else {
         vec![
             Span::styled(
-                "angelX",
-                Style::new().fg(HUD_BLUE).add_modifier(Modifier::BOLD),
+                " angelX",
+                Style::new()
+                    .fg(ratatui::style::Color::Rgb(226, 236, 244))
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!(" {version}"), Style::new().fg(HUD_DIM)),
+            Span::styled(
+                format!(" {version}"),
+                Style::new().fg(ratatui::style::Color::Rgb(132, 152, 170)),
+            ),
         ]
     };
     frame.render_widget(
@@ -588,8 +588,12 @@ pub(crate) fn render_header_portrait_bar(
     if context_w > 0 {
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("▸ ", Style::new().fg(HUD_DIM)),
-                Span::styled(context, Style::new().fg(hud::HUD_GOLD)),
+                Span::styled("▸ ", Style::new().fg(hud::HUD_GOLD)),
+                Span::styled(
+                    context,
+                    Style::new().fg(ratatui::style::Color::Rgb(214, 182, 118)),
+                ),
+                Span::raw(" "),
             ]))
             .alignment(Alignment::Right)
             .style(chrome_style()),
@@ -648,7 +652,17 @@ fn control_width_u16(value: &str) -> u16 {
     control_width(value).min(u16::MAX as usize) as u16
 }
 
+/// The top `[+ useful] [- miss]` rating rail is strictly private-dev tooling
+/// (`ANGEL_DEV_FEEDBACK=1`); public UI keeps the top glass bay unobstructed.
+fn private_dev_feedback_bar_enabled() -> bool {
+    std::env::var("ANGEL_DEV_FEEDBACK")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 fn pending_feedback_route(app: &App) -> Option<String> {
+    if !private_dev_feedback_bar_enabled() {
+        return None;
+    }
     let last = app
         .last_completed_route
         .as_ref()
@@ -706,22 +720,11 @@ pub(crate) fn render_agent_controls_in(
     area: Rect,
     chrome: &FrameChrome,
 ) {
-    if area.width < 12 || area.height == 0 {
+    if area.width < 8 || area.height == 0 {
         return;
     }
     let busy = app.flight_owner().is_agent_busy();
     let route_just_set = brain_route_receipt_is_fresh(app);
-    // The first rail rendered this frame is the menu anchor. On roomy layouts
-    // that is the header toolbar, so clicking there opens the deck directly
-    // beneath it; compact layouts fall back to the agent-bay rail.
-    if app.agent_control_area.is_none() {
-        app.agent_control_area = Some(area);
-    }
-    // A formation armed for this turn (or the session) *is* the route. Every
-    // formation runs through the same bag slot, which is named `sota-moa`, so
-    // showing the raw slot label reads as "it abandoned my roster and went back
-    // to the default mixture" — the exact misread that makes an engaged Tag Team
-    // look broken while its seats are in fact running.
     let engaged_formation = app
         .moa_armed()
         .map(|engagement| crate::agent::formations::formation(engagement.formation).name);
@@ -732,20 +735,11 @@ pub(crate) fn render_agent_controls_in(
     let route_inspectable = app.bag.has_route_choices();
     let fallback_armed = crate::agent::club::fallback_armed();
     let (moa_scope, moa_formation) = moa_chip_identity(app);
-    let model_tag = if busy {
-        "RUN"
-    } else if route_just_set {
-        "SET"
-    } else if fallback_armed {
-        "PREF"
-    } else {
-        "MODEL"
-    };
-    let think_enabled = !busy && effort_selectable;
     let model_enabled = !busy && route_inspectable;
-    let stacked = area.height >= 2 && area.width < 38;
-    let include_think = stacked || area.width >= 24;
-    let include_moa = !stacked && area.width >= 38;
+    let busy_formation_editable = busy && (app.moa_armed().is_some() || app.moa_deck.is_some());
+    let pill_clickable = model_enabled || busy_formation_editable;
+    let glass_active = crate::ui::glass::active();
+
     let cache_hit = app.agent_control_chips.as_ref().is_some_and(|cache| {
         cache.width == area.width
             && cache.height == area.height
@@ -761,20 +755,17 @@ pub(crate) fn render_agent_controls_in(
             && cache.moa_formation == moa_formation
     });
     if !cache_hit {
-        let effort = match chrome.effort() {
-            None => if label_has_moa(route) {
-                "mixed"
-            } else {
-                "native"
-            }
-            .to_string(),
-            Some(effort) if effort_selectable => effort.to_string(),
-            Some(effort) => format!("{effort}·fixed"),
-        };
-        let think_text = if think_enabled {
-            format!("[THINK:{effort} ▾]")
+        let drop_caret = if pill_clickable { " ▾" } else { "" };
+        // Concept J + I2: ONE unified top model button (`◈ <Model> ▾`).
+        // In Glass mode, the GPU `z = -12` machined pill supplies the border;
+        // in plain terminals, crisp square brackets frame the clickable pill.
+        let shell = if glass_active { 4 } else { 6 } + control_width(drop_caret);
+        let value_budget = (area.width as usize).saturating_sub(shell).max(1);
+        let value = truncate_control_value(route, value_budget);
+        let model_text = if glass_active {
+            format!(" ◈ {value}{drop_caret} ")
         } else {
-            format!("[THINK:{effort}]")
+            format!("[◈ {value}{drop_caret}]")
         };
         let moa_label = app.moa_formation_chip_label();
         let moa_text = if busy {
@@ -782,19 +773,6 @@ pub(crate) fn render_agent_controls_in(
         } else {
             format!("[{moa_label} ▾]")
         };
-        let suffix_width = if stacked {
-            0
-        } else {
-            usize::from(include_think) * (control_width(&think_text) + 1)
-                + usize::from(include_moa) * (control_width(&moa_text) + 1)
-        };
-        let model_drop = if model_enabled { " ▾" } else { "" };
-        let model_shell = control_width(model_tag) + control_width(model_drop) + 3;
-        let model_value_width = (area.width as usize)
-            .saturating_sub(suffix_width + model_shell)
-            .max(1);
-        let model_value = truncate_control_value(route, model_value_width);
-        let model_text = format!("[{model_tag}:{model_value}{model_drop}]");
         app.agent_control_chips = Some(crate::app::AgentControlChipCache {
             width: area.width,
             height: area.height,
@@ -808,127 +786,57 @@ pub(crate) fn render_agent_controls_in(
             has_route_choices: route_inspectable,
             moa_scope,
             moa_formation,
-            stacked,
-            include_think,
-            include_moa,
+            stacked: false,
+            include_think: false,
+            include_moa: false,
             model_text,
-            think_text,
+            think_text: String::new(),
             moa_text,
         });
     }
-    let (stacked, include_think, include_moa, model_text, think_text, moa_text) = {
-        let chips = app
-            .agent_control_chips
-            .as_ref()
-            .expect("agent control chips filled");
-        (
-            chips.stacked,
-            chips.include_think,
-            chips.include_moa,
-            chips.model_text.clone(),
-            chips.think_text.clone(),
-            chips.moa_text.clone(),
-        )
+    let model_text = app
+        .agent_control_chips
+        .as_ref()
+        .expect("agent control chips filled")
+        .model_text
+        .clone();
+
+    let model_width = control_width_u16(&model_text).min(area.width);
+    let btn_rect = Rect::new(area.x, area.y, model_width, 1);
+    if app.agent_control_area.is_none() {
+        app.agent_control_area = Some(btn_rect);
+    }
+    if app.model_button_area.is_none() {
+        app.model_button_area = Some(btn_rect);
+    }
+
+    let menu_open = app.agent_menu.is_some();
+    let style = if route_just_set && !busy {
+        Style::new()
+            .fg(ratatui::style::Color::Black)
+            .bg(HUD_PHOSPHOR)
+            .add_modifier(Modifier::BOLD)
+    } else if menu_open {
+        Style::new()
+            .fg(HUD_PHOSPHOR)
+            .add_modifier(Modifier::BOLD)
+    } else if model_enabled {
+        Style::new()
+            .fg(ratatui::style::Color::Rgb(216, 228, 238))
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().fg(HUD_DIM)
     };
 
-    let enabled_style = Style::new().fg(HUD_BLUE).add_modifier(Modifier::BOLD);
-    let receipt_style = Style::new()
-        .fg(ratatui::style::Color::Black)
-        .bg(HUD_PHOSPHOR)
-        .add_modifier(Modifier::BOLD);
-    let disabled_style = Style::new().fg(HUD_DIM);
-    let mut first = Vec::new();
-    let mut second = Vec::new();
-    let mut x = area.x;
-    let mut y = area.y;
-    let model_width = control_width_u16(&model_text).min(area.width);
-
-    first.push(Span::styled(
-        model_text,
-        if route_just_set && !busy {
-            receipt_style
-        } else if model_enabled {
-            enabled_style
-        } else {
-            disabled_style
-        },
-    ));
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(model_text, style))).style(dim_panel_style()),
+        btn_rect,
+    );
     if model_enabled {
-        app.agent_buttons.push((
-            Rect {
-                x,
-                y,
-                width: model_width,
-                height: 1,
-            },
-            AgentButton::Model,
-        ));
+        app.agent_buttons.push((btn_rect, AgentButton::Model));
+    } else if busy_formation_editable {
+        app.agent_buttons.push((btn_rect, AgentButton::MoaDeck));
     }
-    x = x.saturating_add(model_width);
-
-    if include_think {
-        let target = if stacked {
-            x = area.x;
-            y = area.y.saturating_add(1);
-            &mut second
-        } else {
-            first.push(Span::raw(" "));
-            x = x.saturating_add(1);
-            &mut first
-        };
-        let think_width =
-            control_width_u16(&think_text).min(area.x.saturating_add(area.width).saturating_sub(x));
-        target.push(Span::styled(
-            think_text,
-            if think_enabled {
-                enabled_style
-            } else {
-                disabled_style
-            },
-        ));
-        if think_enabled {
-            app.agent_buttons.push((
-                Rect {
-                    x,
-                    y,
-                    width: think_width,
-                    height: 1,
-                },
-                AgentButton::ReasoningEffort,
-            ));
-        }
-        x = x.saturating_add(think_width);
-    }
-
-    if include_moa && x < area.x + area.width {
-        first.push(Span::raw(" "));
-        x = x.saturating_add(1);
-        let moa_style = if app.moa_deck.is_some() {
-            Style::new()
-                .fg(ratatui::style::Color::Black)
-                .bg(HUD_PHOSPHOR)
-        } else {
-            enabled_style
-        };
-        let moa_width =
-            control_width_u16(&moa_text).min(area.x.saturating_add(area.width).saturating_sub(x));
-        first.push(Span::styled(moa_text, moa_style));
-        app.agent_buttons.push((
-            Rect {
-                x,
-                y: area.y,
-                width: moa_width,
-                height: 1,
-            },
-            AgentButton::MoaDeck,
-        ));
-    }
-
-    let mut lines = vec![Line::from(first)];
-    if stacked {
-        lines.push(Line::from(second));
-    }
-    frame.render_widget(Paragraph::new(lines).style(dim_panel_style()), area);
 }
 
 fn moa_chip_identity(app: &App) -> (u8, u64) {
@@ -1267,6 +1175,17 @@ fn active_computer_activity(
         })
 }
 
+/// Compute the frameless vertical Fantasia gutter width (5–7 cells when the
+/// upper-right bay has room beside unobstructed streaming CoT).
+pub(crate) fn fantasia_gutter_width(bay_inner_width: u16) -> u16 {
+    crate::ui::behavior_state::fantasia_gutter_width(bay_inner_width)
+}
+
+fn legacy_bay_portrait_mode(app: &App) -> bool {
+    app.viewer.portrait_synchronous()
+        || std::env::var("ANGEL_BAY_PORTRAIT").is_ok_and(|v| v == "1")
+}
+
 pub(crate) fn render_agent_bay_in(
     frame: &mut Frame,
     app: &mut App,
@@ -1274,6 +1193,10 @@ pub(crate) fn render_agent_bay_in(
     chrome: &FrameChrome,
 ) {
     if area.width == 0 || area.height == 0 {
+        return;
+    }
+    if !legacy_bay_portrait_mode(app) {
+        render_frameless_fantasia_bay(frame, app, area, chrome);
         return;
     }
     let profile = app.active_profile();
@@ -1420,13 +1343,370 @@ pub(crate) fn render_agent_bay_in(
     }
 }
 
+fn live_fantasia_state_for_terminal(app: &App) -> (crate::ui::behavior_state::FantasiaState, f32) {
+    let snap = crate::ui::behavior_state::snapshot();
+    let now = Instant::now();
+    let active_act = active_computer_activity(app);
+    let node_hint = active_act.map(|act| {
+        let target = app
+            .tool_strip
+            .current()
+            .map(|e| e.args.as_str())
+            .unwrap_or("");
+        crate::ui::behavior_state::OrreryNode::from_subsystem(act.subsystem, act.bay_verb, target)
+    });
+    let turn_running = app.thinking.is_some() || app.bg_job.is_some() || snap.turn_running;
+    let active_tool = active_act.is_some() || snap.active_tool;
+    let bloom = snap.breakthrough_progress(now);
+    let state = if let Some(node) = node_hint {
+        crate::ui::behavior_state::derive_fantasia_state(
+            turn_running,
+            active_tool,
+            node,
+            false,
+            app.pending_approval.is_some(),
+            false,
+            bloom.is_some(),
+        )
+    } else if app.pending_approval.is_some() {
+        crate::ui::behavior_state::FantasiaState::Tension
+    } else if turn_running && snap.effective_fantasia(now).is_idle() {
+        crate::ui::behavior_state::FantasiaState::Thinking
+    } else {
+        snap.effective_fantasia(now)
+    };
+    (state, bloom.unwrap_or(0.0))
+}
+
+/// Concept J + E frameless upper-right bay:
+/// - No boxy outer/inner frame borders so the vertical circuit conduit rises
+///   unbroken from `Core` straight into the vertical Fantasia living line.
+/// - Left frameless gutter (5–7 cells): vertical Fantasia optical soundtrack
+///   (GPU `z = -8` in `angel-glass`; `dotmax` 2×4 Braille in plain terminals).
+/// - Right unobstructed pane: streaming Chain of Thought (`render_reasoning_body`),
+///   100% copy-selectable with `PaneId::AgentBay` strictly excluding the gutter.
+fn render_frameless_fantasia_bay(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    chrome: &FrameChrome,
+) {
+    // Leave left column `area.x` to the center vertical divider seam, 1 row at
+    // top beneath the beveled glass bar, 1 col right margin for clean rail
+    // breathing room, and 1 row bottom margin so the collapsed-border overlap
+    // (`spacing(-1)`) never intersects the borderless Orrery pane below.
+    let left_inset = u16::from(area.width > 3);
+    let right_inset = u16::from(area.width > 3);
+    let top_inset = u16::from(area.height > 2);
+    let bottom_inset = u16::from(area.height > 2);
+    let inner = Rect::new(
+        area.x.saturating_add(left_inset),
+        area.y.saturating_add(top_inset),
+        area.width.saturating_sub(left_inset + right_inset),
+        area.height.saturating_sub(top_inset + bottom_inset),
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let header_owns_route_controls = app.agent_control_area.is_some();
+    let base_controls_h = if header_owns_route_controls {
+        0
+    } else {
+        u16::from(inner.height >= 6 && inner.width >= 20)
+    };
+    let feedback_h =
+        u16::from(inner.height >= 6 && inner.width >= 20 && pending_feedback_route(app).is_some());
+    let sections = Layout::vertical([
+        Constraint::Length(base_controls_h),
+        Constraint::Length(feedback_h),
+        Constraint::Min(2),
+    ])
+    .split(inner);
+    if base_controls_h > 0 {
+        render_agent_controls_in(frame, app, sections[0], chrome);
+    }
+    if feedback_h > 0 {
+        render_agent_feedback_controls(frame, app, sections[1]);
+    }
+    let body_area = render_round_table_card(frame, app, sections[2]);
+    if body_area.width == 0 || body_area.height == 0 {
+        return;
+    }
+
+    let gutter_w = fantasia_gutter_width(body_area.width);
+    let (gutter_rect, cot_area) = if gutter_w > 0 && body_area.width > gutter_w + 6 {
+        let gap = 1u16;
+        let gutter = Rect::new(body_area.x, body_area.y, gutter_w, body_area.height);
+        let right_x = body_area.x.saturating_add(gutter_w + gap);
+        let right_w = body_area.width.saturating_sub(gutter_w + gap);
+        (Some(gutter), Rect::new(right_x, body_area.y, right_w, body_area.height))
+    } else {
+        (None, body_area)
+    };
+
+    app.fantasia_gutter_area = gutter_rect;
+    if let Some(gutter) = gutter_rect
+        && !crate::ui::glass::active()
+    {
+        let (state, bloom_decay) = live_fantasia_state_for_terminal(app);
+        let t = if state.is_idle()
+            || app.visual_motion == crate::ui::viz::lifecycle_viz::MotionMode::Off
+        {
+            0.0
+        } else {
+            app.started.elapsed().as_secs_f32()
+        };
+        crate::ui::behavior_state::render_fantasia_braille(frame, gutter, state, t, bloom_decay);
+    }
+
+    let route_receipt = fresh_brain_route_receipt(app).map(|label| format!("route set · {label}"));
+    let (context_pressure, pressure_alert) = if cot_area.height >= 5 {
+        let (p, line) = agent_route_capability_paint(app, cot_area.width as usize);
+        match p {
+            ContextPressure::Warning(pct) => {
+                let compact = if cot_area.width < 38 {
+                    Some(format!("~{pct}% · compact soon"))
+                } else {
+                    line.or_else(|| Some(format!("~{pct}% · compact soon")))
+                };
+                (p, compact)
+            }
+            ContextPressure::Critical(pct) => {
+                let compact = if cot_area.width < 38 {
+                    Some(format!("~{pct}% · /compact now"))
+                } else {
+                    line.or_else(|| Some(format!("~{pct}% · /compact now")))
+                };
+                (p, compact)
+            }
+            ContextPressure::Normal => (ContextPressure::Normal, None),
+        }
+    } else {
+        (ContextPressure::Normal, None)
+    };
+    let footer_h = if cot_area.height >= 5 {
+        u16::from(route_receipt.is_some()) + u16::from(pressure_alert.is_some())
+    } else {
+        0
+    };
+    let [reasoning_area, footer_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(footer_h)]).areas(cot_area);
+    let has_reasoning_or_job = !app.reasoning.is_empty() || app.bg_job.is_some();
+    if has_reasoning_or_job {
+        render_reasoning_body(frame, app, reasoning_area);
+    } else {
+        // Release any large prior-turn reasoning wrap index and keep cache metadata
+        // aligned with the now-empty reasoning buffer.
+        if app.reasoning_wrap.rows.capacity() >= 1000 {
+            app.reasoning_wrap.rows = Vec::new();
+        } else {
+            app.reasoning_wrap.rows.clear();
+        }
+        app.reasoning_wrap.lines = 0;
+        app.reasoning_wrap.fresh_row = false;
+        app.reasoning_wrap.viewport_height = usize::from(reasoning_area.height);
+        app.reasoning_wrap.observed.clear();
+        app.reasoning_wrap.key = Some(crate::app::ReasoningWrapKey {
+            width: reasoning_area.width.saturating_sub(1).max(1),
+            streaming: false,
+            wrap_trim: false,
+            shown: 0,
+            reasoning_len: 0,
+            live_thinking: app.thinking.is_some(),
+            bg_job: false,
+        });
+        app.reasoning_scroll = 0;
+        render_live_execution_spine(frame, app, reasoning_area, chrome);
+    }
+
+    if footer_h > 0 {
+        let mut lines = Vec::new();
+        if let Some(receipt) = route_receipt {
+            lines.push(Line::from(Span::styled(
+                truncate_control_value(&receipt, footer_area.width as usize),
+                Style::new().fg(HUD_PHOSPHOR).add_modifier(Modifier::BOLD),
+            )));
+        }
+        if let Some(alert) = pressure_alert {
+            let style = match context_pressure {
+                ContextPressure::Critical(_) => Style::new()
+                    .fg(crate::ui::hud::HUD_DANGER)
+                    .add_modifier(Modifier::BOLD),
+                _ => Style::new().fg(HUD_GOLD).add_modifier(Modifier::BOLD),
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_control_value(&alert, footer_area.width as usize),
+                style,
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines).style(dim_panel_style()), footer_area);
+    }
+}
+
+/// High-signal Live Execution Spine rendered beside the vertical Fantasia line
+/// whenever no Chain-of-Thought text is streaming (e.g. non-CoT / direct models).
+/// Zero filler noise: when idle with no live/recent execution steps, leaves the
+/// obsidian glass beside the dormant hairline clean and unobstructed.
+fn render_live_execution_spine(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    _chrome: &FrameChrome,
+) {
+    use crate::ui::behavior_state::OrreryNode;
+    use ratatui::style::Color;
+
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let body = if area.width > 1 {
+        Rect {
+            width: area.width.saturating_sub(1),
+            ..area
+        }
+    } else {
+        area
+    };
+    app.panes.push(mouse::PaneId::AgentBay, body);
+    if body.width < 10 || body.height < 2 {
+        return;
+    }
+
+    let snap = crate::ui::behavior_state::snapshot();
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(usize::from(body.height));
+    let max_w = usize::from(body.width);
+
+    // Node-synced color helper (matches Orrery stars 1:1).
+    let node_color = |node: OrreryNode| match node {
+        OrreryNode::Core => HUD_PHOSPHOR,
+        OrreryNode::Read => HUD_BLUE,
+        OrreryNode::Build => HUD_GOLD,
+        OrreryNode::Verify => crate::ui::hud::HUD_VERIFIED,
+        OrreryNode::Net => Color::Rgb(104, 176, 255),
+        OrreryNode::Mem => Color::Rgb(166, 148, 245),
+    };
+
+    // Priority alert if approval is pending.
+    if app.pending_approval.is_some() && lines.len() < usize::from(body.height) {
+        lines.push(Line::from(Span::styled(
+            truncate_control_value("awaiting approval", max_w),
+            Style::new()
+                .fg(crate::ui::hud::HUD_DANGER)
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
+
+    // Live execution spine steps (from live tool_strip + MiniStage recent_steps),
+    // rendered with natural lowercase verbs color-synced 1:1 with Orrery star nodes.
+    let mut step_rows_added = 0usize;
+    let remaining_for_steps = usize::from(body.height).saturating_sub(lines.len());
+    if remaining_for_steps > 0 {
+        if let Some(entry) = app.tool_strip.current().filter(|e| !e.done) {
+            let act = crate::ui::views::agent_view::classify_computer_activity(
+                &entry.name,
+                &entry.args,
+            );
+            let node = OrreryNode::from_subsystem(act.subsystem, act.bay_verb, &entry.args);
+            let verb = act.bay_verb.to_ascii_lowercase();
+            let target_budget = max_w.saturating_sub(verb.len() + 3);
+            let target = truncate_control_value(&entry.name, target_budget);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("▸ {verb} "),
+                    Style::new().fg(node_color(node)).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(target, Style::new().fg(Color::Rgb(218, 234, 246))),
+            ]));
+            step_rows_added += 1;
+        }
+        for step in &snap.recent_steps {
+            if lines.len() >= usize::from(body.height) {
+                break;
+            }
+            if step.active && step_rows_added > 0 {
+                continue;
+            }
+            let (glyph, glyph_fg) = if step.active {
+                ("▸", node_color(step.node))
+            } else if step.ok {
+                ("✓", crate::ui::hud::HUD_VERIFIED)
+            } else {
+                ("×", crate::ui::hud::HUD_DANGER)
+            };
+            let verb = if step.verb.is_empty() {
+                step.node.label().to_ascii_lowercase()
+            } else {
+                step.verb.to_ascii_lowercase()
+            };
+            let target_budget = max_w.saturating_sub(verb.len() + 3);
+            let short_target = step
+                .target
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(step.target.as_str());
+            let target = truncate_control_value(short_target, target_budget);
+            lines.push(Line::from(vec![
+                Span::styled(format!("{glyph} "), Style::new().fg(glyph_fg)),
+                Span::styled(
+                    format!("{verb} "),
+                    Style::new().fg(if step.active {
+                        node_color(step.node)
+                    } else {
+                        Color::Rgb(118, 142, 162)
+                    }),
+                ),
+                Span::styled(
+                    target,
+                    Style::new().fg(if step.active {
+                        Color::Rgb(218, 234, 246)
+                    } else {
+                        Color::Rgb(136, 154, 170)
+                    }),
+                ),
+            ]));
+            step_rows_added += 1;
+        }
+    }
+
+    // Active non-CoT turn with no tool call yet: single minimal live pulse readout.
+    if step_rows_added == 0
+        && lines.len() < usize::from(body.height)
+        && let Some(thinking) = &app.thinking
+    {
+        let secs = thinking.started.elapsed().as_secs_f32();
+        let label = format!("▸ working · {secs:.1}s");
+        lines.push(Line::from(Span::styled(
+            truncate_control_value(&label, max_w),
+            Style::new().fg(HUD_PHOSPHOR),
+        )));
+    }
+
+    if !lines.is_empty() {
+        frame.render_widget(Paragraph::new(lines), body);
+    }
+}
+
 pub(crate) fn render_reasoning_body(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let (cancel_area, body) = if app.bg_job.is_some() && area.height >= 2 {
+    let bg_cancel_text = app
+        .bg_job
+        .as_ref()
+        .map(|job| format!("{} · Esc cancels", job.operation()));
+    let (cancel_area, body) = if let Some(ref label) = bg_cancel_text
+        && area.height >= 2
+    {
+        let label_cols = unicode_width::UnicodeWidthStr::width(label.as_str());
+        let cancel_h = if area.height >= 3 && label_cols > usize::from(area.width) {
+            2
+        } else {
+            1
+        };
         let [cancel, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+            Layout::vertical([Constraint::Length(cancel_h), Constraint::Min(1)]).areas(area);
         (Some(cancel), body)
     } else {
         (None, area)
@@ -1440,9 +1720,10 @@ pub(crate) fn render_reasoning_body(frame: &mut Frame, app: &mut App, area: Rect
     // This is the exact text viewport after the scrollbar gutter. Portrait
     // cells stay outside this rect so they cannot enter the copy selection.
     app.panes.push(mouse::PaneId::AgentBay, body);
-    if let (Some(cancel_area), Some(job)) = (cancel_area, app.bg_job.as_ref()) {
+    if let (Some(cancel_area), Some(label)) = (cancel_area, bg_cancel_text) {
         frame.render_widget(
-            Paragraph::new(format!("{} · Esc cancels", job.operation()))
+            Paragraph::new(label)
+                .wrap(Wrap { trim: false })
                 .style(Style::new().fg(HUD_DIM)),
             cancel_area,
         );

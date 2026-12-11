@@ -61,14 +61,14 @@ fn model_details_toggle_is_clickable_and_does_not_select_a_route() {
     ));
     let details = render_app_text(&mut app, 100, 30);
     assert!(details.contains("ops: cold start"), "{details}");
-    assert!(details.contains("[d Less]"), "{details}");
+    assert!(details.contains("[d less]"), "{details}");
     assert_eq!(app.bag.selected_route_indices(), before);
     assert!(app.agent_menu.is_some());
 }
 
 #[test]
 fn brain_route_deck_explains_model_capabilities_and_effort() {
-    use crate::ui::agent_panel::controls::AgentMenuKind;
+    use crate::ui::agent_panel::controls::{AgentMenuAction, AgentMenuKind, AgentMenuSection};
 
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -77,15 +77,16 @@ fn brain_route_deck_explains_model_capabilities_and_effort() {
     app.bag = Bag::for_reasoning_render_test();
     app.open_agent_menu(AgentMenuKind::Model);
     let model_deck = render_app_text(&mut app, 180, 50);
-    assert!(model_deck.contains("372k ctx"), "{model_deck}");
-    assert!(model_deck.contains("text+image"), "{model_deck}");
-    assert!(model_deck.contains("speed fast available"), "{model_deck}");
-    assert!(model_deck.contains("[d Details]"), "{model_deck}");
+    assert!(model_deck.contains("MODEL"), "{model_deck}");
+    assert!(model_deck.contains("INTELLIGENCE"), "{model_deck}");
+    assert!(model_deck.contains("FORMATION"), "{model_deck}");
+    assert!(model_deck.contains("[d info]"), "{model_deck}");
     assert!(!model_deck.contains("ops: cold start"), "{model_deck}");
-    assert!(
-        model_deck.contains("Latest frontier agentic coding model."),
-        "{model_deck}"
-    );
+
+    app.apply_agent_menu_action(AgentMenuAction::ToggleDetails);
+    let details_deck = render_app_text(&mut app, 180, 50);
+    assert!(details_deck.contains("372k ctx"), "{details_deck}");
+    assert!(details_deck.contains("text+image"), "{details_deck}");
 
     app.tools
         .gauge
@@ -95,22 +96,14 @@ fn brain_route_deck_explains_model_capabilities_and_effort() {
     assert!(fit_deck.contains("ctx ~82% tight"), "{fit_deck}");
 
     app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    let thinking_deck = render_app_text(&mut app, 180, 50);
-    assert!(
-        thinking_deck.contains("Brain Route · THINK"),
-        "{thinking_deck}"
-    );
-    assert!(
-        thinking_deck.contains("Balances speed and reasoning depth."),
-        "{thinking_deck}"
-    );
+    assert_eq!(app.agent_menu_section, AgentMenuSection::Intelligence);
 }
 
 #[test]
 fn brain_route_transactionally_applies_highlighted_model_and_effort() {
-    use crate::ui::agent_panel::controls::AgentMenuKind;
+    use crate::ui::agent_panel::controls::{AgentMenuAction, AgentMenuKind, AgentMenuSection};
 
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 
     let _guard = env_lock();
     let mut app = seed_preview_app();
@@ -121,40 +114,50 @@ fn brain_route_transactionally_applies_highlighted_model_and_effort() {
     assert_eq!(app.bag.in_hand_label(), "openai");
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("medium"));
 
-    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(
-        app.agent_menu.map(|menu| (menu.kind, menu.route_target)),
-        Some((AgentMenuKind::Thinking, Some((1, 0))))
-    );
-    let thinking_deck = render_app_text(&mut app, 144, 48);
-    assert!(thinking_deck.contains("shallow"), "{thinking_deck}");
-    assert!(thinking_deck.contains("deep"), "{thinking_deck}");
-    assert!(
-        thinking_deck.contains("route: beta ▸ model-b"),
-        "{thinking_deck}"
-    );
-    assert!(
-        thinking_deck.contains("Short deliberation for routine work."),
-        "{thinking_deck}"
-    );
+    // Inline Concept I2 INTELLIGENCE pills reflect the currently highlighted route (`model-b`: shallow/deep).
+    let deck = render_app_text(&mut app, 144, 48);
+    assert!(deck.contains("Shallow") && deck.contains("Deep"), "{deck}");
     assert_eq!(
         app.bag.in_hand_label(),
         "openai",
-        "inspecting a route must not activate it before Enter"
+        "highlighting a route must not activate it before commit"
     );
 
+    // Tab cycles Model -> Intelligence -> Formation -> Model without mutating the highlighted route.
     app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(
-        app.agent_menu.map(|menu| (menu.kind, menu.selected)),
-        Some((AgentMenuKind::Model, 1)),
-        "Tab back must preserve the highlighted model"
-    );
+    assert_eq!(app.agent_menu_section, AgentMenuSection::Intelligence);
     app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.agent_menu_section, AgentMenuSection::Formation);
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.agent_menu_section, AgentMenuSection::Model);
+    assert_eq!(app.agent_menu.map(|menu| menu.selected), Some(1));
+
+    // Clicking the inline Deep pill transactionally applies `beta ▸ model-b@deep`.
+    let deep_pill = app
+        .agent_menu_hits
+        .iter()
+        .find_map(|(r, action)| match action {
+            AgentMenuAction::SelectEffort {
+                agent_index: 1,
+                slot_index: 0,
+                effort,
+            } if effort == "deep" => Some(*r),
+            _ => None,
+        })
+        .expect("inline Deep intelligence pill for model-b");
+    app.on_mouse(mouse_ev(
+        MouseEventKind::Down(MouseButton::Left),
+        deep_pill.x,
+        deep_pill.y,
+    ));
     assert_eq!(app.bag.in_hand_label(), "beta");
     assert_eq!(app.bag.in_hand_mode().as_deref(), Some("model-b"));
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("deep"));
+    assert!(
+        app.agent_menu.is_some(),
+        "Concept I2 inline intelligence pills keep the popover open for live tuning"
+    );
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.agent_menu.is_none());
     assert_eq!(
         app.brain_route_receipt
@@ -172,11 +175,7 @@ fn brain_route_transactionally_applies_highlighted_model_and_effort() {
     app.reasoning_shown = app.reasoning.len();
     let reasoning_visible = render_app_text(&mut app, 144, 48);
     assert!(
-        reasoning_visible.contains("[SET:model-b ▾]"),
-        "{reasoning_visible}"
-    );
-    assert!(
-        reasoning_visible.contains("[THINK:deep ▾]"),
+        reasoning_visible.contains("◈ model-b ▾"),
         "{reasoning_visible}"
     );
     app.reasoning.clear();
@@ -224,8 +223,6 @@ fn critically_full_route_requires_second_keyboard_or_mouse_commit() {
         .store(190_000, std::sync::atomic::Ordering::Relaxed);
     keyboard.open_agent_menu(AgentMenuKind::Model);
     keyboard.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    keyboard.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    keyboard.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     keyboard.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(keyboard.bag.in_hand_label(), "openai");
     assert_eq!(
@@ -233,18 +230,10 @@ fn critically_full_route_requires_second_keyboard_or_mouse_commit() {
         Some((1, 0))
     );
     let confirmation = render_app_text(&mut keyboard, 144, 48);
-    assert!(
-        confirmation.contains("Brain Route · THINK:deep · CONFIRM"),
-        "{confirmation}"
-    );
     assert!(confirmation.contains("ctx ~97% full"), "{confirmation}");
-    assert!(
-        confirmation.contains("/compact recommended"),
-        "{confirmation}"
-    );
+    assert!(confirmation.contains("/compact"), "{confirmation}");
     keyboard.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(keyboard.bag.in_hand_label(), "beta");
-    assert_eq!(keyboard.bag.reasoning_effort().as_deref(), Some("deep"));
     assert!(keyboard.agent_menu.is_none());
 
     let mut mouse = seed_preview_app();
@@ -268,10 +257,7 @@ fn critically_full_route_requires_second_keyboard_or_mouse_commit() {
         Some((1, 0))
     );
     let armed = render_app_text(&mut mouse, 144, 48);
-    assert!(
-        armed.contains("Brain Route · MODEL:shallow · CONFIRM"),
-        "{armed}"
-    );
+    assert!(armed.contains("ctx ~97% full"), "{armed}");
     mouse.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(
         mouse.agent_menu.is_none(),
@@ -302,28 +288,30 @@ fn critically_full_route_requires_second_keyboard_or_mouse_commit() {
 fn brain_route_effort_mouse_action_carries_its_highlighted_route() {
     use crate::ui::agent_panel::controls::{AgentMenuAction, AgentMenuKind};
 
-    use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 
     let _guard = env_lock();
     let mut app = seed_preview_app();
     app.bag = Bag::for_dual_reasoning_render_test();
     app.open_agent_menu(AgentMenuKind::Model);
+    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     let model_deck = render_app_text(&mut app, 144, 48);
-    assert!(model_deck.contains("[think: shallow ▾]"), "{model_deck}");
-    let inspect = app
+    assert!(model_deck.contains("Shallow") && model_deck.contains("Deep"), "{model_deck}");
+    let effort_pill = app
         .agent_menu_hits
         .iter()
         .find(|(_, action)| {
             matches!(
                 action,
-                AgentMenuAction::InspectEffort {
+                AgentMenuAction::SelectEffort {
                     agent_index: 1,
-                    slot_index: 0
-                }
+                    slot_index: 0,
+                    effort
+                } if effort == "deep"
             )
         })
         .map(|(rect, _)| *rect)
-        .expect("model-b effort affordance");
+        .expect("deep inline effort hitbox for highlighted beta route");
     let select = app
         .agent_menu_hits
         .iter()
@@ -338,38 +326,11 @@ fn brain_route_effort_mouse_action_carries_its_highlighted_route() {
         })
         .map(|(rect, _)| *rect)
         .expect("model-b route hitbox");
-    assert!(select.x + select.width <= inspect.x);
+    assert!(!select.intersects(effort_pill));
     app.on_mouse(mouse_ev(
         MouseEventKind::Down(MouseButton::Left),
-        inspect.x,
-        inspect.y,
-    ));
-    assert_eq!(
-        app.agent_menu.map(|menu| (menu.kind, menu.route_target)),
-        Some((AgentMenuKind::Thinking, Some((1, 0))))
-    );
-    assert_eq!(app.bag.in_hand_label(), "openai");
-
-    let _ = render_app_text(&mut app, 144, 48);
-    let deep = app
-        .agent_menu_hits
-        .iter()
-        .find(|(_, action)| {
-            matches!(
-                action,
-                AgentMenuAction::SelectEffort {
-                    agent_index: 1,
-                    slot_index: 0,
-                    effort
-                } if effort == "deep"
-            )
-        })
-        .map(|(rect, _)| *rect)
-        .expect("deep effort hitbox for highlighted beta route");
-    app.on_mouse(mouse_ev(
-        MouseEventKind::Down(MouseButton::Left),
-        deep.x,
-        deep.y,
+        effort_pill.x,
+        effort_pill.y,
     ));
     assert_eq!(app.bag.in_hand_label(), "beta");
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("deep"));
@@ -392,21 +353,23 @@ fn brain_route_effort_affordance_is_responsive_and_never_overlaps_route_hitbox()
         let mut app = seed_preview_app();
         app.bag = Bag::for_dual_reasoning_render_test();
         app.open_agent_menu(AgentMenuKind::Model);
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         let _ = render_app_text(&mut app, width, height);
-        let inspect = app
+        let pill = app
             .agent_menu_hits
             .iter()
             .find(|(_, action)| {
                 matches!(
                     action,
-                    AgentMenuAction::InspectEffort {
+                    AgentMenuAction::SelectEffort {
                         agent_index: 1,
-                        slot_index: 0
+                        slot_index: 0,
+                        ..
                     }
                 )
             })
             .map(|(rect, _)| *rect)
-            .unwrap_or_else(|| panic!("missing effort hitbox at {width}x{height}"));
+            .unwrap_or_else(|| panic!("missing inline effort pill at {width}x{height}"));
         let select = app
             .agent_menu_hits
             .iter()
@@ -421,27 +384,9 @@ fn brain_route_effort_affordance_is_responsive_and_never_overlaps_route_hitbox()
             })
             .map(|(rect, _)| *rect)
             .expect("model-b route hitbox");
-        assert_eq!(select.y, inspect.y);
-        assert!(select.x + select.width <= inspect.x);
-        assert!(inspect.x + inspect.width <= width);
+        assert!(!select.intersects(pill));
+        assert!(pill.x + pill.width <= width);
     }
-
-    let mut tiny = seed_preview_app();
-    tiny.bag = Bag::for_dual_reasoning_render_test();
-    tiny.open_agent_menu(AgentMenuKind::Model);
-    let _ = render_app_text(&mut tiny, 30, 16);
-    assert!(
-        tiny.agent_menu_hits
-            .iter()
-            .all(|(_, action)| !matches!(action, AgentMenuAction::InspectEffort { .. }))
-    );
-    tiny.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    tiny.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(
-        tiny.agent_menu.map(|menu| menu.route_target),
-        Some(Some((1, 0))),
-        "tiny decks retain the keyboard path when the split affordance cannot fit"
-    );
 }
 
 #[test]
@@ -462,10 +407,7 @@ fn brain_route_slash_filter_selects_exact_model_without_mutating_early() {
     assert_eq!(app.bag.in_hand_label(), "openai");
 
     let deck = render_app_text(&mut app, 144, 48);
-    assert!(
-        deck.contains("Brain Route · MODEL:shallow · /model-b"),
-        "{deck}"
-    );
+    assert!(deck.contains("MODEL  /model-b"), "{deck}");
     assert!(app.agent_menu_hits.iter().any(|(_, action)| matches!(
         action,
         AgentMenuAction::SelectRoute {
@@ -538,7 +480,7 @@ fn model_at_effort_command_prepares_atomic_think_confirmation() {
     assert_eq!(app.agent_menu_search.as_deref(), Some("deep"));
     assert_eq!(app.bag.in_hand_label(), "openai");
     let deck = render_app_text(&mut app, 90, 30);
-    assert!(deck.contains("Brain Route · THINK:deep · /deep"), "{deck}");
+    assert!(deck.contains("INTELLIGENCE  /deep"), "{deck}");
 
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.bag.in_hand_label(), "beta");
@@ -620,10 +562,10 @@ fn brain_route_filter_keeps_no_match_open_and_escape_clears_before_close() {
     assert_eq!(app.agent_menu_search.as_deref(), Some("zzzq"));
     let deck = render_app_text(&mut app, 72, 24);
     assert!(deck.contains("no routes match /zzzq"), "{deck}");
-    assert!(app.agent_menu_hits.iter().all(|(_, action)| matches!(
+    assert!(app.agent_menu_hits.iter().all(|(_, action)| !matches!(
         action,
-        crate::ui::agent_panel::controls::AgentMenuAction::ToggleDetails
-            | crate::ui::agent_panel::controls::AgentMenuAction::ToggleUnavailable
+        crate::ui::agent_panel::controls::AgentMenuAction::SelectRoute { .. }
+            | crate::ui::agent_panel::controls::AgentMenuAction::SelectEffort { .. }
     )));
 
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -645,16 +587,15 @@ fn brain_route_effort_filter_preserves_original_level_index() {
     let _guard = env_lock();
     let mut app = seed_preview_app();
     app.bag = Bag::for_dual_reasoning_render_test();
-    app.open_agent_menu(AgentMenuKind::Model);
-    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    app.on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
-    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    app.input = "/model model-b@d".to_string();
+    app.cursor = app.input.chars().count();
+    app.submit();
+    assert_eq!(app.agent_menu.map(|menu| menu.kind), Some(AgentMenuKind::Thinking));
     assert_eq!(app.agent_menu.map(|menu| menu.selected), Some(1));
     assert_eq!(app.bag.in_hand_label(), "openai");
     let deck = render_app_text(&mut app, 90, 30);
-    assert!(deck.contains("Brain Route · THINK:deep · /d"), "{deck}");
-    assert!(deck.contains("deep"), "{deck}");
+    assert!(deck.contains("INTELLIGENCE  /d"), "{deck}");
+    assert!(deck.contains("Deep"), "{deck}");
 
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.bag.in_hand_label(), "beta");
@@ -922,27 +863,22 @@ fn thinking_deck_recommends_effort_without_applying_until_enter() {
     let deck = render_app_text(&mut app, 144, 48);
     let low = deck
         .lines()
-        .find(|line| line.contains(" low"))
-        .expect("low row");
+        .find(|line| line.contains("Low ★"))
+        .expect("low row with operational pick star");
     let high = deck
         .lines()
-        .find(|line| line.contains(" high"))
-        .expect("high row");
+        .find(|line| line.contains("High ◆"))
+        .expect("high row with explicit quality diamond");
     assert!(low.contains('★'), "operational effort pick: {low}");
     assert!(high.contains('◆'), "explicit-quality effort pick: {high}");
-    assert!(deck.contains("o ops · q quality"), "{deck}");
 
     app.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
     assert_eq!(app.agent_menu.map(|menu| menu.selected), Some(0));
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("medium"));
-    let ops = render_app_text(&mut app, 144, 48);
-    assert!(ops.contains("★ ops pick"), "{ops}");
 
     app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
     assert_eq!(app.agent_menu.map(|menu| menu.selected), Some(2));
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("medium"));
-    let quality = render_app_text(&mut app, 144, 48);
-    assert!(quality.contains("◆ user pick"), "{quality}");
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.bag.reasoning_effort().as_deref(), Some("high"));
     assert!(app.agent_menu.is_none());

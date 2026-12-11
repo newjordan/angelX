@@ -69,6 +69,7 @@ pub enum TurnEvent {
     RolloutCaptureError(String),
     SpendMilestone { input_tokens: u64 },
     SubmissionSlot(SubmissionSlotTelemetry),
+    Momentum(crate::agent::harness::MomentumSnapshot),
     Media {
         kind: String,
         label: String,
@@ -412,6 +413,11 @@ impl ToolRegistry {
 
     pub(crate) fn reset_tool_activations(&self) {
         self.tool_activations.reset();
+    }
+
+    pub(crate) fn activate_skill_for_hint(&self) {
+        self.tool_activations
+            .activate(["skill"], tool_search_activation_limit().max(1));
     }
 
     pub(crate) fn set_live_tool_router(&self, program: Option<angel_live::Program>) {
@@ -1196,6 +1202,8 @@ impl ToolRegistry {
             self.deferred.remove(index);
             self.inverses.remove(index);
         }
+        let small_ws_only_essential =
+            small_workspace_route() && tool_schema_profile() == ToolSchemaProfile::Essential;
         let entries: Vec<ToolDef> = self
             .tools
             .iter()
@@ -1203,6 +1211,7 @@ impl ToolRegistry {
             .filter(|(tool, deferred)| {
                 **deferred
                     || !is_coding_hot_path_tool(tool.name())
+                    || (small_ws_only_essential && !is_essential_small_workspace_tool(tool.name()))
                     || (small_workspace_route() && !is_small_workspace_tool(tool.name()))
             })
             .map(|(t, _)| t.def())
@@ -1361,10 +1370,15 @@ impl ToolRegistry {
         let campaign_literature = full
             .iter()
             .any(|definition| definition.name == "campaign_lead");
+        let small_ws = coding_hot_path && small_workspace_route();
+        let essential_small_ws =
+            small_ws && tool_schema_profile() == ToolSchemaProfile::Essential;
         self.with_activated_tools(
             full.iter()
                 .filter(|definition| {
-                    (if coding_hot_path && small_workspace_route() {
+                    (if essential_small_ws {
+                        is_essential_small_workspace_tool(&definition.name)
+                    } else if small_ws {
                         is_small_workspace_tool(&definition.name)
                     } else if coding_hot_path {
                         is_coding_hot_path_tool(&definition.name)
@@ -1770,6 +1784,12 @@ pub(crate) fn is_essential_tool(name: &str) -> bool {
             | "multi_edit"
             | "apply_patch"
             | "shell"
+            | "proc_run"
+            | "proc_status"
+            | "proc_wait"
+            | "proc_stop"
+            | "web_fetch"
+            | "vision_look"
             | "grep"
             | "find_files"
             | "list_dir"
@@ -1921,11 +1941,24 @@ fn small_workspace_route() -> bool {
     env_flag(SMALL_WORKSPACE_ROUTE_ENV, false)
 }
 
-fn is_small_workspace_tool(name: &str) -> bool {
+fn is_essential_small_workspace_tool(name: &str) -> bool {
     matches!(
         name,
         "shell" | "read_file" | "write_file" | "str_replace" | "tool_search"
     )
+}
+
+fn is_small_workspace_tool(name: &str) -> bool {
+    is_essential_small_workspace_tool(name)
+        || matches!(
+            name,
+            "proc_run"
+                | "proc_status"
+                | "proc_wait"
+                | "proc_stop"
+                | "web_fetch"
+                | "vision_look"
+        )
 }
 
 pub(crate) fn is_coding_hot_path_tool(name: &str) -> bool {

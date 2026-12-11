@@ -571,10 +571,18 @@ impl Bag {
         // can never pin the brain to a dead box. OpenRouter free seats are
         // selectable on the sota box; they are not auto-elected.
         let openai_oauth_available = codex_startup.shared.is_some();
+        let daybreak_enabled = env_flag("ANGEL_DAYBREAK", false);
+        let daybreak_available = openai_oauth_available
+            && codex_startup
+                .catalog
+                .models()
+                .iter()
+                .any(|c| c.daybreak_program().is_some());
         let driver_pref = std::env::var("ANGEL_DRIVER")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+            .or_else(|| (daybreak_enabled && daybreak_available).then(|| "daybreak".to_string()))
             .or_else(|| openai_oauth_available.then(|| "openai".to_string()))
             .or_else(|| longcat_configured.then(|| "longcat".to_string()));
         // Probing every endpoint on launch makes the TUI hang on dead boxes, so it's
@@ -766,6 +774,13 @@ impl Bag {
                     levels,
                     metadata,
                 );
+                let club = if daybreak_enabled
+                    && let Some(program) = candidate.daybreak_program()
+                {
+                    club.with_cyber_access_program(program)
+                } else {
+                    club
+                };
                 let route_selection = if candidate.slug == model {
                     selection.clone()
                 } else {
@@ -788,7 +803,9 @@ impl Bag {
                         true,
                     ))
                     .with_reasoning_summary(
-                        crate::agent::openai_codex::configured_openai_reasoning_summary(),
+                        crate::agent::openai_codex::configured_openai_reasoning_summary_for(
+                            &candidate.default_reasoning_summary,
+                        ),
                     )
                     .with_verbosity(candidate.effective_verbosity())
                     .with_service_tier(candidate.effective_service_tier())
@@ -846,11 +863,21 @@ impl Bag {
                 })
                 .collect();
             if !daybreak.is_empty() {
-                let mut start = wanted.as_deref().and_then(|wanted| {
-                    daybreak
-                        .iter()
-                        .position(|(candidate, _)| candidate.slug == wanted)
-                });
+                let mut start = wanted
+                    .as_deref()
+                    .and_then(|wanted| {
+                        daybreak
+                            .iter()
+                            .position(|(candidate, _)| candidate.slug == wanted)
+                    })
+                    .or_else(|| {
+                        (wanted.is_none()).then(|| {
+                            daybreak
+                                .iter()
+                                .position(|(c, _)| c.slug == "gpt-daybreak-blue-latest")
+                                .or_else(|| daybreak.iter().position(|(c, _)| c.slug == "gpt-6-sol"))
+                        })?
+                    });
                 if let Some(wanted) = &wanted
                     && start.is_none()
                 {
@@ -920,7 +947,9 @@ impl Bag {
                             true,
                         ))
                         .with_reasoning_summary(
-                            crate::agent::openai_codex::configured_openai_reasoning_summary(),
+                            crate::agent::openai_codex::configured_openai_reasoning_summary_for(
+                                &candidate.default_reasoning_summary,
+                            ),
                         )
                         .with_verbosity(candidate.effective_verbosity())
                         .with_service_tier(candidate.effective_service_tier())

@@ -28,7 +28,6 @@ pub(crate) const BRIGHT: Color = Color::Rgb(234, 246, 255);
 pub(crate) const ACCENT: Color = crate::ui::hud::HUD_PHOSPHOR;
 const READY: Color = crate::ui::hud::HUD_VERIFIED;
 const EDGE: Color = crate::ui::hud::HUD_BLUE;
-const PICK_BG: Color = crate::ui::hud::HUD_PICK_BG;
 
 pub(crate) struct Composed {
     pub(crate) buffer: Buffer,
@@ -80,6 +79,7 @@ enum RowHit {
 
 pub(crate) fn compose(page: &Page, width: u16, most_rows: u16, title_rows: u16, pill: bool) -> Composed {
     let room = usize::from(width.saturating_sub(2 * INSET)).max(1);
+    let accent = crate::ui::hud::theme_accent_fg();
     let text = Style::default().fg(TEXT);
     let soft = Style::default().fg(SOFT);
     let mut rows: Vec<Row> = Vec::new();
@@ -91,13 +91,13 @@ pub(crate) fn compose(page: &Page, width: u16, most_rows: u16, title_rows: u16, 
         rows.push((Vec::new(), None));
         field = Some(rows.len());
         let shown = if f.shown.is_empty() {
-            vec![("› ".to_string(), Style::default().fg(ACCENT)), (f.hint.to_string(), soft)]
+            vec![("› ".to_string(), Style::default().fg(accent)), (f.hint.to_string(), soft)]
         } else {
             let chars: Vec<char> = f.shown.chars().collect();
             let keep = room.saturating_sub(4);
             let tail: String = chars[chars.len().saturating_sub(keep)..].iter().collect();
             vec![
-                ("› ".to_string(), Style::default().fg(ACCENT)),
+                ("› ".to_string(), Style::default().fg(accent)),
                 (tail, Style::default().fg(BRIGHT)),
                 ("▏".to_string(), soft),
             ]
@@ -107,7 +107,7 @@ pub(crate) fn compose(page: &Page, width: u16, most_rows: u16, title_rows: u16, 
     if let Some(note) = &page.note {
         rows.push((Vec::new(), None));
         for line in wrap(note, room).into_iter().take(2) {
-            rows.push((vec![(line, Style::default().fg(ACCENT))], None));
+            rows.push((vec![(line, Style::default().fg(accent))], None));
         }
     }
     let about: Vec<String> = page
@@ -134,7 +134,7 @@ pub(crate) fn compose(page: &Page, width: u16, most_rows: u16, title_rows: u16, 
             }
             let number = if numbered && index < 9 { format!("{}  ", index + 1) } else { "   ".into() };
             let mut runs = vec![
-                (number, Style::default().fg(if picked { ACCENT } else { SOFT })),
+                (number, Style::default().fg(if picked { accent } else { SOFT })),
                 (
                     item.label.clone(),
                     if picked { Style::default().fg(BRIGHT).add_modifier(Modifier::BOLD) } else { text },
@@ -175,7 +175,7 @@ pub(crate) fn compose(page: &Page, width: u16, most_rows: u16, title_rows: u16, 
             let mut x = INSET;
             for (key, word) in &keys {
                 let start = x;
-                x = buffer.set_stringn(x, bar_y, key, usize::from(right.saturating_sub(x)), Style::default().fg(ACCENT)).0;
+                x = buffer.set_stringn(x, bar_y, key, usize::from(right.saturating_sub(x)), Style::default().fg(accent)).0;
                 x = buffer.set_stringn(x, bar_y, format!(" {word}"), usize::from(right.saturating_sub(x)), soft).0;
                 let what = match *key {
                     "Esc" => Some(Hit::Back),
@@ -192,17 +192,18 @@ pub(crate) fn compose(page: &Page, width: u16, most_rows: u16, title_rows: u16, 
         if y >= bar_y {
             continue;
         }
+        let pick_bg = crate::ui::hud::pick_bg();
         let shaded = !pill && Some(i) == cursor;
         if shaded {
             for x in INSET.saturating_sub(1)..right.saturating_add(1).min(width) {
                 if let Some(cell) = buffer.cell_mut((x, y)) {
-                    cell.set_bg(PICK_BG);
+                    cell.set_bg(pick_bg);
                 }
             }
         }
         let mut x = INSET;
         for (words, style) in runs {
-            let style = if shaded { style.bg(PICK_BG) } else { *style };
+            let style = if shaded { style.bg(pick_bg) } else { *style };
             x = buffer.set_stringn(x, y, words, usize::from(right.saturating_sub(x)), style).0;
         }
         if let Some(RowHit::Item(index)) = hit {
@@ -262,11 +263,12 @@ pub(crate) fn paint_box_tinted(
     card: &Buffer,
     border_color: Color,
 ) {
+    let modal_bg = crate::ui::hud::modal_bg();
     Clear.render(area, buf);
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_bg(crate::ui::hud::HUD_MODAL_BG);
+                cell.set_bg(modal_bg);
             }
         }
     }
@@ -276,17 +278,13 @@ pub(crate) fn paint_box_tinted(
             if let Some(cell) = buf.cell_mut((x, y))
                 && cell.bg == Color::Reset
             {
-                cell.set_bg(crate::ui::hud::HUD_MODAL_BG);
+                cell.set_bg(modal_bg);
             }
         }
     }
     Block::default()
         .borders(Borders::ALL)
-        .border_type(if crate::ui::glyphs::ascii_chrome_enabled() {
-            BorderType::Plain
-        } else {
-            BorderType::Rounded
-        })
+        .border_type(BorderType::Plain)
         .border_style(Style::default().fg(border_color))
         .render(area, buf);
     let cap = crate::ui::hud::title_cap();
@@ -299,9 +297,7 @@ pub(crate) fn paint_box_tinted(
                 area.y + 1,
                 format!("{cap} "),
                 room,
-                Style::default()
-                    .fg(border_color)
-                    .bg(crate::ui::hud::HUD_MODAL_BG),
+                Style::default().fg(border_color).bg(modal_bg),
             )
             .0;
     }
@@ -312,7 +308,7 @@ pub(crate) fn paint_box_tinted(
         usize::from(area.right().saturating_sub(INSET).saturating_sub(tx)),
         Style::default()
             .fg(BRIGHT)
-            .bg(crate::ui::hud::HUD_MODAL_BG)
+            .bg(modal_bg)
             .add_modifier(Modifier::BOLD),
     );
 }
@@ -426,6 +422,17 @@ pub(crate) fn native_card(root: Rect, page: &Page) -> Option<(angel_glass::card:
     card.field = composed.field;
     card.knight = knight(page.pose);
     card.busy = page.busy;
+    // Concept B Motherboard Dock whisper `sacred-grid.art` full-card hexagonal Flower-of-Life
+    // backdrop clipped cleanly to top-right & bottom-left stepped notches.
+    card.sacred_backdrop = Some(angel_glass::card::CardSacredBackdrop {
+        rect: Rect::new(0, 0, area.width, area.height),
+        color: [0.24, 0.68, 0.80, 0.72],
+        accent: [0.36, 0.82, 0.92, 1.0],
+        intensity: 0.36,
+        scale: 0.48,
+        center: [0.5, 0.5],
+        notch_clip: 3,
+    });
     Some((card, offset(composed.hits, area)))
 }
 

@@ -188,6 +188,30 @@ impl App {
         }
     }
 
+    pub(crate) fn has_open_stage(&self) -> bool {
+        if self.scryglass.active_media().is_some() {
+            return true;
+        }
+        let resolved = self.scryglass.controller.resolved_scene(
+            self.lifecycle_ceremony_active(),
+            false,
+            false,
+        );
+        matches!(
+            resolved,
+            crate::ui::scryglass::StageSurface::Research
+                | crate::ui::scryglass::StageSurface::Observatory
+                | crate::ui::scryglass::StageSurface::Reinforce
+                | crate::ui::scryglass::StageSurface::AgentGraph
+                | crate::ui::scryglass::StageSurface::Assets
+                | crate::ui::scryglass::StageSurface::Vault
+                | crate::ui::scryglass::StageSurface::Still(_)
+                | crate::ui::scryglass::StageSurface::Document(_)
+                | crate::ui::scryglass::StageSurface::Video(_)
+                | crate::ui::scryglass::StageSurface::Fault
+        )
+    }
+
     pub(crate) fn focus_module(&mut self, id: &str) {
         if id != "artifacts" {
             self.scryglass_drag = None;

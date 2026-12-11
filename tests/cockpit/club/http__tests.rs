@@ -2278,8 +2278,8 @@ fn qwen4_model_detection_and_low_effort_runaway_guards() {
     let low = serde_json::json!({ "reasoning_effort": "low" });
     let high = serde_json::json!({ "reasoning_effort": "high" });
     let xhigh = serde_json::json!({ "reasoning_effort": "xhigh" });
-    assert_eq!(qwen4_low_effort_think_abort_secs(true, &low), 120);
-    assert_eq!(qwen4_low_effort_think_abort_secs(false, &low), 150);
+    assert_eq!(qwen4_low_effort_think_abort_secs(true, &low), 75);
+    assert_eq!(qwen4_low_effort_think_abort_secs(false, &low), 90);
     assert_eq!(qwen4_low_effort_think_abort_secs(true, &high), 0);
     assert_eq!(qwen4_low_effort_think_abort_secs(false, &xhigh), 0);
 

@@ -2144,6 +2144,12 @@ pub fn landmark_folder() -> std::path::PathBuf {
     static PACKAGED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     PACKAGED
         .get_or_init(|| {
+            if let Some(root) = std::env::var_os("ANGEL_DELVE_DIR").filter(|v| !v.is_empty()) {
+                let path = std::path::PathBuf::from(root).join(OWN);
+                if path.is_dir() {
+                    return path;
+                }
+            }
             if let Some(root) = std::env::var_os("ANGEL_RESOURCE_DIR").filter(|v| !v.is_empty()) {
                 return std::path::PathBuf::from(root).join(OWN);
             }

@@ -2,4 +2,5 @@
 //! Kitty-graphics transport, and the diacritic code table it includes.
 
 pub mod canvas;
+pub mod hires;
 pub mod protocol;

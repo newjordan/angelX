@@ -1282,6 +1282,13 @@ fn run_turn_tiered(
             bubble.tools.join(", ")
         )));
     }
+    let skill_hints = registry
+        .gauge
+        .pending_skill_hints
+        .swap(0, Ordering::Relaxed);
+    if skill_hints > 0 {
+        registry.activate_skill_for_hint();
+    }
     let core_catalog = super::core_catalog::current().unwrap_or_else(super::core_catalog::snapshot);
     let mut defs =
         registry.defs_for_driver_turn(ctx_window, max_hops.is_some(), competition, metered_sota);
@@ -1311,10 +1318,6 @@ fn run_turn_tiered(
     let tool_schema_peak_tokens = std::cell::Cell::new(tool_schema_tokens);
     let tool_schema_token_requests = std::cell::Cell::new(0usize);
     let discovered_tool_schema_failures = std::cell::Cell::new(0usize);
-    let skill_hints = registry
-        .gauge
-        .pending_skill_hints
-        .swap(0, Ordering::Relaxed);
     let lsp_postcheck =
         env_flag("ANGEL_POST_EDIT_DIAGNOSTICS", true) && registry.has_tool("lsp_diagnostics");
     let mut hop: usize = 0;
@@ -1554,6 +1557,9 @@ fn run_turn_tiered(
     let mut attempted_opaque_generation = 0;
     let unverified_completion_claims = std::cell::Cell::new(0usize);
     let mut checkpoint = book::q_stop::Checkpoint::default();
+    let mut comp_closeout_blocks = 0usize;
+    let mut clean_ship_blocks = 0usize;
+    let mut momentum = MomentumEngine::new();
     let mut loop_facts: Vec<book::Raise> = Vec::new();
     let mut watcher_announced: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut mutation_seen = false;
@@ -2281,9 +2287,17 @@ fn run_turn_tiered(
         let rolling_flush = cache_stable
             && rolling_rewrite_hops > 0
             && deferred_rewrite_hops.get() >= rolling_rewrite_hops.max(4);
+        let explicit_rolling_min = std::env::var_os("ANGEL_ROLLING_REWRITE_MIN_TOKENS").is_some();
         let rolling_rewrite_min_tokens = env_usize("ANGEL_ROLLING_REWRITE_MIN_TOKENS", 24_000);
         let rolling_rewrite_min_tokens = if rolling_rewrite_min_tokens > 0 && effective_budget > 0 {
-            rolling_rewrite_min_tokens.min(effective_budget / 6)
+            if !explicit_rolling_min && effective_budget >= 96_000 {
+                // On large-window prompt-cache models (e.g. 200K–1M), premature
+                // 24K rolling flushes destroy the warm cached prefix and cost
+                // more than keeping the append-only tail intact.
+                (effective_budget / 2).max(rolling_rewrite_min_tokens)
+            } else {
+                rolling_rewrite_min_tokens.min(effective_budget / 6)
+            }
         } else {
             rolling_rewrite_min_tokens
         };
@@ -3503,6 +3517,95 @@ fn run_turn_tiered(
                         continue;
                     }
                 }
+                if (competition || crate::drive::comp_mode::enabled())
+                    && comp_closeout_blocks < COMP_CLOSEOUT_MAX_BLOCKS
+                    && max_hops.is_none_or(|max| hop < max)
+                    && !budget_expired(turn_start.elapsed().as_secs(), turn_budget)
+                    && let Some(reason) = competition_closeout_block_reason(
+                        &answer,
+                        mutation_seen || workspace_changed,
+                        verification_outstanding,
+                    )
+                {
+                    comp_closeout_blocks += 1;
+                    crate::agent::harness::trajectory::note_escalation(
+                        hop,
+                        "competition_closeout_gate",
+                    );
+                    let _ = events.send(TurnEvent::Notice(format!(
+                        "competition closeout gate ({comp_closeout_blocks}/{COMP_CLOSEOUT_MAX_BLOCKS}): answer withheld — {reason}"
+                    )));
+                    let _ = events.send(TurnEvent::SuppressPartial);
+                    history.push(ChatMsg::assistant_with_reasoning(
+                        answer,
+                        answer_reasoning,
+                    ));
+                    history.push(ChatMsg::harness(format!(
+                        "[competition-closeout-gate ({comp_closeout_blocks}/{COMP_CLOSEOUT_MAX_BLOCKS})] \
+                         Answer withheld to preserve your live reasoning chain (do NOT wipe context or hand off mid-candidate): {reason}. \
+                         Continue RIGHT NOW in this turn: finish the exact remaining integration/proof/code edit, run the verifier/build gate, and fire the live submit command if it wins (or revert/kill it cleanly if it loses) before ending this turn."
+                    )));
+                    continue;
+                }
+                if track_task_facts
+                    && !crate::drive::comp_mode::enabled()
+                    && !research_turn
+                    && !checkpoint.spent()
+                    && clean_ship_blocks == 0
+                    && max_hops.is_some_and(|max| hop < max)
+                    && !budget_expired(turn_start.elapsed().as_secs(), turn_budget)
+                {
+                    if !mutation_seen
+                        && !workspace_changed
+                        && !green_verify_achieved
+                        && let Some(defer_reason) = headless_deferral_block_reason(&answer)
+                    {
+                        clean_ship_blocks += 1;
+                        crate::agent::harness::trajectory::note_escalation(
+                            hop,
+                            "autonomous_task_gate",
+                        );
+                        let _ = events.send(TurnEvent::Notice(format!(
+                            "autonomous task gate (1/1): answer withheld — {defer_reason}"
+                        )));
+                        let _ = events.send(TurnEvent::SuppressPartial);
+                        history.push(ChatMsg::assistant_with_reasoning(
+                            answer,
+                            answer_reasoning,
+                        ));
+                        history.push(ChatMsg::harness(format!(
+                            "[autonomous-task-gate] This is a headless autonomous environment — \
+                             no user is available to reply, supply inputs, or confirm steps ({defer_reason}). \
+                             Solve the task end-to-end using the local tools, files, and environment already present, \
+                             create/update the required deliverable(s), and verify them cleanly before answering."
+                        )));
+                        continue;
+                    }
+                    if initial_workspace_fingerprint.is_none()
+                        && (mutation_seen || workspace_changed)
+                        && verification_outstanding
+                        && !green_verify_achieved
+                        && stop_facts.is_empty()
+                        && left.is_some()
+                    {
+                        clean_ship_blocks += 1;
+                        crate::agent::harness::trajectory::note_escalation(
+                            hop,
+                            "clean_ship_gate",
+                        );
+                        let _ = events.send(TurnEvent::Notice(
+                            "clean-ship gate (1/1): answer withheld — workspace mutated without final verification"
+                                .to_string(),
+                        ));
+                        let _ = events.send(TurnEvent::SuppressPartial);
+                        history.push(ChatMsg::assistant_with_reasoning(
+                            answer,
+                            answer_reasoning,
+                        ));
+                        history.push(ChatMsg::harness(momentum.clean_ship_gate_message()));
+                        continue;
+                    }
+                }
                 if book_cues_enabled
                     && let Some((cells, shown)) = checkpoint.engage_with(
                         registry.current_workspace(),
@@ -3537,6 +3640,9 @@ fn run_turn_tiered(
                 if verification_outstanding {
                     unverified_completion_claims
                         .set(unverified_completion_claims.get().saturating_add(1));
+                } else if mutation_seen || workspace_changed || green_verify_achieved {
+                    momentum.observe_clean_ship();
+                    let _ = events.send(TurnEvent::Momentum(momentum.snapshot()));
                 }
                 let answer = apply_final_advisor(club, registry, history, answer);
                 let answer = if research_turn {
@@ -3600,7 +3706,11 @@ fn run_turn_tiered(
             crate::agent::club::ClubReply::Calls(mut calls) => {
                 let mut replay_mutated =
                     infer_missing_str_replace_paths(&mut calls, history, registry.current_workspace());
-                let autotest_added = if registry.has_tool("run_tests") {
+                let autotest_added = if registry.has_tool("run_tests")
+                    && crate::agent::tools::build::has_detectable_test_runner(
+                        registry.current_workspace(),
+                    )
+                {
                     super::task_mode::append_test_after_write(&mut calls, hop)
                 } else {
                     false
@@ -3619,10 +3729,28 @@ fn run_turn_tiered(
                 }
                 let private_reasoning = crate::agent::club::take_pending_tool_reasoning();
                 let tool_content = crate::agent::club::take_pending_tool_content();
+                let pending_responses_replay = crate::agent::club::take_pending_responses_replay();
                 let reasoned = private_reasoning
                     .as_deref()
-                    .is_some_and(|text| !text.trim().is_empty());
-                let silence_note = silence.observe(tool_content.as_deref(), &calls, reasoned);
+                    .is_some_and(|text| !text.trim().is_empty())
+                    || pending_responses_replay
+                        .as_ref()
+                        .is_some_and(|replay| replay.has_reasoning())
+                    || club
+                        .token_usage()
+                        .is_some_and(|usage| usage.last_reasoning > 0);
+                let quiet_tools_expected = club.expects_quiet_tool_calls()
+                    || club.reasoning_effort().is_some_and(|effort| {
+                        let e = effort.trim();
+                        !e.is_empty()
+                            && !matches!(e.to_ascii_lowercase().as_str(), "none" | "off" | "0")
+                    });
+                let silence_note = silence.observe_for_seat(
+                    tool_content.as_deref(),
+                    &calls,
+                    reasoned,
+                    quiet_tools_expected,
+                );
                 let repaired_call_ids = normalize_tool_call_ids(&mut calls, history, hop);
                 if repaired_call_ids > 0 {
                     replay_mutated = true;
@@ -3631,8 +3759,7 @@ fn run_turn_tiered(
                         calls.len()
                     )));
                 }
-                let responses_replay =
-                    crate::agent::club::take_pending_responses_replay().and_then(|replay| {
+                let responses_replay = pending_responses_replay.and_then(|replay| {
                         if replay_mutated {
                             None
                         } else if autotest_added {
@@ -3687,7 +3814,7 @@ fn run_turn_tiered(
                     .any(|call| {
                         is_mutation_call(call) || matches!(call.name.as_str(), "shell" | "proc_run")
                     })
-                    .then(|| workspace_fingerprint(registry.current_workspace()))
+                    .then(|| workspace_activity_fingerprint(registry.current_workspace()))
                     .flatten();
                 let acceptance_workspace_before = task_accept_cmd
                     .as_ref()
@@ -4056,6 +4183,7 @@ fn run_turn_tiered(
                 let mut compactor: Option<Option<Arc<dyn Club>>> = None;
                 let mut overseer: Option<Option<Arc<dyn Club>>> = None;
                 let mut digesting = Vec::new();
+                let mut hop_momentum_cue: Option<String> = None;
                 let batch_tested_after: Vec<bool> = {
                     let batch_calls = &history[call_history_index].tool_calls;
                     (0..batch_calls.len())
@@ -4252,12 +4380,17 @@ fn run_turn_tiered(
                             );
                             if mutation_requires_verification(call) {
                                 verification_needed = true;
-                                untested.note_edit();
+                                untested.note_edit_paths(&crate::knowledge::cut::mutation_targets(
+                                    &call.name, &call.args,
+                                ));
                                 cues.note_edit();
                                 prose_only_workspace_fingerprint = None;
                             } else {
                                 prose_only_workspace_fingerprint =
                                     workspace_fingerprint(registry.current_workspace());
+                            }
+                            if let Some(cue) = momentum.observe_mutation() {
+                                hop_momentum_cue = Some(cue);
                             }
                         }
                     } else if succeeded && is_dependency_mutation_call(call) {
@@ -4266,6 +4399,9 @@ fn run_turn_tiered(
                         first_write_attempted = true;
                         untested.note_edit();
                         cues.note_edit();
+                        if let Some(cue) = momentum.observe_mutation() {
+                            hop_momentum_cue = Some(cue);
+                        }
                         crate::agent::harness::trajectory::note_first_action(
                             hop,
                             turn_start.elapsed().as_millis() as u64,
@@ -4278,12 +4414,61 @@ fn run_turn_tiered(
                     if registry.mutation_targets.is_opaque() {
                         green_verify_achieved = false;
                     }
-                    if started
-                        && let Some(outcome) = registry
-                            .routed_execution(call, &result)
-                            .map(|entry| entry.outcome.verification)
-                            .or_else(|| verification_outcome(call, &result))
+                    let mut verifier_observed_for_momentum = false;
+                    let proc_verify_outcome = if started
+                        && succeeded
+                        && matches!(call.name.as_str(), "proc_wait" | "proc_status")
+                        && !result.starts_with("action capsule denied")
+                        && !is_hook_blocked_result(&result)
                     {
+                        call.args
+                            .get("id")
+                            .and_then(Value::as_u64)
+                            .and_then(|id| {
+                                crate::agent::tools::proc::observed_job_command_exit(
+                                    registry.current_workspace(),
+                                    id,
+                                )
+                            })
+                            .and_then(|(cmd, clean)| {
+                                let synthetic = ToolCall {
+                                    id: String::new(),
+                                    name: "shell".to_string(),
+                                    args: serde_json::json!({ "command": cmd }),
+                                };
+                                book::v_verification::runs_explicit_verification_command(&synthetic)
+                                    .then_some(if clean {
+                                        VerificationOutcome::Passed
+                                    } else {
+                                        VerificationOutcome::Failed
+                                    })
+                            })
+                    } else {
+                        None
+                    };
+                    let routed_outcome = registry
+                        .routed_execution(call, &result)
+                        .map(|entry| entry.outcome.verification);
+                    let resolved_outcome = match routed_outcome {
+                        Some(VerificationOutcome::NotApplicable) | None => {
+                            verification_outcome(call, &result)
+                                .or(proc_verify_outcome)
+                                .or(routed_outcome)
+                        }
+                        some => some,
+                    };
+                    if started && let Some(outcome) = resolved_outcome {
+                        if matches!(
+                            outcome,
+                            VerificationOutcome::Passed | VerificationOutcome::Failed
+                        ) {
+                            verifier_observed_for_momentum = true;
+                            if let Some(cue) =
+                                momentum.observe_verifier(outcome == VerificationOutcome::Passed)
+                            {
+                                hop_momentum_cue = Some(cue);
+                            }
+                        }
                         if outcome == VerificationOutcome::Failed {
                             green_verify_achieved = false;
                             green_verify_nudge_emitted = false;
@@ -4348,18 +4533,37 @@ fn run_turn_tiered(
                         } else {
                         }
                     }
+                    if !verifier_observed_for_momentum
+                        && !(succeeded && (is_mutation_call(call) || is_dependency_mutation_call(call)))
+                        && let Some(cue) = momentum.observe_tool(succeeded)
+                    {
+                        hop_momentum_cue = Some(cue);
+                    }
                     let self_authored_only = self_authored_verify_guard
                         && verification_outcome(call, &result) == Some(VerificationOutcome::Passed)
                         && verification_targets_self_authored(call, &self_authored_test_basenames);
                     if started
-                        && book::v_verification::is_test_attempt(
-                            registry,
-                            call,
-                            &result,
-                            self_authored_only,
-                        )
+                        && (proc_verify_outcome.is_some()
+                            || book::v_verification::is_test_attempt(
+                                registry,
+                                call,
+                                &result,
+                                self_authored_only,
+                            ))
                     {
                         untested.note_attempt(call_fingerprint.get());
+                    } else if started
+                        && !(self_authored_verify_guard
+                            && verification_targets_self_authored(
+                                call,
+                                &self_authored_test_basenames,
+                            ))
+                        && untested.note_deliverable_run(call, succeeded, || call_fingerprint.get())
+                    {
+                        verification_needed = false;
+                        attempted_opaque_generation =
+                            registry.mutation_targets.opaque_generation();
+                        verification_attempt_workspace_fingerprint = call_fingerprint.get();
                     }
                     if track_task_facts && succeeded && shell_runs_tests_anywhere(call) {
                         last_red_run = None;
@@ -4443,6 +4647,12 @@ fn run_turn_tiered(
                         crate::agent::tools::vision::take_native_tool_media(result);
                     let capped = cap_tool_output_owned(result, ctx_window);
                     let identity = inspection_identity_for_offload(call, &capped);
+                    if compactor.as_ref().and_then(|c| c.as_ref()).is_some_and(|c| {
+                        super::compact::is_compact_url_label(c.label())
+                            && super::compact::compact_url_in_cooldown()
+                    }) {
+                        compactor = None;
+                    }
                     let digest_body = (digesting.len() < super::compactor::per_hop()
                         && eager_offload_can_park(&call.name, &capped)
                         && compactor
@@ -4521,6 +4731,12 @@ fn run_turn_tiered(
                         ));
                     }
                     if let Some((job, facts, tool)) = handoff {
+                        if overseer.as_ref().and_then(|c| c.as_ref()).is_some_and(|c| {
+                            super::compact::is_compact_url_label(c.label())
+                                && super::compact::compact_url_in_cooldown()
+                        }) {
+                            overseer = None;
+                        }
                         let helper = overseer
                             .get_or_insert_with(|| {
                                 super::compactor::overseer(club, &registry.aux_clubs)
@@ -4610,7 +4826,7 @@ fn run_turn_tiered(
                         &history[call_history_index].tool_calls,
                     )
                     || progress_workspace_before.is_some_and(|before| {
-                        workspace_fingerprint(registry.current_workspace())
+                        workspace_activity_fingerprint(registry.current_workspace())
                             .is_some_and(|after| before != after)
                     });
                 crate::agent::harness::trajectory::note_progress_hop(progress_mutated);
@@ -4622,6 +4838,11 @@ fn run_turn_tiered(
                 ) {
                     let _ = events.send(TurnEvent::Notice(clock_note.clone()));
                     let updated = format!("{}\n\n{clock_note}", history[last_tool_index].content);
+                    history[last_tool_index].content = updated.into();
+                }
+                let _ = events.send(TurnEvent::Momentum(momentum.snapshot()));
+                if let Some(cue) = hop_momentum_cue {
+                    let updated = format!("{}\n{cue}", history[last_tool_index].content);
                     history[last_tool_index].content = updated.into();
                 }
                 {
@@ -5550,6 +5771,64 @@ pub(crate) fn maybe_lsp_postcheck(
             .saturating_add(diagnostic.len() as u64),
     );
     format!("{result}\n\n{diagnostic}")
+}
+
+const COMP_CLOSEOUT_MAX_BLOCKS: usize = 3;
+
+/// In competition / `--comp` runs, prevent a turn from ending prematurely on a
+/// handoff/surrender memo or mid-candidate unverified workspace edit (which
+/// would cause `loop_ctl` to wipe live reasoning context and restart cold).
+pub(crate) fn headless_deferral_block_reason(answer: &str) -> Option<&'static str> {
+    let lower = answer.to_ascii_lowercase();
+    let defer_cues = [
+        "provide the ",
+        "please provide ",
+        "please share ",
+        "please supply ",
+        "didn't create ",
+        "didn\u{2019}t create ",
+        "did not create ",
+        "unable to proceed without",
+        "cannot proceed without",
+        "can't proceed without",
+        "let me know if you want me to",
+        "let me know which ",
+    ];
+    if defer_cues.iter().any(|cue| lower.contains(cue)) {
+        return Some("assistant deferred to an absent user instead of completing the task autonomously");
+    }
+    None
+}
+
+pub(crate) fn competition_closeout_block_reason(
+    answer: &str,
+    mutated: bool,
+    verification_outstanding: bool,
+) -> Option<&'static str> {
+    let lower = answer.to_ascii_lowercase();
+    let surrender_handoff = (lower.contains("handoff")
+        && (lower.contains("wrote the")
+            || lower.contains("handoff.md")
+            || lower.contains("next iteration")
+            || lower.contains("remaining work")))
+        || lower.contains("did not launch another build")
+        || lower.contains("did not launch a build")
+        || lower.contains("no build or submission")
+        || lower.contains("no verifier score, no upload")
+        || lower.contains("remaining work is to")
+        || lower.contains("left for the next iteration")
+        || lower.contains("handing off");
+    if surrender_handoff {
+        return Some(
+            "premature handoff/surrender reply without closing, verifying, or submitting the candidate",
+        );
+    }
+    if mutated && verification_outstanding {
+        return Some(
+            "workspace files were edited this turn with unverified changes still open on disk",
+        );
+    }
+    None
 }
 
 #[cfg(test)]

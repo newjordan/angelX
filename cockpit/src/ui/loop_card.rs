@@ -14,7 +14,7 @@ use crate::drive::loop_dialog::{
     LoopDialogAction, LoopDialogFocus, LoopDialogHit, LoopLaunchDialog, Picker,
 };
 use crate::ui::hud::{
-    HUD_BLUE, HUD_DIM, HUD_GOLD, HUD_MODAL_BG, HUD_PHOSPHOR, HUD_PICK_BG, HUD_TEXT, HUD_VERIFIED,
+    HUD_BLUE, HUD_DIM, HUD_GOLD, HUD_PHOSPHOR, HUD_TEXT, HUD_VERIFIED, modal_bg, pick_bg,
 };
 use ratatui::{
     buffer::Buffer,
@@ -25,26 +25,44 @@ use ratatui::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const TEXT: Color = HUD_TEXT;
-const SOFT: Color = HUD_DIM;
-const FAINT: Color = Color::Rgb(42, 74, 102);
+fn soft_fg() -> Color {
+    crate::ui::hud::theme_dim_fg()
+}
+fn faint_fg() -> Color {
+    match crate::ui::hud::visual_theme() {
+        crate::ui::hud::VisualTheme::Matrix => Color::Rgb(42, 92, 62),
+        crate::ui::hud::VisualTheme::Neon => Color::Rgb(84, 88, 128),
+        _ => Color::Rgb(42, 74, 102),
+    }
+}
+fn edge_fg() -> Color {
+    match crate::ui::hud::visual_theme() {
+        crate::ui::hud::VisualTheme::Matrix => Color::Rgb(54, 212, 126),
+        crate::ui::hud::VisualTheme::Neon => Color::Rgb(118, 178, 255),
+        _ => HUD_BLUE,
+    }
+}
 const BRIGHT: Color = Color::Rgb(234, 246, 255);
-const ACCENT: Color = HUD_PHOSPHOR;
+fn accent_fg() -> Color {
+    crate::ui::hud::theme_accent_fg()
+}
 const GOLD: Color = HUD_GOLD;
 const READY: Color = HUD_VERIFIED;
+const SOFT: Color = HUD_DIM;
+const FAINT: Color = Color::Rgb(42, 74, 102);
 const EDGE: Color = HUD_BLUE;
-const PICK_BG: Color = HUD_PICK_BG;
-const MODAL_BG: Color = HUD_MODAL_BG;
 
 const MAX_COLS: u16 = 86;
 const MIN_COLS: u16 = 60;
 const INSET: u16 = 3;
-const FILM_ROWS: u16 = 10;
-const FILM_MIN_ROWS: u16 = 5;
+const FILM_ROWS: u16 = 13;
+const FILM_MIN_ROWS: u16 = 6;
 const GOAL_ROWS: u16 = 6;
 const GOAL_COLS: u16 = 26;
 const VALUE_COLS: u16 = 9;
+const CHRONO_ROWS: u16 = 8;
 
-const CANCEL: &str = "cancel";
+const CANCEL: &str = "CANCEL";
 
 fn start_label(dialog: &LoopLaunchDialog) -> &'static str {
     if dialog.is_handoff_rl() {
@@ -70,6 +88,11 @@ impl Plan {
         } else {
             0
         };
+        if self.goal_rows == 0 && self.film_rows > 0 {
+            // Modern Glass Chronometer layout:
+            // objective(2) + chrono_dials(9) + summary(2) + buttons(2) + bottom_pad(1) = 16
+            return title_rows + self.film_rows + 16;
+        }
         let goal = if self.goal_rows > 0 {
             self.goal_rows + 1
         } else {
@@ -115,6 +138,26 @@ pub(crate) fn plan(root: Rect, title_rows: u16, pictures: bool, margin: u16) -> 
     fits(p).then_some(p)
 }
 
+pub(crate) fn glass_plan(root: Rect, title_rows: u16, margin: u16) -> Option<Plan> {
+    let width = root.width.saturating_sub(8).min(MAX_COLS);
+    if width < MIN_COLS {
+        return None;
+    }
+    let room = root.height.saturating_sub(margin);
+    let fits = |p: Plan| p.height(title_rows) <= room;
+    for film_rows in (FILM_MIN_ROWS..=FILM_ROWS).rev() {
+        let p = Plan {
+            width,
+            film_rows,
+            goal_rows: 0,
+        };
+        if fits(p) {
+            return Some(p);
+        }
+    }
+    plan(root, title_rows, false, margin)
+}
+
 pub(crate) struct Composed {
     pub(crate) buffer: Buffer,
     pub(crate) cursor: Option<u16>,
@@ -122,6 +165,10 @@ pub(crate) struct Composed {
     pub(crate) hits: Vec<LoopDialogHit>,
     pub(crate) film: Option<Rect>,
     pub(crate) goal: Option<Rect>,
+    pub(crate) lower_chamber: Option<Rect>,
+    pub(crate) objective_strip: Option<Rect>,
+    pub(crate) dials: Vec<angel_glass::card::CardDial>,
+    pub(crate) buttons: Vec<angel_glass::card::CardButton>,
 }
 
 pub(crate) fn title(dialog: &LoopLaunchDialog) -> &'static str {
@@ -185,7 +232,7 @@ fn envelope_summary(dialog: &LoopLaunchDialog) -> String {
 }
 
 fn duration_words(secs: u64) -> String {
-    if secs % 86_400 == 0 && secs >= 86_400 {
+    if secs % 86_400 == 0 && secs > 86_400 {
         format!("{}d", secs / 86_400)
     } else if secs % 3_600 == 0 && secs >= 3_600 {
         format!("{}h", secs / 3_600)
@@ -254,6 +301,9 @@ pub(crate) fn compose(
     title_rows: u16,
     glass: bool,
 ) -> Composed {
+    if glass && plan.film_rows > 0 && plan.goal_rows == 0 {
+        return compose_glass_chronometer(dialog, plan, title_rows);
+    }
     let width = plan.width;
     let height = plan.height(title_rows);
     let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
@@ -261,8 +311,13 @@ pub(crate) fn compose(
     let right = width.saturating_sub(INSET);
     let mut y = title_rows;
 
-    let film =
-        (plan.film_rows > 0).then(|| Rect::new(2, y, width.saturating_sub(4), plan.film_rows));
+    let film = (plan.film_rows > 0).then(|| {
+        if glass {
+            Rect::new(0, y, width, plan.film_rows)
+        } else {
+            Rect::new(2, y, width.saturating_sub(4), plan.film_rows)
+        }
+    });
     if film.is_some() {
         y += plan.film_rows + 1;
     }
@@ -330,7 +385,7 @@ pub(crate) fn compose(
             name,
             usize::from(column),
             Style::new()
-                .fg(if focused { ACCENT } else { SOFT })
+                .fg(if focused { accent_fg() } else { SOFT })
                 .add_modifier(if focused {
                     Modifier::BOLD
                 } else {
@@ -392,9 +447,10 @@ pub(crate) fn compose(
     let cx = sx + start_word.len() as u16 + gap;
     let start_focused = focus == LoopDialogFocus::Start;
     let cancel_focused = focus == LoopDialogFocus::Cancel;
+    let pick = pick_bg();
     let shade = |on: bool, style: Style| {
         if on && !glass {
-            style.bg(PICK_BG)
+            style.bg(pick)
         } else {
             style
         }
@@ -402,7 +458,7 @@ pub(crate) fn compose(
     let start_style = if start_focused {
         Style::new().fg(READY).add_modifier(Modifier::BOLD)
     } else {
-        Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+        Style::new().fg(accent_fg()).add_modifier(Modifier::BOLD)
     };
     let cancel_style = if cancel_focused {
         Style::new().fg(BRIGHT).add_modifier(Modifier::BOLD)
@@ -420,7 +476,7 @@ pub(crate) fn compose(
                     y,
                     " ".repeat(usize::from(w) + 2),
                     usize::from(w) + 2,
-                    Style::new().bg(PICK_BG),
+                    Style::new().bg(pick),
                 );
             }
         }
@@ -494,7 +550,7 @@ pub(crate) fn compose(
                 y,
                 key,
                 usize::from(right.saturating_sub(x)),
-                Style::new().fg(ACCENT),
+                Style::new().fg(accent_fg()),
             )
             .0;
         x = buffer
@@ -514,6 +570,330 @@ pub(crate) fn compose(
         hits,
         film,
         goal,
+        lower_chamber: None,
+        objective_strip: None,
+        dials: Vec::new(),
+        buttons: Vec::new(),
+    }
+}
+
+/// Modern Glass `/loop` Acceptance Card (locked Concept B):
+/// - Zoomed-in distance-modulated Bayer dither Camelot Citadel + single angled PCB border
+/// - Reusable Whisper `sacred-grid.art` 2x6 hexagonal Flower-of-Life lower chamber backdrop
+/// - Unobstructed thin-line Objective strip (zero primitive circle/linework)
+/// - Three GPU 270° Chronometer Rotary Arc Dials (`250/∞`, `24h/∞`, `250M/∞`)
+/// - Modern expanded optical-glass `CANCEL` and `◈ LAUNCH LOOP` buttons
+fn compose_glass_chronometer(
+    dialog: &LoopLaunchDialog,
+    plan: Plan,
+    title_rows: u16,
+) -> Composed {
+    let width = plan.width;
+    let height = plan.height(title_rows);
+    let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
+    let mut hits = Vec::new();
+    let mut dials = Vec::new();
+    let mut buttons = Vec::new();
+    let right = width.saturating_sub(INSET);
+    let inner_w = right.saturating_sub(INSET);
+    let mut y = title_rows;
+
+    // 1. Zoomed Camelot banner + single angled PCB chamfer border at bottom edge.
+    let film = Some(Rect::new(0, y, width, plan.film_rows));
+    y += plan.film_rows;
+
+    // 2. Lower chamber hosts the whisper `sacred-grid.art` 2x6 hexagonal Flower-of-Life backdrop.
+    let lower_chamber = Some(Rect::new(0, y, width, height.saturating_sub(y)));
+    y += 1;
+
+    // 3. Unobstructed thin-line Objective strip (zero primitive circle/linework).
+    let objective_strip = Some(Rect::new(INSET, y, inner_w, 1));
+    let label = if dialog.is_handoff_rl() {
+        "CAMPAIGN"
+    } else {
+        "OBJECTIVE"
+    };
+    let mut ox = INSET + 2;
+    ox = buffer
+        .set_stringn(
+            ox,
+            y,
+            label,
+            usize::from(right.saturating_sub(ox)),
+            Style::new().fg(accent_fg()).add_modifier(Modifier::BOLD),
+        )
+        .0;
+    ox = buffer
+        .set_stringn(
+            ox,
+            y,
+            "  │  ",
+            usize::from(right.saturating_sub(ox)),
+            Style::new().fg(faint_fg()),
+        )
+        .0;
+    let obj_room = usize::from(right.saturating_sub(ox).saturating_sub(1)).max(1);
+    let obj_text = fit(&objective(dialog), obj_room);
+    buffer.set_stringn(ox, y, &obj_text, obj_room, Style::new().fg(BRIGHT));
+    y += 2;
+
+    // 4. Three GPU 270° Chronometer Rotary Arc Dials (`ITERATIONS`, `TIME LIMIT`, `TOKEN CAP`).
+    let pickers = dialog.pickers();
+    let focus = dialog.focus();
+    let col_gap: u16 = 2;
+    let col_w = (inner_w.saturating_sub(col_gap * 2)) / 3;
+    let total_dials_w = col_w * 3 + col_gap * 2;
+    let base_x = INSET + (inner_w.saturating_sub(total_dials_w)) / 2;
+    let dial_top = y;
+
+    for (i, picker) in pickers.iter().enumerate() {
+        let bx = base_x + i as u16 * (col_w + col_gap);
+        let focused = picker.focus == focus;
+        let (name, unit) = match picker.focus {
+            LoopDialogFocus::Iterations => (
+                iter_word(dialog),
+                if dialog.is_handoff_rl() { "ROLLS" } else { "ITERS" },
+            ),
+            LoopDialogFocus::Duration => ("TIME LIMIT", "CLOCK"),
+            _ => ("TOKEN CAP", "TOKENS"),
+        };
+
+        // Centered dial title on top row of the bay.
+        let title_x = bx + col_w.saturating_sub(name.width() as u16) / 2;
+        buffer.set_stringn(
+            title_x,
+            dial_top,
+            name,
+            usize::from(col_w),
+            Style::new()
+                .fg(if focused { accent_fg() } else { soft_fg() })
+                .add_modifier(if focused {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        );
+
+        // Compute normalized arc progress `0.0..=1.0` across the discrete stops.
+        // For Iterations, ignore the trailing "custom" slot when computing preset arc position
+        // unless custom is actively selected.
+        let visible_stops = if matches!(picker.focus, LoopDialogFocus::Iterations) && !picker.entry && picker.selected < picker.choices.len().saturating_sub(1) {
+            picker.choices.len().saturating_sub(1)
+        } else {
+            picker.choices.len()
+        };
+        let denom = visible_stops.saturating_sub(1).max(1) as f32;
+        let arc_val = (picker.selected.min(visible_stops.saturating_sub(1)) as f32 / denom).clamp(0.0, 1.0);
+
+        // Centered 270° GPU Chronometer Arc rect spanning rows `dial_top + 1 .. dial_top + 7` (6 rows ~150px!).
+        let arc_w = col_w.min(18);
+        let arc_x = bx + (col_w.saturating_sub(arc_w)) / 2;
+        let arc_rect = Rect::new(arc_x, dial_top + 1, arc_w, 6);
+        let bay_rect = Rect::new(bx, dial_top, col_w, CHRONO_ROWS);
+        dials.push(angel_glass::card::CardDial {
+            rect: arc_rect,
+            bay: bay_rect,
+            value: arc_val,
+            focused,
+            gold: dialog.is_podrace() && matches!(picker.focus, LoopDialogFocus::Duration),
+        });
+
+        // Centered crisp readout inside the Chronometer inner disc.
+        let is_endless = picker.value == "endless" || picker.value == "∞";
+        let display_val = if is_endless {
+            "∞".to_string()
+        } else {
+            fit(&picker.value, usize::from(arc_w.saturating_sub(4)))
+        };
+        let val_x = bx + col_w.saturating_sub(display_val.width() as u16) / 2;
+        buffer.set_stringn(
+            val_x,
+            dial_top + 3,
+            &display_val,
+            usize::from(col_w),
+            Style::new()
+                .fg(if is_endless { accent_fg() } else { BRIGHT })
+                .add_modifier(Modifier::BOLD),
+        );
+        let sub_label = if is_endless { "ENDLESS" } else { unit };
+        let sub_x = bx + col_w.saturating_sub(sub_label.width() as u16) / 2;
+        buffer.set_stringn(
+            sub_x,
+            dial_top + 4,
+            sub_label,
+            usize::from(col_w),
+            Style::new().fg(soft_fg()),
+        );
+
+        // Left half of the Chronometer dial steps down; right half steps up (tactile sweep clicks).
+        let half_w = col_w / 2;
+        hits.push(LoopDialogHit {
+            rect: Rect::new(bx, dial_top, half_w, CHRONO_ROWS.saturating_sub(1)),
+            action: picker.step(false),
+        });
+        hits.push(LoopDialogHit {
+            rect: Rect::new(bx + half_w, dial_top, col_w.saturating_sub(half_w), CHRONO_ROWS.saturating_sub(1)),
+            action: picker.step(true),
+        });
+
+        // Centered clickable preset stop marks along the bottom row of each Chronometer bay.
+        let stop_choices: Vec<(usize, String)> = picker
+            .choices
+            .iter()
+            .enumerate()
+            .filter(|(idx, c)| {
+                !(matches!(picker.focus, LoopDialogFocus::Iterations)
+                    && *idx == picker.choices.len().saturating_sub(1)
+                    && c.as_str() == "custom"
+                    && !picker.entry)
+            })
+            .map(|(idx, c)| (idx, c.clone()))
+            .collect();
+        let gap: u16 = 2;
+        let stops_w: u16 = stop_choices
+            .iter()
+            .map(|(_, c)| c.width() as u16)
+            .sum::<u16>()
+            + gap * stop_choices.len().saturating_sub(1) as u16;
+        let stop_gap = if stops_w <= col_w { gap } else { 1 };
+        let total_w: u16 = stop_choices
+            .iter()
+            .map(|(_, c)| c.width() as u16)
+            .sum::<u16>()
+            + stop_gap * stop_choices.len().saturating_sub(1) as u16;
+        let mut sx = bx + col_w.saturating_sub(total_w) / 2;
+        let sy = dial_top + CHRONO_ROWS - 1;
+        for (orig_idx, label) in stop_choices {
+            let lw = label.width() as u16;
+            if sx + lw > bx + col_w {
+                break;
+            }
+            let chosen = orig_idx == picker.selected;
+            let st = if chosen {
+                Style::new()
+                    .fg(if picker.entry { GOLD } else { accent_fg() })
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(faint_fg())
+            };
+            buffer.set_stringn(sx, sy, &label, usize::from(lw), st);
+            hits.push(LoopDialogHit {
+                rect: Rect::new(sx, sy, lw, 1),
+                action: (picker.action)(orig_idx),
+            });
+            sx += lw + stop_gap;
+        }
+    }
+    y += CHRONO_ROWS + 1;
+
+    // 5. Clean run-envelope telemetry summary line.
+    let summary = fit(&envelope_summary(dialog), usize::from(inner_w));
+    let summary_style = if dialog.is_podrace() {
+        Style::new().fg(GOLD)
+    } else {
+        Style::new().fg(edge_fg())
+    };
+    buffer.set_stringn(INSET, y, &summary, usize::from(inner_w), summary_style);
+    y += 2;
+
+    // 6. Modern expanded optical-glass buttons anchored cleanly on the right + quiet key hints on left.
+    let start_word = format!("◈ {}", start_label(dialog));
+    let launch_w: u16 = 24.min(inner_w / 2);
+    let cancel_w: u16 = 16.min(inner_w / 4);
+    let btn_gap: u16 = 2;
+    let launch_x = right.saturating_sub(launch_w);
+    let cancel_x = launch_x.saturating_sub(btn_gap + cancel_w);
+    let start_focused = focus == LoopDialogFocus::Start;
+    let cancel_focused = focus == LoopDialogFocus::Cancel;
+
+    buttons.push(angel_glass::card::CardButton {
+        rect: Rect::new(cancel_x, y, cancel_w, 1),
+        primary: false,
+        focused: cancel_focused,
+        gold: false,
+        danger: false,
+    });
+    buttons.push(angel_glass::card::CardButton {
+        rect: Rect::new(launch_x, y, launch_w, 1),
+        primary: true,
+        focused: start_focused,
+        gold: dialog.is_podrace(),
+        danger: false,
+    });
+
+    let c_text_x = cancel_x + cancel_w.saturating_sub(CANCEL.width() as u16) / 2;
+    buffer.set_stringn(
+        c_text_x,
+        y,
+        CANCEL,
+        usize::from(cancel_w),
+        Style::new()
+            .fg(if cancel_focused { BRIGHT } else { TEXT })
+            .add_modifier(Modifier::BOLD),
+    );
+    let l_text_x = launch_x + launch_w.saturating_sub(start_word.width() as u16) / 2;
+    buffer.set_stringn(
+        l_text_x,
+        y,
+        &start_word,
+        usize::from(launch_w),
+        Style::new()
+            .fg(if start_focused { BRIGHT } else { Color::Rgb(240, 251, 255) })
+            .add_modifier(Modifier::BOLD),
+    );
+    hits.push(LoopDialogHit {
+        rect: Rect::new(cancel_x, y.saturating_sub(1), cancel_w, 3),
+        action: LoopDialogAction::Cancel,
+    });
+    hits.push(LoopDialogHit {
+        rect: Rect::new(launch_x, y.saturating_sub(1), launch_w, 3),
+        action: LoopDialogAction::Start,
+    });
+
+    // Quiet keyboard hints tucked cleanly on the far left of the footer row.
+    let hints: &[(&str, &str)] = if dialog.custom_entry_active() {
+        &[("0-9", "iters"), ("Enter", "set"), ("Esc", "drop")]
+    } else {
+        &[("Tab", "focus"), ("← →", "sweep"), ("Esc", "cancel")]
+    };
+    let hint_limit = cancel_x.saturating_sub(2);
+    let mut hx = INSET;
+    for (key, word) in hints {
+        let seg_w = (key.width() + 1 + word.width() + 2) as u16;
+        if hx + seg_w > hint_limit {
+            break;
+        }
+        hx = buffer
+            .set_stringn(
+                hx,
+                y,
+                key,
+                usize::from(hint_limit.saturating_sub(hx)),
+                Style::new().fg(accent_fg()),
+            )
+            .0;
+        hx = buffer
+            .set_stringn(
+                hx,
+                y,
+                format!(" {word}  "),
+                usize::from(hint_limit.saturating_sub(hx)),
+                Style::new().fg(soft_fg()),
+            )
+            .0;
+    }
+
+    Composed {
+        buffer,
+        cursor: None,
+        cursor_cols: None,
+        hits,
+        film,
+        goal: None,
+        lower_chamber,
+        objective_strip,
+        dials,
+        buttons,
     }
 }
 
@@ -530,23 +910,24 @@ fn picker_value(
         .max(picker.value.width() as u16)
         .min(room.saturating_sub(4));
     let span = value_cols + 4;
+    let pick = pick_bg();
     if focused && !glass {
         buffer.set_stringn(
             x,
             y,
             " ".repeat(usize::from(span)),
             usize::from(span),
-            Style::new().bg(PICK_BG),
+            Style::new().bg(pick),
         );
     }
     let bg = |style: Style| {
         if focused && !glass {
-            style.bg(PICK_BG)
+            style.bg(pick)
         } else {
             style
         }
     };
-    let arrow = bg(Style::new().fg(if focused { ACCENT } else { FAINT }));
+    let arrow = bg(Style::new().fg(if focused { accent_fg() } else { FAINT }));
     let value = fit(&picker.value, usize::from(value_cols));
     let pad = (usize::from(value_cols) - value.width()) / 2;
     let ink = if focused {
@@ -600,7 +981,7 @@ fn strip(
         }
         let chosen = i == picker.selected;
         let style = if chosen {
-            Style::new().fg(if picker.entry { GOLD } else { ACCENT })
+            Style::new().fg(if picker.entry { GOLD } else { accent_fg() })
         } else {
             Style::new().fg(FAINT)
         };
@@ -654,22 +1035,19 @@ pub(crate) fn render_terminal(
     if area.width == 0 || area.height == 0 {
         return Vec::new();
     }
+    let modal = modal_bg();
     let Some(plan) = plan(root, BOX_TITLE_ROWS, true, 6) else {
         Clear.render(area, buf);
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
                 if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.set_bg(MODAL_BG);
+                    cell.set_bg(modal);
                 }
             }
         }
         Block::default()
             .borders(Borders::ALL)
-            .border_type(if crate::ui::glyphs::ascii_chrome_enabled() {
-                BorderType::Plain
-            } else {
-                BorderType::Rounded
-            })
+            .border_type(BorderType::Plain)
             .border_style(Style::new().fg(EDGE))
             .render(area, buf);
         let words = if dialog.is_handoff_rl() {
@@ -683,7 +1061,7 @@ pub(crate) fn render_terminal(
                 area.y + 1,
                 words,
                 usize::from(area.width.saturating_sub(4)),
-                Style::new().fg(SOFT).bg(MODAL_BG),
+                Style::new().fg(SOFT).bg(modal),
             );
         }
         return Vec::new();
@@ -694,7 +1072,7 @@ pub(crate) fn render_terminal(
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_bg(MODAL_BG);
+                cell.set_bg(modal);
             }
         }
     }
@@ -706,7 +1084,7 @@ pub(crate) fn render_terminal(
             {
                 *cell = from.clone();
                 if cell.bg == Color::Reset {
-                    cell.set_bg(MODAL_BG);
+                    cell.set_bg(modal);
                 }
             }
         }
@@ -714,11 +1092,7 @@ pub(crate) fn render_terminal(
     let border_color = if dialog.is_podrace() { GOLD } else { EDGE };
     Block::default()
         .borders(Borders::ALL)
-        .border_type(if crate::ui::glyphs::ascii_chrome_enabled() {
-            BorderType::Plain
-        } else {
-            BorderType::Rounded
-        })
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(border_color))
         .render(area, buf);
     let cap = crate::ui::hud::title_cap();
@@ -731,7 +1105,7 @@ pub(crate) fn render_terminal(
                 area.y + 1,
                 format!("{cap} "),
                 room,
-                Style::new().fg(border_color).bg(MODAL_BG),
+                Style::new().fg(border_color).bg(modal),
             )
             .0;
     }
@@ -742,7 +1116,7 @@ pub(crate) fn render_terminal(
         usize::from(area.right().saturating_sub(INSET).saturating_sub(tx)),
         Style::new()
             .fg(BRIGHT)
-            .bg(MODAL_BG)
+            .bg(modal)
             .add_modifier(Modifier::BOLD),
     );
     offset(composed.hits, area)
@@ -814,6 +1188,120 @@ pub(crate) fn render_ticker(
     if area.width < TICKER_MIN_COLS || area.height < 3 {
         return;
     }
+
+    // In the Glass window (`!paint_racer_cells`), render posh borderless floating
+    // typography cleanly over the seamless `LayerKind::LoopBloom` living-border
+    // breakout — ZERO boxy `│` walls, ZERO ASCII `━ ┄ ◈` road, ZERO bobbing icons.
+    if !paint_racer_cells {
+        let text_y = area.y.saturating_add(1).min(area.bottom().saturating_sub(1));
+        let mut x = area.x.saturating_add(2);
+        let right_lim = area.right().saturating_sub(2);
+
+        let (state_glyph, state_ink) = if race.complete {
+            ("✓", READY)
+        } else if race.paused {
+            ("❚❚", GOLD)
+        } else {
+            ("●", accent_fg())
+        };
+        let label = if race.rolls { "◈ RL" } else { "◈ LOOP" };
+        x = buf
+            .set_stringn(
+                x,
+                text_y,
+                label,
+                usize::from(right_lim.saturating_sub(x)),
+                Style::new().fg(accent_fg()).add_modifier(Modifier::BOLD),
+            )
+            .0;
+        x = buf
+            .set_stringn(
+                x,
+                text_y,
+                format!(" {state_glyph} "),
+                usize::from(right_lim.saturating_sub(x)),
+                Style::new().fg(state_ink).add_modifier(Modifier::BOLD),
+            )
+            .0;
+
+        let current = if race.complete {
+            race.laps_done.max(1)
+        } else {
+            race.laps_done.saturating_add(1)
+        };
+        let current = if race.laps > 0 {
+            current.min(race.laps)
+        } else {
+            current
+        };
+        let lap = format!("{}{current:02}", if race.rolls { 'R' } else { 'L' });
+        let mut lap_end = buf
+            .set_stringn(
+                x,
+                text_y,
+                &lap,
+                usize::from(right_lim.saturating_sub(x)),
+                Style::new().fg(BRIGHT).add_modifier(Modifier::BOLD),
+            )
+            .0;
+        if race.laps > 0 && area.width >= 52 {
+            lap_end = buf
+                .set_stringn(
+                    lap_end,
+                    text_y,
+                    format!("/{}", race.laps),
+                    usize::from(right_lim.saturating_sub(lap_end)),
+                    Style::new().fg(SOFT),
+                )
+                .0;
+        }
+
+        let clock = race.clock.map(|(left, _)| ticker_clock(left));
+        let fuel = race.fuel.map(|(left, _)| fuel_words(left));
+        let mut right = match (clock, fuel) {
+            (Some(clock), Some(fuel)) => format!("{clock}  {fuel}"),
+            (Some(clock), None) => format!("{clock}  ∞"),
+            (None, Some(fuel)) => format!("∞  {fuel}"),
+            (None, None) => "∞".to_string(),
+        };
+        if race.complete {
+            right = format!("✓ {right}");
+        } else if race.paused {
+            right.push_str(" ❚❚");
+        }
+        let mut right_x = right_lim.saturating_sub(right.width() as u16);
+        if right_x <= lap_end.saturating_add(3) {
+            right = race
+                .clock
+                .map(|(left, _)| ticker_clock(left))
+                .unwrap_or_else(|| "∞".to_string());
+            right_x = right_lim.saturating_sub(right.width() as u16);
+        }
+        if right_x > lap_end {
+            buf.set_stringn(
+                right_x,
+                text_y,
+                &right,
+                usize::from(right_lim.saturating_sub(right_x)),
+                Style::new().fg(TEXT),
+            );
+        }
+
+        let task_start = lap_end.saturating_add(2);
+        let task_room = right_x.saturating_sub(task_start.saturating_add(2));
+        if task_room >= 12 && !race.task.trim().is_empty() {
+            let task_clip = fit(race.task.trim(), usize::from(task_room.saturating_sub(2)));
+            buf.set_stringn(
+                task_start,
+                text_y,
+                format!("· {task_clip}"),
+                usize::from(task_room),
+                Style::new().fg(SOFT),
+            );
+        }
+        return;
+    }
+
     let top = area.y.saturating_add(1);
     let bottom = area.bottom().saturating_sub(1);
     for y in top..bottom {
@@ -840,7 +1328,7 @@ pub(crate) fn render_ticker(
             area.y,
             tab,
             usize::from(area.width),
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::new().fg(accent_fg()).add_modifier(Modifier::BOLD),
         )
         .0;
     let after_state = buf
@@ -979,7 +1467,7 @@ pub(crate) fn render_ticker(
                 0.0
             };
             let (mark, ink) = if frac <= progress {
-                ("━", if race.complete { READY } else { ACCENT })
+                ("━", if race.complete { READY } else { accent_fg() })
             } else {
                 ("┄", FAINT)
             };
@@ -1076,328 +1564,740 @@ pub(crate) fn lap_run(t: f32) -> Option<f32> {
     })
 }
 
-/// Bespoke Arthurian-cyber Night-Watch procedural renderer shared by both Glass
-/// RGBA films and Terminal Braille views. Palette harmonizes directly with
-/// angelX's steel-blue (`#5bbeff`), phosphor (`#56e8ff`), sovereign-gold
-/// (`#ffcf5c`), and alchemical-emerald (`#63f1a9`) HUD chrome.
+/// Optical Living-Line & Mathematical Swirl procedural renderer for the Loop
+/// Acceptance Menu banner, Objective Medallion, and terminal Braille fallback.
+///
+/// Built in the exact visual language of angelX's frozen-lake optical tablet:
+/// razor-thin etched silver-teal circuit lines breaking into hypnotic sea-coral /
+/// ambient-fire mathematical silk curves, dual counter-rotating Maurer-rose &
+/// epicycloid swirls, and canonical 8×8 Bayer micro-dot luminescence.
 mod night_watch {
+    use crate::ui::dots::hires::bayer8;
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
-
-    fn blend(dst: &mut [u8], r: u8, g: u8, b: u8, a: f32) {
-        let a = a.clamp(0.0, 1.0);
-        if a <= 0.0 {
-            return;
-        }
-        let inv = 1.0 - a;
-        dst[0] = (dst[0] as f32 * inv + r as f32 * a).round().clamp(0.0, 255.0) as u8;
-        dst[1] = (dst[1] as f32 * inv + g as f32 * a).round().clamp(0.0, 255.0) as u8;
-        dst[2] = (dst[2] as f32 * inv + b as f32 * a).round().clamp(0.0, 255.0) as u8;
-        dst[3] = ((dst[3] as f32 / 255.0 + a * (1.0 - dst[3] as f32 / 255.0)) * 255.0)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-    }
-
-    fn set_px(rgba: &mut [u8], w: u32, h: u32, x: i32, y: i32, r: u8, g: u8, b: u8, a: f32) {
-        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
-            return;
-        }
-        let o = ((y as u32 * w + x as u32) * 4) as usize;
-        blend(&mut rgba[o..o + 4], r, g, b, a);
-    }
-
-    fn draw_glow(rgba: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, radius: f32, rgb: [u8; 3], peak: f32) {
-        let x0 = (cx - radius).floor().max(0.0) as i32;
-        let x1 = (cx + radius).ceil().min(w as f32 - 1.0) as i32;
-        let y0 = (cy - radius).floor().max(0.0) as i32;
-        let y1 = (cy + radius).ceil().min(h as f32 - 1.0) as i32;
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let d = ((x as f32 - cx).hypot(y as f32 - cy)) / radius.max(1.0);
-                if d < 1.0 {
-                    let falloff = (1.0 - d * d).powi(2) * peak;
-                    set_px(rgba, w, h, x, y, rgb[0], rgb[1], rgb[2], falloff);
-                }
-            }
-        }
-    }
-
-    fn draw_rect(rgba: &mut [u8], w: u32, h: u32, x0: i32, y0: i32, x1: i32, y1: i32, rgb: [u8; 3], a: f32) {
-        for y in y0.max(0)..y1.min(h as i32) {
-            for x in x0.max(0)..x1.min(w as i32) {
-                set_px(rgba, w, h, x, y, rgb[0], rgb[1], rgb[2], a);
-            }
-        }
-    }
+    use std::f32::consts::{PI, TAU};
+    use std::sync::OnceLock;
 
     const CAMELOT_PNG: &[u8] = include_bytes!("../../assets/loop/camelot-banner.png");
 
-    fn camelot_plate() -> Option<&'static (u32, u32, Vec<u8>)> {
-        static PLATE: std::sync::OnceLock<Option<(u32, u32, Vec<u8>)>> = std::sync::OnceLock::new();
+    struct CamelotPlate {
+        w: u32,
+        h: u32,
+        /// Pre-converted linear premultiplied RGBA `[r, g, b, a]` in `0.0..=1.0`
+        /// so bilinear blitting onto `LightCanvas` is both fast and dark-fringe-free.
+        premul: Vec<[f32; 4]>,
+    }
+
+    fn camelot_plate() -> Option<&'static CamelotPlate> {
+        static PLATE: OnceLock<Option<CamelotPlate>> = OnceLock::new();
         PLATE
             .get_or_init(|| {
-                let img = image::load_from_memory(CAMELOT_PNG).ok()?.to_rgba8();
-                Some((img.width(), img.height(), img.into_raw()))
+                let img = image::load_from_memory_with_format(CAMELOT_PNG, image::ImageFormat::Png)
+                    .ok()?
+                    .into_rgba8();
+                let (w, h) = img.dimensions();
+                let raw = img.into_raw();
+                let mut premul = Vec::with_capacity((w * h) as usize);
+                for px in raw.chunks_exact(4) {
+                    let a = f32::from(px[3]) / 255.0;
+                    premul.push([
+                        (f32::from(px[0]) / 255.0) * a,
+                        (f32::from(px[1]) / 255.0) * a,
+                        (f32::from(px[2]) / 255.0) * a,
+                        a,
+                    ]);
+                }
+                Some(CamelotPlate { w, h, premul })
             })
             .as_ref()
     }
 
-    fn is_open_sky(rgba: &[u8], w: u32, h: u32, x: i32, y: i32) -> bool {
-        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
-            return false;
+    impl CamelotPlate {
+        #[inline]
+        fn sample_bilinear(&self, u: f32, v: f32) -> [f32; 4] {
+            let fx = (u * (self.w.saturating_sub(1)) as f32).clamp(0.0, (self.w - 1) as f32);
+            let fy = (v * (self.h.saturating_sub(1)) as f32).clamp(0.0, (self.h - 1) as f32);
+            let x0 = fx.floor() as u32;
+            let y0 = fy.floor() as u32;
+            let x1 = (x0 + 1).min(self.w - 1);
+            let y1 = (y0 + 1).min(self.h - 1);
+            let tx = fx - x0 as f32;
+            let ty = fy - y0 as f32;
+            let p00 = self.premul[(y0 * self.w + x0) as usize];
+            let p10 = self.premul[(y0 * self.w + x1) as usize];
+            let p01 = self.premul[(y1 * self.w + x0) as usize];
+            let p11 = self.premul[(y1 * self.w + x1) as usize];
+            let w00 = (1.0 - tx) * (1.0 - ty);
+            let w10 = tx * (1.0 - ty);
+            let w01 = (1.0 - tx) * ty;
+            let w11 = tx * ty;
+            [
+                p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11,
+                p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11,
+                p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11,
+                p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11,
+            ]
         }
-        let o = ((y as u32 * w + x as u32) * 4) as usize;
-        rgba[o] == 0 && rgba[o + 1] == 0 && rgba[o + 2] == 0
     }
 
-    /// Plot a crisp 2x2 Macbeth logical pixel block snapped to the 2px grid (no blurry glow blobs).
-    fn set_macbeth_dot(rgba: &mut [u8], w: u32, h: u32, lx: i32, ly: i32, rgb: [u8; 3]) {
-        let px = lx * 2;
-        let py = ly * 2;
-        for dy in 0..2 {
-            for dx in 0..2 {
-                let x = px + dx;
-                let y = py + dy;
-                if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
-                    let o = ((y as u32 * w + x as u32) * 4) as usize;
-                    rgba[o] = rgb[0];
-                    rgba[o + 1] = rgb[1];
-                    rgba[o + 2] = rgb[2];
-                    rgba[o + 3] = 255;
+    /// Linear optical light canvas that converts cleanly to straight (unpremultiplied)
+    /// RGBA on finalization so `angel-gpu`'s `premultiply_in_place` preserves exact
+    /// luminous teal & ambient-fire intensity without double-attenuation.
+    struct LightCanvas {
+        w: u32,
+        h: u32,
+        rgb: Vec<[f32; 3]>,
+        alpha: Vec<f32>,
+    }
+
+    impl LightCanvas {
+        fn new(w: u32, h: u32) -> Self {
+            let n = (w * h) as usize;
+            Self {
+                w,
+                h,
+                rgb: vec![[0.0; 3]; n],
+                alpha: vec![0.0; n],
+            }
+        }
+
+        #[inline]
+        fn add(&mut self, x: i32, y: i32, rgb: [f32; 3], a: f32) {
+            if a <= 0.002 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+                return;
+            }
+            let i = (y as u32 * self.w + x as u32) as usize;
+            let a = a.clamp(0.0, 1.0);
+            self.rgb[i][0] += rgb[0] * a;
+            self.rgb[i][1] += rgb[1] * a;
+            self.rgb[i][2] += rgb[2] * a;
+            self.alpha[i] = (self.alpha[i] + a * (1.0 - self.alpha[i] * 0.5)).min(1.0);
+        }
+
+        fn into_straight_rgba(self) -> Vec<u8> {
+            let mut out = vec![0u8; (self.w * self.h * 4) as usize];
+            for (i, (c, a0)) in self.rgb.into_iter().zip(self.alpha).enumerate() {
+                let peak = c[0].max(c[1]).max(c[2]);
+                let a = a0.max(peak).clamp(0.0, 1.0);
+                if a <= 0.003 {
+                    continue;
+                }
+                let inv = 1.0 / a;
+                let o = i * 4;
+                out[o] = ((c[0] * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[o + 1] = ((c[1] * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[o + 2] = ((c[2] * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[o + 3] = (a * 255.0).round() as u8;
+            }
+            out
+        }
+    }
+
+    #[inline]
+    fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+        let t = t.clamp(0.0, 1.0);
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    }
+
+    #[inline]
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Stamp a razor-crisp sub-pixel optical silk segment with dual Gaussian
+    /// core + delicate atmospheric halo (uniform perpendicular thickness!).
+    fn draw_silk_segment(
+        canvas: &mut LightCanvas,
+        a: (f32, f32),
+        b: (f32, f32),
+        core_sigma: f32,
+        halo_sigma: f32,
+        core_rgb: [f32; 3],
+        halo_rgb: [f32; 3],
+        core_gain: f32,
+        halo_gain: f32,
+    ) {
+        let reach = (halo_sigma * 2.4).max(core_sigma * 2.5).ceil() as i32;
+        let x0 = (a.0.min(b.0).floor() as i32 - reach).max(0);
+        let x1 = (a.0.max(b.0).ceil() as i32 + reach).min(canvas.w as i32 - 1);
+        let y0 = (a.1.min(b.1).floor() as i32 - reach).max(0);
+        let y1 = (a.1.max(b.1).ceil() as i32 + reach).min(canvas.h as i32 - 1);
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+        let inv_core = 1.0 / (core_sigma * core_sigma).max(0.05);
+        let inv_halo = 1.0 / (halo_sigma * halo_sigma).max(0.25);
+
+        for y in y0..=y1 {
+            let yf = y as f32;
+            for x in x0..=x1 {
+                let xf = x as f32;
+                let t = (((xf - a.0) * dx + (yf - a.1) * dy) / len2).clamp(0.0, 1.0);
+                let d2 = (xf - (a.0 + dx * t)).powi(2) + (yf - (a.1 + dy * t)).powi(2);
+                let h_val = (-d2 * inv_halo).exp() * halo_gain;
+                let c_val = (-d2 * inv_core).exp() * core_gain;
+                let tot = c_val + h_val;
+                if tot > 0.008 {
+                    let norm = 1.0 / tot;
+                    let rgb = [
+                        (core_rgb[0] * c_val + halo_rgb[0] * h_val) * norm,
+                        (core_rgb[1] * c_val + halo_rgb[1] * h_val) * norm,
+                        (core_rgb[2] * c_val + halo_rgb[2] * h_val) * norm,
+                    ];
+                    canvas.add(x, y, rgb, tot.min(1.0));
                 }
             }
         }
     }
 
-    /// Render one frame of the panoramic Night-Watch banner: pure 1-bit Macbeth
-    /// technical Camelot plate on `#000000` black with slow, meditative 1-bit
-    /// instrumentation — quiet celestial reticle gliding along the outer astrolabe,
-    /// subtle golden candlelight breath, slow ocean shimmer, and calm coordinate stars.
+    /// Stamp a delicate 4-point crystalline diffraction star glint (Concept J language).
+    fn draw_star_glint(
+        canvas: &mut LightCanvas,
+        cx: f32,
+        cy: f32,
+        arm: f32,
+        rgb: [f32; 3],
+        gain: f32,
+    ) {
+        let reach = (arm * 1.4).ceil() as i32;
+        let x0 = (cx.floor() as i32 - reach).max(0);
+        let x1 = (cx.ceil() as i32 + reach).min(canvas.w as i32 - 1);
+        let y0 = (cy.floor() as i32 - reach).max(0);
+        let y1 = (cy.ceil() as i32 + reach).min(canvas.h as i32 - 1);
+        for y in y0..=y1 {
+            let dy = (y as f32 - cy).abs();
+            for x in x0..=x1 {
+                let dx = (x as f32 - cx).abs();
+                let r = dx.hypot(dy);
+                let core = (-r * r / (arm * 0.24).powi(2).max(0.4)).exp();
+                let spike_h = (-(dy * dy) / 0.52).exp() * (-dx / arm.max(1.0)).exp();
+                let spike_v = (-(dx * dx) / 0.52).exp() * (-dy / arm.max(1.0)).exp();
+                let s = (core * 0.92 + (spike_h + spike_v) * 0.54) * gain;
+                if s > 0.015 {
+                    let hi = lerp3(rgb, [0.95, 0.99, 1.0], (core * 0.72).clamp(0.0, 1.0));
+                    canvas.add(x, y, hi, s.min(1.0));
+                }
+            }
+        }
+    }
+
+    /// Stamp a crisp etched optical via dot.
+    fn draw_via(canvas: &mut LightCanvas, cx: f32, cy: f32, rgb: [f32; 3], gain: f32) {
+        for dy in -3..=3i32 {
+            for dx in -3..=3i32 {
+                let r = (dx as f32).hypot(dy as f32);
+                let c = (-r * r / 1.45).exp() * gain;
+                if c > 0.02 {
+                    canvas.add(
+                        cx.round() as i32 + dx,
+                        cy.round() as i32 + dy,
+                        lerp3(rgb, [0.94, 0.99, 1.0], c * 0.55),
+                        c,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Draw a silky, artifact-free horizontal etched optical hairline with optional
+    /// smooth left/right cross-dissolve spans (zero segment-join dot artifacts!).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_horizontal_hairline(
+        canvas: &mut LightCanvas,
+        x0: f32,
+        x1: f32,
+        y: f32,
+        fade_in_px: f32,
+        fade_out_px: f32,
+        core_rgb: [f32; 3],
+        halo_rgb: [f32; 3],
+        core_gain: f32,
+        halo_gain: f32,
+    ) {
+        let ix0 = x0.floor().max(0.0) as i32;
+        let ix1 = x1.ceil().min((canvas.w as f32) - 1.0) as i32;
+        let iy0 = (y.floor() as i32 - 3).max(0);
+        let iy1 = (y.ceil() as i32 + 3).min(canvas.h as i32 - 1);
+        for py in iy0..=iy1 {
+            let dy = py as f32 - y;
+            let c_y = (-dy * dy / 0.34).exp() * core_gain;
+            let h_y = (-dy * dy / 2.6).exp() * halo_gain;
+            if c_y + h_y <= 0.004 {
+                continue;
+            }
+            for px in ix0..=ix1 {
+                let xf = px as f32;
+                let fl = if fade_in_px > 0.5 {
+                    smoothstep(x0, x0 + fade_in_px, xf)
+                } else {
+                    1.0
+                };
+                let fr = if fade_out_px > 0.5 {
+                    1.0 - smoothstep(x1 - fade_out_px, x1, xf)
+                } else {
+                    1.0
+                };
+                let w_end = fl * fr;
+                let c = c_y * w_end;
+                let h = h_y * w_end;
+                let tot = c + h;
+                if tot > 0.005 {
+                    let inv = 1.0 / tot;
+                    let rgb = [
+                        (core_rgb[0] * c + halo_rgb[0] * h) * inv,
+                        (core_rgb[1] * c + halo_rgb[1] * h) * inv,
+                        (core_rgb[2] * c + halo_rgb[2] * h) * inv,
+                    ];
+                    canvas.add(px, py, rgb, tot.min(1.0));
+                }
+            }
+        }
+    }
+
+    /// Soft localized radial luminescence (used strictly for the cathedral rose window
+    /// and viaduct water ambient-fire breath).
+    fn draw_soft_glow(
+        canvas: &mut LightCanvas,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        rgb: [f32; 3],
+        gain: f32,
+    ) {
+        if gain <= 0.005 || rx <= 0.5 || ry <= 0.5 {
+            return;
+        }
+        let reach_x = (rx * 2.2).ceil() as i32;
+        let reach_y = (ry * 2.2).ceil() as i32;
+        let x0 = (cx.floor() as i32 - reach_x).max(0);
+        let x1 = (cx.ceil() as i32 + reach_x).min(canvas.w as i32 - 1);
+        let y0 = (cy.floor() as i32 - reach_y).max(0);
+        let y1 = (cy.ceil() as i32 + reach_y).min(canvas.h as i32 - 1);
+        for y in y0..=y1 {
+            let ny = (y as f32 - cy) / ry;
+            for x in x0..=x1 {
+                let nx = (x as f32 - cx) / rx;
+                let d2 = nx * nx + ny * ny;
+                if d2 < 4.8 {
+                    let g = (-d2 * 1.15).exp() * gain;
+                    if g > 0.004 {
+                        canvas.add(x, y, rgb, g);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Evaluate a point at normalized arc-length `u ∈ [0, 1]` along a piecewise-linear path.
+    fn sample_polyline(pts: &[(f32, f32)], u: f32) -> (f32, f32) {
+        let mut total = 0.0f32;
+        for seg in pts.windows(2) {
+            total += (seg[1].0 - seg[0].0).hypot(seg[1].1 - seg[0].1);
+        }
+        if total <= 1e-4 {
+            return pts[0];
+        }
+        let mut target = u.clamp(0.0, 1.0) * total;
+        for seg in pts.windows(2) {
+            let len = (seg[1].0 - seg[0].0).hypot(seg[1].1 - seg[0].1);
+            if target <= len || len <= 1e-4 {
+                let t = (target / len.max(1e-4)).clamp(0.0, 1.0);
+                return (
+                    seg[0].0 + (seg[1].0 - seg[0].0) * t,
+                    seg[0].1 + (seg[1].1 - seg[0].1) * t,
+                );
+            }
+            target -= len;
+        }
+        *pts.last().unwrap_or(&pts[0])
+    }
+
+    /// Render one frame of the redesigned Camelot Citadel Loop Acceptance banner:
+    /// embeds the Nano Banana 3 etched optical-glass Camelot engraving seamlessly onto
+    /// transparent obsidian glass, welds its left & right chamfered PCB circuit rails
+    /// straight into the Glass card perimeter walls with whisper-subtle living wing silk,
+    /// and layers calibrated live optical micro-effects strictly aligned to the middle
+    /// astrolabe star arc, 6 crystalline star nodes, warm cathedral rose window, and
+    /// continuous bottom circuit baseline.
     pub(super) fn render_banner_frame(w: u32, h: u32, phase: f32, launching: bool) -> Vec<u8> {
-        let (w, h) = (w.max(8), h.max(8));
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let (w, h) = (w.max(16), h.max(12));
+        let mut canvas = LightCanvas::new(w, h);
         let wf = w as f32;
         let hf = h as f32;
+        let tau = phase * TAU;
 
-        // 1. Base layer: crisp nearest-neighbor blit of the 4-color 1-bit Macbeth Camelot plate
-        //    so every 2x2 dither pixel stays razor-sharp on pure #000000 void.
-        if let Some((sw, sh, src)) = camelot_plate() {
-            let sw = *sw;
-            let sh = *sh;
-            let scale_y = sh as f32 / hf;
-            let src_vis_w = (wf * scale_y).min(sw as f32);
-            let src_x0 = (sw as f32 - src_vis_w) * 0.5;
+        let hairline = [0.44, 0.72, 0.84];
+        let teal_deep = [0.12, 0.48, 0.66];
+        let teal_mid = [0.26, 0.82, 0.96];
+        let ice_core = [0.90, 0.99, 1.00];
+        let arc_core = if launching {
+            [0.36, 0.96, 0.76]
+        } else {
+            [0.44, 0.90, 0.99]
+        };
+        let _arc_halo = if launching {
+            [0.12, 0.70, 0.54]
+        } else {
+            [0.14, 0.52, 0.72]
+        };
+        let ember_warm = [0.98, 0.72, 0.34];
+
+        // 1. True edge-to-edge panoramic optical blit of the distance-modulated Bayer
+        //    dithered Camelot Citadel (`1140x420`): ocean horizon sweeps cleanly to the
+        //    left card edge and mountain ridges sweep to the right edge (zero edge wipe
+        //    or letterbox pillars), framed right down to the bottom angled PCB rail.
+        let y_rail = (hf - (hf * 0.095).clamp(16.0, 28.0)).clamp(6.0, hf - 10.0);
+        let y_base = (hf - 3.5).clamp(y_rail + 6.0, hf - 2.0);
+        let edge_pad = 1.5f32;
+        let knee_l = (wf * 0.245).max(edge_pad + 24.0);
+        let base_l = (wf * 0.278).max(knee_l + 10.0);
+        let base_r = (wf * 0.722).min(wf - edge_pad - 34.0);
+        let knee_r = (wf * 0.755).min(wf - edge_pad - 24.0);
+
+        let chamfer_y = |xf: f32| -> f32 {
+            if xf <= knee_l || xf >= knee_r {
+                y_rail
+            } else if xf < base_l {
+                let t = ((xf - knee_l) / (base_l - knee_l).max(1.0)).clamp(0.0, 1.0);
+                y_rail + (y_base - y_rail) * t
+            } else if xf > base_r {
+                let t = ((knee_r - xf) / (knee_r - base_r).max(1.0)).clamp(0.0, 1.0);
+                y_rail + (y_base - y_rail) * t
+            } else {
+                y_base
+            }
+        };
+
+        let pad_top = (hf * 0.010).clamp(1.0, 3.0);
+        let avail_h = (y_base - pad_top).max(8.0);
+        let (ox, oy, draw_w, draw_h) = if let Some(plate) = camelot_plate() {
+            let plate_aspect = plate.w as f32 / plate.h.max(1) as f32;
+            // Stretch strictly edge-to-edge across the full card width (`0..wf`), keeping
+            // vertical proportions faithful (gentle cover clamp so spires and bridge never clip).
+            let dw = wf;
+            let dh = (dw / plate_aspect).clamp(avail_h * 0.96, avail_h * 1.12);
+            let ox = 0.0f32;
+            // Anchor spires right below the top seam while seating cliffs/bridge into the chamfer cradle.
+            let oy = pad_top - (dh - avail_h).max(0.0) * 0.42;
+
             for y in 0..h {
-                let sy = (((y as f32 + 0.5) * scale_y).floor() as u32).min(sh - 1);
+                let yf = y as f32 + 0.5;
+                let v = (yf - oy) / dh;
+                if !(0.0..=1.0).contains(&v) {
+                    continue;
+                }
+                let sy = ((v * plate.h as f32).floor() as u32).min(plate.h.saturating_sub(1));
                 for x in 0..w {
-                    let sx = ((src_x0 + (x as f32 + 0.5) * (src_vis_w / wf)).floor() as u32)
-                        .min(sw - 1);
-                    let so = ((sy * sw + sx) * 4) as usize;
-                    let do_ = ((y * w + x) * 4) as usize;
-                    rgba[do_..do_ + 4].copy_from_slice(&src[so..so + 4]);
+                    let xf = x as f32 + 0.5;
+                    let cy_lim = chamfer_y(xf);
+                    if yf > cy_lim - 0.5 {
+                        continue;
+                    }
+                    let u = ((xf - ox) / dw).clamp(0.0, 1.0);
+                    // Crisp nearest-neighbor sampling preserves 1px..3px distance-modulated Bayer dots razor-sharp!
+                    let sx = ((u * plate.w as f32).floor() as u32).min(plate.w.saturating_sub(1));
+                    let s = plate.premul[(sy * plate.w + sx) as usize];
+                    if s[3] > 0.004 {
+                        // Gentle 2.5px feather right where the landscape meets the angled PCB chamfer rail.
+                        let rail_feath = ((cy_lim - 0.5 - yf) / 2.5).clamp(0.0, 1.0);
+                        let i = (y * w + x) as usize;
+                        let boost = if launching { 1.08 } else { 1.0 };
+                        canvas.rgb[i] = [
+                            s[0] * if launching { 0.94 } else { 1.0 } * rail_feath,
+                            s[1] * boost * rail_feath,
+                            s[2] * boost * rail_feath,
+                        ];
+                        canvas.alpha[i] = s[3] * rail_feath;
+                    }
                 }
             }
+            (ox, oy, dw, dh)
         } else {
-            for px in rgba.chunks_exact_mut(4) {
-                px.copy_from_slice(&[0, 0, 0, 255]);
+            (0.0, pad_top, wf, avail_h)
+        };
+
+        // 2. Single razor-crisp angled PCB chamfer circuit border hugging Camelot's rocky
+        //    cliffs & viaduct bridge and welding cleanly into the left & right card perimeter walls.
+
+        let circuit_path = [
+            (edge_pad, y_rail),
+            (knee_l, y_rail),
+            (base_l, y_base),
+            (base_r, y_base),
+            (knee_r, y_rail),
+            (wf - edge_pad, y_rail),
+        ];
+        for seg in circuit_path.windows(2) {
+            draw_silk_segment(
+                &mut canvas,
+                seg[0],
+                seg[1],
+                0.72,
+                2.2,
+                hairline,
+                teal_deep,
+                0.78,
+                0.14,
+            );
+        }
+        // Subtle parallel inner micro-trace cradling the angled chamfer
+        let sub_y_rail = (y_rail + 5.0).min(y_base - 2.0);
+        let sub_y_base = (y_base + 3.0).min(hf - 1.0);
+        let sub_path = [
+            ((knee_l - wf * 0.056).max(edge_pad + 8.0), sub_y_rail),
+            (knee_l - 6.0, sub_y_rail),
+            (base_l - 4.0, sub_y_base),
+            (base_r + 4.0, sub_y_base),
+            (knee_r + 6.0, sub_y_rail),
+            ((knee_r + wf * 0.056).min(wf - edge_pad - 8.0), sub_y_rail),
+        ];
+        for seg in sub_path.windows(2) {
+            draw_silk_segment(
+                &mut canvas,
+                seg[0],
+                seg[1],
+                0.48,
+                1.4,
+                hairline,
+                teal_deep,
+                0.34,
+                0.06,
+            );
+        }
+        // Crisp perimeter & knee circuit weld nodes
+        draw_via(&mut canvas, edge_pad + 0.5, y_rail, ice_core, 0.72);
+        draw_via(&mut canvas, wf - edge_pad - 0.5, y_rail, ice_core, 0.72);
+        draw_via(&mut canvas, knee_l, y_rail, arc_core, 0.70);
+        draw_via(&mut canvas, knee_r, y_rail, arc_core, 0.70);
+        draw_via(&mut canvas, sub_path[0].0, sub_y_rail, hairline, 0.56);
+        draw_via(&mut canvas, sub_path[5].0, sub_y_rail, hairline, 0.56);
+
+        // 3. Restrained crystalline star glints strictly on the 6 measured orbital star nodes
+        //    of the edge-to-edge panoramic Camelot plate (`1140x420`).
+        const STAR_NODES: [(f32, f32); 6] = [
+            (0.2325, 0.4405),
+            (0.2860, 0.2595),
+            (0.3912, 0.0929),
+            (0.6079, 0.0929),
+            (0.7070, 0.2762),
+            (0.7667, 0.4714),
+        ];
+        let head_u = if launching {
+            (0.04 + phase * 0.92).clamp(0.0, 1.0)
+        } else {
+            (phase.fract() + 1.0).fract()
+        };
+        for (idx, &(su, sv)) in STAR_NODES.iter().enumerate() {
+            let sx = ox + su * draw_w;
+            let sy = oy + sv * draw_h;
+            let node_u = idx as f32 / 5.0;
+            let mut d = (head_u - node_u).abs();
+            if !launching {
+                d = d.min(1.0 - d);
             }
+            let wake = (-d * d / 0.012).exp();
+            let breath = 0.5 + 0.5 * (tau + idx as f32 * 1.05).sin();
+            let gain = 0.14 + 0.18 * breath + wake * if launching { 0.58 } else { 0.40 };
+            let arm = (draw_h * (0.018 + 0.014 * wake)).clamp(2.2, 7.5);
+            let col = lerp3(teal_mid, if launching { arc_core } else { ice_core }, 0.38 + 0.52 * wake);
+            draw_star_glint(&mut canvas, sx, sy, arm, col, gain);
         }
 
-        let lw = (w / 2).max(4) as i32;
-        let lh = (h / 2).max(4) as i32;
-        let lwf = lw as f32;
-        let lhf = lh as f32;
-        let tau = phase * std::f32::consts::TAU;
+        // 4. Restrained warm champagne-amber candlelight breath strictly over the
+        //    measured panoramic cathedral rose window (`u = 0.5050, v = 0.5809`).
+        let rose_breath = 0.5 + 0.5 * (tau - 0.6).sin();
+        let rose_x = ox + 0.5050 * draw_w;
+        let rose_y = oy + 0.5809 * draw_h;
+        draw_soft_glow(
+            &mut canvas,
+            rose_x,
+            rose_y,
+            (draw_h * 0.048).max(3.0),
+            (draw_h * 0.064).max(4.0),
+            ember_warm,
+            0.12 + 0.14 * rose_breath,
+        );
 
-        // 2. Subtle, calm monochrome 1-bit breathing on rose-window filigree & outer ocean shimmer.
-        for ly in 0..lh {
-            let yn = ly as f32 / lhf;
-            for lx in 0..lw {
-                let xn = lx as f32 / lwf;
-                let o = (((ly * 2) as u32 * w + (lx * 2) as u32) * 4) as usize;
-                let (r, g, b) = (rgba[o], rgba[o + 1], rgba[o + 2]);
-                // Delicate slow 1-bit moonlight shimmer on left ocean blocks.
-                if xn < 0.34 && yn > 0.56 && r > 180 && g > 180 && b > 180 {
-                    let s = (tau + xn * 19.0 + yn * 41.0).sin();
-                    if s > 0.88 {
-                        set_macbeth_dot(&mut rgba, w, h, lx, ly, [130, 152, 174]);
+        // 5. Single restrained optical phase pinpoint gliding along the continuous
+        //    chamfered bottom PCB circuit path from left card edge → base → right card edge.
+        let rail_u = if launching {
+            (0.05 + phase * 0.90).clamp(0.0, 1.0)
+        } else {
+            ((phase + 0.5).fract() + 1.0).fract()
+        };
+        let (gx, gy) = sample_polyline(&circuit_path, rail_u);
+        draw_star_glint(
+            &mut canvas,
+            gx,
+            gy,
+            (hf * 0.022).clamp(2.2, 4.8),
+            if launching { arc_core } else { ice_core },
+            if launching { 0.68 } else { 0.48 },
+        );
+
+        canvas.into_straight_rgba()
+    }
+
+    /// Render the minimal, posh Objective Medallion: a single whisper-thin etched
+    /// silver-teal bezel circle with a clean circuit lead toward `OBJECTIVE`,
+    /// enclosing ONE smooth cool-teal mathematical silk orbital swirl + ONE
+    /// whisper-fine warm ambient-fire companion curve, tons of quiet dark glass.
+    pub(super) fn render_crest_frame(w: u32, h: u32, phase: f32) -> Vec<u8> {
+        let (w, h) = (w.max(12), h.max(12));
+        let mut canvas = LightCanvas::new(w, h);
+        let wf = w as f32;
+        let hf = h as f32;
+        let cx = wf * 0.45;
+        let cy = hf * 0.50;
+        let r = (wf * 0.35).min(hf * 0.42).max(6.0);
+        let tau = phase * TAU;
+
+        let hairline = [0.46, 0.76, 0.88];
+        let teal_deep = [0.12, 0.48, 0.66];
+        let teal_mid = [0.22, 0.80, 0.95];
+        let ice_core = [0.90, 0.99, 1.00];
+        let ember_deep = [0.78, 0.46, 0.16];
+        let ember_tip = [0.98, 0.74, 0.34];
+
+        // 1. Whisper-delicate 8×8 Bayer shimmer strictly along the inner orbital swirl halo.
+        for y in 0..h {
+            let dy = y as f32 - cy;
+            for x in 0..w {
+                let dx = x as f32 - cx;
+                let rn = dx.hypot(dy) / r.max(1.0);
+                if rn > 1.02 {
+                    continue;
+                }
+                let ang = dy.atan2(dx);
+                let swirl_band = (-(rn - 0.56).powi(2) / 0.085).exp()
+                    * (0.5 + 0.5 * (2.0 * ang - rn * 3.8 - tau).sin());
+                if (x & 1) == 0 && (y & 1) == 0 && swirl_band > 0.16 {
+                    let q = ((swirl_band * 2.2 + bayer8(x / 2, y / 2)).floor() / 4.0).clamp(0.0, 1.0);
+                    if q > 0.01 {
+                        let col = lerp3(teal_mid, ember_tip, (1.0 - rn).clamp(0.0, 1.0) * 0.42);
+                        canvas.add(x as i32, y as i32, col, q * 0.18);
                     }
                 }
             }
         }
 
-        // 3. Quiet monochrome 1-bit coordinate stars breathing slowly strictly inside open #000000 sky.
-        let sky_max_y = (lhf * 0.56) as u32;
-        for i in 0..18u32 {
-            let hash = i.wrapping_mul(2_654_435_761);
-            let lx = (8 + ((hash >> 8) % (lw as u32).saturating_sub(16).max(1))) as i32;
-            let ly = (6 + ((hash >> 16) % sky_max_y.saturating_sub(6).max(1))) as i32;
-            if !is_open_sky(&rgba, w, h, lx * 2, ly * 2) {
-                continue;
-            }
-            let b = (tau + i as f32 * 1.17).sin();
-            if b > 0.42 {
-                let col = if i % 4 == 0 {
-                    [232, 238, 244]
-                } else {
-                    [112, 134, 156]
-                };
-                set_macbeth_dot(&mut rgba, w, h, lx, ly, col);
-            }
+        // 2. Single razor-thin etched optical bezel circle + clean right circuit lead to OBJECTIVE.
+        let ring_steps = 128usize;
+        for i in 0..ring_steps {
+            let a0 = i as f32 / ring_steps as f32 * TAU;
+            let a1 = (i + 1) as f32 / ring_steps as f32 * TAU;
+            let shimmer = 0.38 + 0.24 * (a0 - tau).cos().max(0.0);
+            draw_silk_segment(
+                &mut canvas,
+                (cx + a0.cos() * r, cy + a0.sin() * r),
+                (cx + a1.cos() * r, cy + a1.sin() * r),
+                0.50,
+                1.7,
+                hairline,
+                teal_deep,
+                shimmer,
+                0.08,
+            );
+        }
+        let lead_x0 = cx + r + 1.0;
+        let lead_x1 = (wf - 4.0).max(lead_x0 + 3.0);
+        if lead_x1 > lead_x0 + 3.0 {
+            draw_silk_segment(&mut canvas, (lead_x0, cy), (lead_x1, cy), 0.50, 1.7, hairline, teal_deep, 0.46, 0.08);
+            draw_via(&mut canvas, lead_x0, cy, ice_core, 0.56);
+            draw_via(&mut canvas, lead_x1, cy, hairline, 0.52);
         }
 
-        // 4. Meditative slow celestial transit along the middle Metatron astrolabe ring
-        //    (100% inside the frame from horizon to horizon — pure monochrome 1-bit reticle,
-        //    shifting to crisp emerald only when LAUNCH LOOP is triggered).
-        let cx = lwf * 0.50;
-        let cy = lhf * 0.62;
-        let mid_r = (lhf * 0.66).min(lwf * 0.20);
-        let u = if launching {
-            (0.12 + phase * 0.76).clamp(0.0, 0.96)
-        } else {
-            (phase.fract() + 1.0).fract()
-        };
-        let deg = 200.0 + u * 140.0;
-        let ang = deg.to_radians();
-        let rx = (cx + ang.cos() * mid_r).round() as i32;
-        let ry = (cy + ang.sin() * mid_r * 0.78).round() as i32;
+        // 3. Two ultra-smooth, razor-thin interwoven mathematical silk curves inside the circle
+        //    (gentle continuous harmonic curvature — ZERO sharp pinch cusps!).
+        let swirl_steps = 220usize;
+        let mut prev_a: Option<(f32, f32)> = None;
+        let mut prev_b: Option<(f32, f32)> = None;
+        for i in 0..=swirl_steps {
+            let theta = i as f32 / swirl_steps as f32 * TAU;
 
-        let reticle_col = if launching { [112, 244, 178] } else { [232, 238, 244] };
-        let wake_col = if launching { [64, 168, 128] } else { [108, 130, 154] };
+            // Curve A: silky 3-lobe cool-teal orbital wave (smooth rounded curvature).
+            let ra = r * (0.58 + 0.18 * (3.0 * theta - tau).cos());
+            let ang_a = theta + 0.12 * (3.0 * theta - tau).sin() + tau * 0.5;
+            let pa = (cx + ang_a.cos() * ra, cy + ang_a.sin() * ra);
+            if let Some(p0) = prev_a {
+                let crest = ((ra / r - 0.40) / 0.36).clamp(0.0, 1.0);
+                let col = lerp3(teal_mid, ice_core, 0.24 + 0.64 * crest);
+                draw_silk_segment(&mut canvas, p0, pa, 0.52, 2.2, col, teal_deep, 0.54 + 0.22 * crest, 0.16);
+            }
+            prev_a = Some(pa);
 
-        // Quiet 4-dot stippled trailing pulse behind the reticle (pure 1-bit monochrome dots).
-        for step in 1..=4 {
-            let td = deg - step as f32 * 3.8;
-            if td < 200.0 {
-                continue;
+            // Curve B: silky counter-rotating warm ambient-fire 2-lobe harmonic ellipse-curl.
+            let rb = r * (0.48 + 0.17 * (2.0 * theta + tau).sin());
+            let ang_b = -theta + 0.10 * (2.0 * theta + tau).cos() - tau * 0.5;
+            let pb = (cx + ang_b.cos() * rb, cy + ang_b.sin() * rb);
+            if let Some(p0) = prev_b {
+                let heat = ((rb / r - 0.31) / 0.34).clamp(0.0, 1.0);
+                let col = lerp3(teal_mid, ember_tip, 0.45 + 0.52 * heat);
+                draw_silk_segment(&mut canvas, p0, pb, 0.46, 2.1, col, ember_deep, 0.44 + 0.24 * heat, 0.15);
             }
-            let ta = td.to_radians();
-            let tx = (cx + ta.cos() * mid_r).round() as i32;
-            let ty = (cy + ta.sin() * mid_r * 0.78).round() as i32;
-            if tx >= 6 && tx < lw - 6 && ty >= 5 && ty < lh - 5 && is_open_sky(&rgba, w, h, tx * 2, ty * 2) {
-                set_macbeth_dot(&mut rgba, w, h, tx, ty, if step == 1 { reticle_col } else { wake_col });
-            }
+            prev_b = Some(pb);
         }
 
-        // Crisp 1-bit diamond reticle + subtle crosshair.
-        if rx >= 8 && rx < lw - 8 && ry >= 6 && ry < lh - 6 {
-            set_macbeth_dot(&mut rgba, w, h, rx, ry, [255, 255, 255]);
-            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                set_macbeth_dot(&mut rgba, w, h, rx + dx, ry + dy, reticle_col);
-            }
-            for (dx, dy) in [(-3, 0), (3, 0), (0, -3), (0, 3)] {
-                if is_open_sky(&rgba, w, h, (rx + dx) * 2, (ry + dy) * 2) {
-                    set_macbeth_dot(&mut rgba, w, h, rx + dx, ry + dy, wake_col);
-                }
-            }
-        }
-
-        // 5. Quiet activation of the 6 Metatron astrolabe nodes as the reticle passes each azimuth.
-        for &ndeg in &[202.0f32, 224.0, 248.0, 292.0, 316.0, 338.0] {
-            let dist_deg = (deg - ndeg).abs();
-            if dist_deg < 22.0 {
-                let na = ndeg.to_radians();
-                let nx = (cx + na.cos() * mid_r).round() as i32;
-                let ny = (cy + na.sin() * mid_r * 0.78).round() as i32;
-                let col = if dist_deg < 9.0 { [255, 255, 255] } else { reticle_col };
-                set_macbeth_dot(&mut rgba, w, h, nx, ny, col);
-            }
-        }
-
-        // 6. Subtle 1-bit silver spire glint atop Camelot's tallest spire tip (slow breathing pulse).
-        let spire_lx = (lwf * 0.519).round() as i32;
-        let spire_ly = (lhf * 0.088).round() as i32;
-        if tau.sin() > 0.10 || launching {
-            set_macbeth_dot(&mut rgba, w, h, spire_lx, spire_ly, [255, 255, 255]);
-            if tau.sin() > 0.65 || launching {
-                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    set_macbeth_dot(&mut rgba, w, h, spire_lx + dx, spire_ly + dy, reticle_col);
-                }
-            }
-        }
-
-        rgba
-    }
-
-    /// Render the illuminated Excalibur & Orbital Ring objective emblem.
-    pub(super) fn render_crest_frame(w: u32, h: u32, phase: f32) -> Vec<u8> {
-        let (w, h) = (w.max(8), h.max(8));
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
-        let cx = w as f32 * 0.5;
-        let cy = h as f32 * 0.52;
-        let r = w.min(h) as f32 * 0.40;
-
-        // Soft midnight circular vignette.
-        for y in 0..h {
-            for x in 0..w {
-                let d = (x as f32 - cx).hypot(y as f32 - cy) / (w.max(h) as f32 * 0.65);
-                let o = ((y * w + x) * 4) as usize;
-                let a = (1.0 - d * d).clamp(0.15, 0.92);
-                rgba[o..o + 4].copy_from_slice(&[6, 15, 26, (a * 255.0) as u8]);
-            }
-        }
-
-        // Glowing steel-blue / phosphor compass ring.
-        let pulse = 0.72 + 0.28 * (phase * std::f32::consts::TAU).sin();
-        draw_glow(&mut rgba, w, h, cx, cy, r * 1.15, [86, 232, 255], 0.22 * pulse);
-        for deg in 0..180 {
-            let ang = (deg as f32 * 2.0).to_radians();
-            let px = cx + ang.cos() * r;
-            let py = cy + ang.sin() * r;
-            set_px(&mut rgba, w, h, px.round() as i32, py.round() as i32, 91, 190, 255, 0.75);
-        }
-        // Orbiting gold bead on the crest ring.
-        let orb_ang = phase * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        draw_glow(
-            &mut rgba,
-            w,
-            h,
+        // 4. Single restrained pinpoint bead gliding silently around the outer bezel.
+        let orb_ang = tau - PI * 0.5;
+        draw_star_glint(
+            &mut canvas,
             cx + orb_ang.cos() * r,
             cy + orb_ang.sin() * r,
-            (r * 0.28).max(2.0),
-            [255, 207, 92],
-            0.95,
+            (r * 0.12).clamp(2.5, 6.0),
+            ember_tip,
+            0.76,
         );
 
-        // Silver sword blade rising vertically through the center.
-        let blade_top = (cy - r * 0.72) as i32;
-        let blade_bot = (cy + r * 0.58) as i32;
-        let guard_y = (cy + r * 0.22) as i32;
-        let cx_i = cx.round() as i32;
-        draw_rect(&mut rgba, w, h, cx_i - 1, blade_top, cx_i + 2, guard_y, [220, 240, 255], 0.95);
-        // Crossguard in sovereign gold.
-        let guard_half = (r * 0.36).max(3.0) as i32;
-        draw_rect(&mut rgba, w, h, cx_i - guard_half, guard_y, cx_i + guard_half + 1, guard_y + 2, [255, 207, 92], 0.95);
-        // Hilt & pommel.
-        draw_rect(&mut rgba, w, h, cx_i - 1, guard_y + 2, cx_i + 2, blade_bot, [91, 190, 255], 0.9);
-        draw_glow(&mut rgba, w, h, cx, blade_top as f32, (r * 0.22).max(2.0), [86, 232, 255], 0.85);
-        rgba
+        canvas.into_straight_rgba()
     }
 
-    /// Render the docked running-loop orbital beacon emblem (transparent outer corners).
+    /// Render the miniature harmonic swirl emblem for terminal Braille fallback
+    /// and window picture compatibility (transparent outer corners).
     pub(super) fn render_ticker_beacon(w: u32, h: u32, phase: f32, active: bool) -> Vec<u8> {
         let (w, h) = (w.max(8), h.max(8));
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
-        let cx = w as f32 * 0.50;
-        let cy = h as f32 * 0.52;
-        let rx = w as f32 * 0.38;
-        let ry = h as f32 * 0.34;
-        // Elliptical orbital ring.
-        for deg in 0..120 {
-            let ang = (deg as f32 * 3.0).to_radians();
-            let px = cx + ang.cos() * rx;
-            let py = cy + ang.sin() * ry;
-            set_px(&mut rgba, w, h, px.round() as i32, py.round() as i32, 91, 190, 255, 0.8);
+        let mut canvas = LightCanvas::new(w, h);
+        let wf = w as f32;
+        let hf = h as f32;
+        let cy = hf * 0.52;
+        let tau = phase * TAU;
+
+        let base_rgb = if active {
+            [0.24, 0.82, 0.96]
+        } else {
+            [0.34, 0.88, 0.72]
+        };
+        let accent_rgb = if active {
+            [0.96, 0.72, 0.34]
+        } else {
+            [0.78, 0.95, 1.00]
+        };
+
+        let steps = (w as usize).clamp(24, 120);
+        let mut prev_a = None;
+        let mut prev_b = None;
+        for i in 0..=steps {
+            let u = i as f32 / steps as f32;
+            let bell = (u * PI).sin().max(0.0);
+            let x = 2.0 + u * (wf - 4.0);
+            let ya = cy + (u * TAU * 1.5 - tau).sin() * hf * 0.28 * bell;
+            let yb = cy + (u * TAU * 2.0 + tau).cos() * hf * 0.22 * bell;
+            if let Some(p0) = prev_a {
+                draw_silk_segment(&mut canvas, p0, (x, ya), 0.64, 2.0, base_rgb, base_rgb, 0.80, 0.22);
+            }
+            if let Some(p0) = prev_b {
+                draw_silk_segment(&mut canvas, p0, (x, yb), 0.52, 1.7, accent_rgb, accent_rgb, 0.60, 0.16);
+            }
+            prev_a = Some((x, ya));
+            prev_b = Some((x, yb));
         }
-        // Central emerald/cyan core diamond.
-        let core_col = if active { [86, 232, 255] } else { [99, 241, 169] };
-        draw_glow(&mut rgba, w, h, cx, cy, (h as f32 * 0.30).max(2.0), core_col, 0.92);
-        // Orbiting gold sentinel node.
-        let ang = phase * std::f32::consts::TAU;
-        let bx = cx + ang.cos() * rx;
-        let by = cy + ang.sin() * ry;
-        let node_col = if active { [255, 207, 92] } else { [184, 228, 255] };
-        draw_glow(&mut rgba, w, h, bx, by, (h as f32 * 0.24).max(2.0), node_col, 0.95);
-        // Keep exact corner transparent for clean alpha framing.
+        draw_star_glint(&mut canvas, wf * 0.5, cy, (hf * 0.20).max(2.5), accent_rgb, 0.84);
+        let mut rgba = canvas.into_straight_rgba();
         rgba[3] = 0;
         rgba
     }
@@ -1500,7 +2400,7 @@ mod window {
     pub(crate) const TICKER_RACER_RUN: u32 = BASE + 5;
     pub(crate) const TICKER_RACER_IDLE: u32 = BASE + 6;
     const TEXT_SHADE: u32 = BASE + 7;
-    const MOST_FILM_PX: u32 = 960;
+    const MOST_FILM_PX: u32 = 1040;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Phase {
@@ -1625,37 +2525,49 @@ mod window {
             )
         };
         let (fw, fh) = px(key.film);
-        let (gw, gh) = px(key.goal);
-        let idle_frames = (0..32)
-            .map(|i| night_watch::render_banner_frame(fw, fh, i as f32 / 32.0, false))
+        let idle_frames = (0..24)
+            .map(|i| night_watch::render_banner_frame(fw, fh, i as f32 / 24.0, false))
             .collect();
         let launch_frames = (0..16)
             .map(|i| night_watch::render_banner_frame(fw, fh, i as f32 / 15.0, true))
             .collect();
-        let goal_frames = (0..12)
-            .map(|i| night_watch::render_crest_frame(gw, gh, i as f32 / 12.0))
-            .collect();
+        // Primitive objective crest retired; keep a 1x1 transparent sentinel reel for Art ABI.
+        let goal_frames = vec![vec![0u8; 4]];
         Some(Art {
             key,
-            idle: pack_sheet(IDLE, fw, fh, idle_frames, 4.0),
-            launch: pack_sheet(LAUNCH, fw, fh, launch_frames, 8.0),
-            goal: pack_sheet(GOAL, gw, gh, goal_frames, 6.0),
+            idle: pack_sheet(IDLE, fw, fh, idle_frames, 10.0),
+            launch: pack_sheet(LAUNCH, fw, fh, launch_frames, 12.0),
+            goal: pack_sheet(GOAL, 1, 1, goal_frames, 1.0),
         })
     }
 
     pub(crate) fn art_key(plan: Plan, cell: (u16, u16)) -> ArtKey {
         ArtKey {
             cell,
-            film: (
-                plan.width.saturating_sub(4),
-                plan.film_rows.max(FILM_MIN_ROWS),
-            ),
+            film: (plan.width, plan.film_rows.max(FILM_MIN_ROWS)),
             goal: (GOAL_COLS, GOAL_ROWS),
         }
     }
 
     pub(crate) fn card_plan(root: Rect) -> Option<Plan> {
-        plan(root, TITLE_ROWS, true, 6)
+        card_plan_above(root, None)
+    }
+
+    pub(crate) fn card_plan_above(root: Rect, composer_y: Option<u16>) -> Option<Plan> {
+        // When the chat composer is live below the workspace, fit `/loop` cleanly ABOVE
+        // `composer_y` (leaving a 1-row docking collar so its bottom circuit border rises
+        // directly from the top border of the chat box without overlapping `Write a message...`).
+        if let Some(cy) = composer_y
+            && cy > root.y + 18
+        {
+            let band_h = cy.saturating_sub(root.y).saturating_sub(1);
+            let band = Rect::new(root.x, root.y, root.width, band_h);
+            let margin = if band_h >= 28 { 3 } else { 2 };
+            if let Some(plan) = glass_plan(band, TITLE_ROWS, margin) {
+                return Some(plan);
+            }
+        }
+        glass_plan(root, TITLE_ROWS, 4)
     }
 
     pub(crate) fn card(
@@ -1664,7 +2576,17 @@ mod window {
         art: Option<&Art>,
         phase: Phase,
     ) -> Option<(Card, Vec<LoopDialogHit>)> {
-        let plan = card_plan(root)?;
+        card_above(root, None, dialog, art, phase)
+    }
+
+    pub(crate) fn card_above(
+        root: Rect,
+        composer_y: Option<u16>,
+        dialog: &LoopLaunchDialog,
+        art: Option<&Art>,
+        phase: Phase,
+    ) -> Option<(Card, Vec<LoopDialogHit>)> {
+        let plan = card_plan_above(root, composer_y)?;
         let mut pressed;
         let dialog = if phase == Phase::Launch {
             pressed = dialog.clone();
@@ -1676,16 +2598,51 @@ mod window {
         let composed = compose(dialog, plan, TITLE_ROWS, true);
         let height = composed.buffer.area.height;
         let area = centred(root, plan.width, height);
-        let area = Rect {
-            y: area.y.max(root.y + 3.min(root.height)),
-            ..area
+        let y = if let Some(cy) = composer_y
+            && cy > root.y + height + 2
+        {
+            // Sit cleanly raised directly above the chat box (`composer_y - 1`) so the bottom
+            // circuit dock bridges tightly across a crisp ~24-37px collar onto `comp_top`!
+            cy.saturating_sub(1 + height)
+                .max(root.y + 2.min(root.height))
+        } else {
+            area.y.max(root.y + 2.min(root.height))
         };
-        let shade = text_shade(&composed);
+        let area = Rect { y, ..area };
+        let has_modern = composed.lower_chamber.is_some();
+        let shade = (!has_modern).then(|| text_shade(&composed));
         let mut card = Card::new(area, composed.buffer)?;
         card.title = title(dialog).to_string();
         card.serial = serial(dialog);
-        card.entrance = Entrance::Kick;
-        card.films.push(shade);
+        card.entrance = Entrance::Pop;
+        if let Some(shade) = shade {
+            card.films.push(shade);
+        }
+        if let Some(chamber) = composed.lower_chamber {
+            // Lock the SacredLattice lotus center pixel-exact onto the middle Chronometer dial
+            // (`TIME LIMIT` / `ENDLESS`), whose GPU arc center is `(0.5, 0.52)` inside `mid.rect`.
+            let center = composed.dials.get(1).map_or([0.5, 0.42], |mid| {
+                let cx = (f32::from(mid.rect.x) + f32::from(mid.rect.width) * 0.5
+                    - f32::from(chamber.x))
+                    / f32::from(chamber.width).max(1.0);
+                let cy = (f32::from(mid.rect.y) + f32::from(mid.rect.height) * 0.52
+                    - f32::from(chamber.y))
+                    / f32::from(chamber.height).max(1.0);
+                [cx.clamp(0.05, 0.95), cy.clamp(0.05, 0.95)]
+            });
+            card.sacred_backdrop = Some(angel_glass::card::CardSacredBackdrop {
+                rect: chamber,
+                color: [0.24, 0.68, 0.80, 0.82],
+                accent: [0.36, 0.84, 0.94, 1.0],
+                intensity: 0.44, // Calibrated whisper full-coverage Flower-of-Life centered on ENDLESS dial
+                scale: 0.50,
+                center,
+                notch_clip: 2, // Clip cleanly to Concept B bottom-left stepped notch
+            });
+        }
+        card.objective_strip = composed.objective_strip;
+        card.dials = composed.dials;
+        card.buttons = composed.buttons;
         if let Some(art) = art {
             if let Some(at) = composed.film {
                 card.films.push(match phase {
@@ -1693,7 +2650,9 @@ mod window {
                     Phase::Launch => art.launch.film(at, true),
                 });
             }
-            if let Some(at) = composed.goal {
+            if !has_modern
+                && let Some(at) = composed.goal
+            {
                 card.films.push(art.goal.film(at, false));
             }
         }
@@ -1752,7 +2711,7 @@ mod window {
                         let d = dx.hypot(dy).min(1.0);
                         let a = ((1.0 - d * d * (3.0 - 2.0 * d)) * 255.0).round() as u8;
                         let o = ((y * w + x) * 4) as usize;
-                        rgba[o..o + 3].copy_from_slice(&[4, 10, 18]);
+                        rgba[o..o + 3].copy_from_slice(&[7, 13, 22]);
                         rgba[o + 3] = rgba[o + 3].max(a);
                     }
                 }
@@ -1809,33 +2768,26 @@ mod window {
     }
 
     pub(crate) fn ticker_layers(race: &Race, area: Rect, phase: f32, fade: f32) -> Vec<Layer> {
-        let slot = ticker_racer_rect(area);
-        if slot.width == 0 || slot.height == 0 {
+        if area.width < TICKER_MIN_COLS || area.height < 2 {
             return Vec::new();
         }
-        let bob = if race.paused || race.complete {
+        let (clock_left, _) = race.left();
+        let progress = if race.complete {
+            1.0
+        } else if race.laps > 0 {
+            race.laps_done as f32 / race.laps as f32
+        } else if let Some(left) = clock_left {
+            1.0 - left
+        } else {
             0.0
-        } else {
-            (phase * std::f32::consts::TAU * 0.9).sin() * 0.045
-        };
-        let picture = if race.paused || race.complete {
-            TICKER_RACER_IDLE
-        } else {
-            TICKER_RACER_RUN
-        };
-        let mut knight = Layer::new(
-            2,
-            1,
-            Placement::Cells([
-                f32::from(slot.x),
-                f32::from(slot.y) - 0.08 + bob,
-                f32::from(slot.width),
-                f32::from(slot.height) + 0.16,
-            ]),
-            LayerKind::Picture(picture),
-        );
-        knight.opacity = fade.clamp(0.0, 1.0);
-        vec![knight]
+        }
+        .clamp(0.0, 1.0);
+
+        // Top-bar silky wave action has been moved down onto the chat composer's active
+        // border (`orrery.rs` composer breakout), keeping the top loop strip razor-clean,
+        // calm, and architectural: only subtle quiet typography + flat bottom circuit seam.
+        let _ = (race, area, phase, fade, progress);
+        Vec::new()
     }
 }
 

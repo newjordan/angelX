@@ -26,8 +26,8 @@ fn agent_controls_preserve_exact_model_identity_at_responsive_breakpoints() {
             "model slug lost at {width}x{height}\n{text}"
         );
         assert!(
-            text.contains("[THINK:medium ▾]"),
-            "thinking control lost at {width}x{height}\n{text}"
+            text.contains("◈ gpt-5.6-sol ▾"),
+            "single top model button lost at {width}x{height}\n{text}"
         );
         let controls = app.agent_control_area.expect("agent control area");
         let inside_agent_controls = |rect: &Rect| {
@@ -42,17 +42,10 @@ fn agent_controls_preserve_exact_model_identity_at_responsive_breakpoints() {
             .find(|(rect, button)| *button == AgentButton::Model && inside_agent_controls(rect))
             .map(|(rect, _)| *rect)
             .expect("model hitbox");
-        let thinking = app
-            .agent_buttons
-            .iter()
-            .find(|(rect, button)| {
-                *button == AgentButton::ReasoningEffort && inside_agent_controls(rect)
-            })
-            .map(|(rect, _)| *rect)
-            .expect("thinking hitbox");
         assert_eq!(
-            thinking.y, model.y,
-            "header dropdowns stay on one clean row at {width}x{height}"
+            app.model_button_area,
+            Some(model),
+            "single Concept J model button stays aligned with agent_control_area at {width}x{height}"
         );
     }
 }
@@ -64,8 +57,8 @@ fn collapsed_side_panel_keeps_route_dropdowns_in_the_header() {
     app.bag = Bag::for_reasoning_render_test();
     let text = render_app_text(&mut app, 60, 20);
     assert!(
-        text.contains("[MODEL:gpt-5.6-sol ▾]") && text.contains("[THINK:medium ▾]"),
-        "collapsed side panel lost the header route controls\n{text}"
+        text.contains("◈ gpt-5.6-sol ▾"),
+        "collapsed side panel lost the header model button\n{text}"
     );
     assert!(
         app.agent_control_area.is_some_and(|area| area.y <= 3),
@@ -88,8 +81,7 @@ fn idle_agent_bay_keeps_compact_trusted_route_capabilities_visible() {
         "long descriptions belong in the Brain Route popup, not the persistent bay\n{text}"
     );
     let narrow = render_app_text(&mut app, 90, 30);
-    assert!(narrow.contains("[MODEL:gpt-5.6-sol ▾]"), "{narrow}");
-    assert!(narrow.contains("[THINK:medium ▾]"), "{narrow}");
+    assert!(narrow.contains("◈ gpt-5.6-sol ▾"), "{narrow}");
     assert!(
         !narrow.contains("Latest frontier agentic coding model."),
         "compact Core must remain a readable transcript, not an inspector\n{narrow}"
@@ -244,7 +236,7 @@ fn route_controls_are_locked_while_a_job_owns_the_turn() {
         app.agent_menu.is_none(),
         "a job taking the flight slot must close a stale route deck"
     );
-    assert!(text.contains("[RUN:model-a]"), "{text}");
+    assert!(text.contains("◈ model-a]"), "{text}");
     assert!(
         app.agent_buttons
             .iter()

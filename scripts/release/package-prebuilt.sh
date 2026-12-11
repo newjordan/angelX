@@ -58,7 +58,87 @@ stage=$(mktemp -d "$out/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 top="angelX-$version-$target"
 mkdir "$stage/$top"
-tar -xf "$archive" -C "$stage/$top"
+# Extract only what the prebuilt Glass + coding CLI needs at runtime — never
+# the full source tree, tests, docs/images, or the Delve game assets (those
+# ship separately in angelX-delve-<target>.tar.gz).
+python3 - "$archive" "$stage/$top" <<'PY'
+import fnmatch, os, shutil, sys, tarfile
+
+archive_path, dest = sys.argv[1], sys.argv[2]
+
+EXACT = {
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "install.sh",
+    "bin/angelX",
+    "scripts/check/angel-club-policy.sh",
+    "cockpit/assets/excalibur/rise.png",
+    "cockpit/assets/fonts/ShareTechMono-Regular.ttf",
+    "cockpit/assets/agents/helms/sparky.png",
+}
+
+PREFIXES = (
+    "scripts/runtime/",
+    "lib/",
+    "cockpit/book/",
+    "cockpit/graphs/",
+    "cockpit/assets/realm/avatars/round-table/sheet/",
+    "cockpit/assets/loop/",
+    "cockpit/assets/knight-journey/",
+    "cockpit/assets/moa-cards/",
+    "cockpit/assets/tourney/",
+    "docs/examples/cartridges/delve/",
+)
+
+DELVE_LIVE_PREFIXES = (
+    "cockpit/live/lanternward-rules/",
+    "cockpit/live/griffinwing-rules/",
+    "cockpit/live/moonfall-rules/",
+    "cockpit/live/lightgallop-rules/",
+    "cockpit/live/bannerpeak-rules/",
+    "cockpit/live/race3d-rules/",
+    "cockpit/live/rooms-rules/",
+    "cockpit/live/deathmatch-rules/",
+    "cockpit/live/layout-rules/",
+    "cockpit/live/delve-ossuary/",
+    "cockpit/live/abilities/",
+    "cockpit/live/ability-code/",
+    "cockpit/live/ability-effects/",
+    "cockpit/live/ability-sounds/",
+    "cockpit/live/character-graphs/",
+    "cockpit/live/character-motion/",
+    "cockpit/live/characters/",
+    "cockpit/live/realm/",
+    "cockpit/live/game/",
+    "cockpit/live/world-help/",
+)
+
+def include(name):
+    if name in EXACT:
+        return True
+    if name.startswith(PREFIXES):
+        return True
+    if fnmatch.fnmatch(name, "cockpit/assets/agents/*-champion*.png"):
+        return True
+    if name.startswith("cockpit/live/") and not name.startswith(DELVE_LIVE_PREFIXES):
+        return True
+    return False
+
+with tarfile.open(archive_path, "r:*") as tf:
+    for member in tf.getmembers():
+        if member.isdir():
+            continue
+        name = member.name.lstrip("./")
+        if not include(name):
+            continue
+        if name.startswith("/") or ".." in name.split("/"):
+            sys.exit(f"package-prebuilt: unsafe archive path {name}")
+        target_path = os.path.join(dest, name)
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+        with tf.extractfile(member) as src, open(target_path, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        os.chmod(target_path, member.mode & 0o777)
+PY
 [ -f "$stage/$top/install.sh" ] || fail "the source release has no install.sh"
 mkdir -p "$stage/$top/cockpit/target/release"
 for name in angel angel-sandbox; do
@@ -95,6 +175,7 @@ prebuilt = {
     "features": b["features"],
     # bin/angelX opens the window only for a binary that carries it.
     "glass": b.get("glass") is True,
+    "delve": b.get("delve") is True,
     "binaries": {({"angel-delve-system": "cockpit/systems/delve/engine", "glass": "bin/glass"}.get(k, f"cockpit/target/release/{k}")): v for k, v in b["binaries"].items()},
 }
 with open(out, "w") as f:

@@ -531,17 +531,19 @@ pub(crate) fn decide_wheel(
     let start_stance = query.start_stance.unwrap_or(1).clamp(1, 3);
     let mut early_plateau_promoted = false;
 
-    let (stance, secs_to_next) = if has_best
-        && (start_stance >= 3 || pos_secs >= cfg.s2_end_secs || is_final_budget_endgame)
+    let (stance, secs_to_next) = if start_stance >= 3
+        || pos_secs >= cfg.s2_end_secs
+        || is_final_budget_endgame
     {
         (
             WheelStance::SoloReplayFinisher,
             (cfg.cycle_secs - pos_secs).max(0.0),
         )
-    } else if has_best {
+    } else {
         let time_s2 = pos_secs >= cfg.s1_end_secs;
         let budget_s2 = is_single_cycle_run && left_pct.is_some_and(|p| p <= cfg.s2_left_pct);
-        let plateau_s2 = cycle_idx == 0
+        let plateau_s2 = has_best
+            && cycle_idx == 0
             && !time_s2
             && !budget_s2
             && start_stance < 2
@@ -558,11 +560,6 @@ pub(crate) fn decide_wheel(
                 (cfg.s1_end_secs - pos_secs).max(0.0),
             )
         }
-    } else {
-        (
-            WheelStance::BigLeapArchitect,
-            (cfg.s1_end_secs - pos_secs).max(0.0),
-        )
     };
 
     WheelDecision {
@@ -589,59 +586,62 @@ pub(crate) fn lane_charter(stance: WheelStance, cycle: u32, lane: usize, has_bes
              run solo with continuous reasoning replay on the synced global best. First inspect \
              unfused competitive Pareto component records and combine any compatible win; then \
              profile the single highest-leverage remaining bottleneck (preferring any stagnant \
-             component), verify locally, and bank every verified >= 0.2% gain."
+             component), verify locally, and bank every strict verified frontier improvement."
         ),
         WheelStance::ParetoCompounder => match slot {
             1 => "STANCE 2 (PARETO COMPOUNDER) - LANE 1 (COUPLED / SECONDARY COMPONENT FOCUS): \
                   Target the architectural constraint limiting secondary or coupled components \
                   without regressing overall score. Compile and benchmark real code promptly, \
-                  bank every verified >= 0.2% gain, and record competitive component records \
-                  for cross-lane fusion."
+                  bank every strict verified frontier gain, and record competitive component \
+                  records for cross-lane fusion."
                 .into(),
             2 => "STANCE 2 (PARETO COMPOUNDER) - LANE 2 (PRIMARY BOTTLENECK FOCUS): \
                   Profile exact per-module cost shares promptly, then attack the single largest \
                   contributor to the primary metric with algorithmic or implementation upgrades \
-                  while preserving secondary components. Bank every verified >= 0.2% win and \
-                  sync whenever sibling lanes raise the global champion."
+                  while preserving secondary components. Bank every strict verified frontier win \
+                  and sync whenever sibling lanes raise the global champion."
                 .into(),
             _ => "STANCE 2 (PARETO COMPOUNDER) - LANE 3 (CROSS-LANE SYNTHESIZER & SECONDARY MODULES): \
                   Combine orthogonal competitive Pareto records from sibling lanes onto the global \
                   champion whenever unfused component wins exist; between fusions, optimize \
-                  secondary subsystems and bank verified >= 0.2% wins promptly."
+                  secondary subsystems and bank strict verified frontier wins promptly."
                 .into(),
         },
         WheelStance::BigLeapArchitect if cycle > 1 && has_best => match slot {
             1 => format!(
                 "CYCLE #{cycle} STANCE 1 (BIG-LEAP ARCHITECT) - REPRESENTATION & STRUCTURE RESET: \
-                 Step back from Cycle #{}'s local optimum, skip minor tweaks, and prototype a \
-                 high-leverage structural or representational redesign targeting >= 1.5% verified gain.",
+                 Step back from Cycle #{}'s local optimum and prototype a high-leverage structural \
+                 or representational upgrade while still banking any strict verified frontier win immediately.",
                 cycle - 1
             ),
             2 => format!(
                 "CYCLE #{cycle} STANCE 1 (BIG-LEAP ARCHITECT) - CORE ALGORITHM RESET: \
                  Re-audit the full verifier contract and costliest core module of the synced \
-                 champion and prototype a clean algorithmic replacement targeting >= 1.5% verified gain."
+                 champion and prototype a stronger algorithmic replacement; bank any strict verified \
+                 frontier win immediately."
             ),
             _ => format!(
                 "CYCLE #{cycle} STANCE 1 (BIG-LEAP ARCHITECT) - TRADEOFF & SUBSYSTEM RESET: \
                  Analyze tradeoffs across all metric components of the synced champion and \
-                 prototype a distinct operating point or subsystem redesign targeting >= 1.5% verified gain."
+                 prototype a distinct operating point or subsystem redesign; bank any strict \
+                 verified frontier win immediately."
             ),
         },
         WheelStance::BigLeapArchitect if has_best => match slot {
             1 => "STANCE 1 (BIG-LEAP ARCHITECT) - STRUCTURAL CONSTRAINT LANE: \
-                  Skip minor tweaks; verify the champion is not missing any valid lower-cost \
-                  operation permitted by the verifier contract, attack the dominant bottleneck \
-                  limiting coupled components, and bank a >= 1.5% structural gain."
+                  Verify the champion is not missing any valid lower-cost operation permitted by \
+                  the verifier contract, attack the dominant bottleneck limiting coupled \
+                  components, and bank any strict verified frontier win immediately."
                 .into(),
             2 => "STANCE 1 (BIG-LEAP ARCHITECT) - CORE ALGORITHM LANE: \
-                  Skip minor tweaks; profile where the dominant cost sits and replace or redesign \
-                  the costliest core algorithm using every operation permitted by the actual \
-                  verifier contract for a >= 1.5% verified gain."
+                  Profile where the dominant cost sits and upgrade or redesign the costliest core \
+                  algorithm using every operation permitted by the actual verifier contract; bank \
+                  any strict verified frontier win immediately."
                 .into(),
             _ => "STANCE 1 (BIG-LEAP ARCHITECT) - SUBSYSTEM & SYNTHESIS LANE: \
-                  Skip minor tweaks; combine orthogonal structural wins across lanes whenever \
-                  available, and otherwise replace the costliest secondary subsystem for a >= 1.5% gain."
+                  Combine orthogonal structural wins across lanes whenever available, otherwise \
+                  upgrade the costliest secondary subsystem, and bank any strict verified frontier \
+                  win immediately."
                 .into(),
         },
         WheelStance::BigLeapArchitect => match slot {
@@ -991,6 +991,138 @@ pub(crate) fn extract_eval_points(
     keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let points = keyed.into_iter().map(|(_, _, p)| p).collect();
     (points, inferred_dir)
+}
+
+/// Parse a numeric primary score and optional component metrics from verifier
+/// stdout/JSON excerpts (e.g. `{"score": 880077970, "qubits": 1226, "toffoli": 717845}`,
+/// `score: 1.325439`, or `score=189179910560`).
+pub(crate) fn parse_score_and_components(excerpt: &str) -> (Option<f64>, BTreeMap<String, f64>) {
+    let mut best_score: Option<f64> = None;
+    let mut components = BTreeMap::new();
+
+    // 1. Scan JSON objects embedded in lines or full excerpt (last score wins).
+    for line in std::iter::once(excerpt).chain(excerpt.lines()) {
+        let trimmed = line.trim();
+        let Some(start) = trimmed.find('{') else {
+            continue;
+        };
+        let Some(end) = trimmed.rfind('}') else {
+            continue;
+        };
+        if end <= start {
+            continue;
+        }
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
+            if let Some(s) = obj
+                .get("score")
+                .and_then(Value::as_f64)
+                .or_else(|| {
+                    obj.get("score")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| raw.replace(',', "").parse::<f64>().ok())
+                })
+                .filter(|v| v.is_finite())
+            {
+                best_score = Some(s);
+            }
+            collect_components(&obj, &mut components);
+        }
+    }
+
+    // 2. Scan plain `key: value` / `key = value` tokens when JSON lacked a score
+    //    or for additional named components.
+    for line in excerpt.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        for sep in [':', '='] {
+            let Some((raw_k, raw_v)) = trimmed.split_once(sep) else {
+                continue;
+            };
+            let key = raw_k
+                .trim()
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .to_ascii_lowercase();
+            if key.is_empty() || key.len() > 32 {
+                continue;
+            }
+            let num_token = raw_v
+                .trim()
+                .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}'))
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | '['));
+            let cleaned = num_token.replace(',', "");
+            let Ok(val) = cleaned.parse::<f64>() else {
+                continue;
+            };
+            if !val.is_finite() {
+                continue;
+            }
+            if matches!(key.as_str(), "score" | "final_score" | "composite" | "metric")
+                || (best_score.is_none() && lower.starts_with("score"))
+            {
+                best_score = Some(val);
+            } else if !is_metadata_numeric_key(&key)
+                && matches!(
+                    key.as_str(),
+                    "qubits"
+                        | "peak_qubits"
+                        | "toffoli"
+                        | "avg_toffoli"
+                        | "signaturebytes"
+                        | "signature_bytes"
+                        | "algorithmbytes"
+                        | "algorithm_bytes"
+                        | "verificationcycles"
+                        | "verification_cycles"
+                        | "decode_ms"
+                        | "prefill_ms"
+                        | "tps"
+                        | "tok_s"
+                        | "latency_ms"
+                )
+            {
+                components.entry(key).or_insert(val);
+            }
+            break;
+        }
+    }
+
+    (best_score, components)
+}
+
+/// Render a live Search-Wheel strategy directive for podrace / competition prompts.
+pub(crate) fn render_podrace_directive(report: &HuntReport) -> String {
+    let mut out = format!(
+        "## Search Wheel (Cycle #{} · {} · next_leg_in ~{}m",
+        report.wheel.cycle,
+        report.wheel.stance_name,
+        (report.wheel.secs_to_next / 60.0).round() as u64,
+    );
+    if report.wheel.early_plateau_promoted {
+        out.push_str(" · plateau->S2");
+    }
+    if let Some(best) = &report.best {
+        out.push_str(&format!(" · best={:.6}", best.score));
+    }
+    out.push_str(")\n");
+    out.push_str(&format!("Lane {}: {}\n", report.lane, report.lane_charter));
+    if !report.unfused_pareto.is_empty() {
+        out.push_str("Unfused Pareto wins (fuse onto champion before exploring further):\n");
+        for win in report.unfused_pareto.iter().take(4) {
+            out.push_str(&format!("- {}\n", win.summary));
+        }
+    }
+    if !report.lagging_factors.is_empty() {
+        out.push_str("Lagging/regressed components:\n");
+        for lag in report.lagging_factors.iter().take(4) {
+            out.push_str(&format!("- {}\n", lag.summary));
+        }
+    }
+    if let Some(recovery) = &report.recovery_directive {
+        out.push_str(&format!("Recovery: {recovery}\n"));
+    }
+    out.trim_end().to_string()
 }
 
 /// Compact context alert emitted only when real multi-factor evaluations reveal

@@ -111,6 +111,20 @@ fn season_inks(s: Season) -> &'static [(char, char)] {
     }
 }
 
+/// How the living land's flowers (`crate::world::bloom`) turn with the year.
+/// Spring and summer leave them as they stand; autumn takes the bloom to
+/// seed-head and hip (the buttercups to straw, the blues to dull purple, the
+/// pinks to dry rose, the whites to seed) and the stems to straw; winter
+/// leaves a few dry stems and buries the rest. The grasses the flowers'
+/// stems borrow are turned by [`season_inks`] first, so they are not here.
+fn flower_inks(s: Season) -> &'static [(char, char)] {
+    match s {
+        Season::Spring | Season::Summer => &[],
+        Season::Autumn => &[('t', 'o'), ('Y', 'O'), ('y', 'o'), ('v', 'S'), ('O', 'o'), ('R', 'p'), (')', '('), (']', ')'), ('[', '('), ('%', '?'), ('+', 'c'), ('^', ']')],
+        Season::Winter => &[('t', 'P'), ('Y', 'P'), ('y', 'P'), ('v', 'W'), ('O', 'W'), ('R', 'B'), (')', 'P'), (']', 'P'), ('[', 'P'), ('%', 'P'), ('+', 'W'), ('^', 'P')],
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Grade {
     season: Season,
@@ -149,6 +163,9 @@ fn graded(g: Grade, c: Rgb) -> Rgb {
     }
     let drawn = c;
     let mut c = season_inks(g.season).iter().find(|(from, _)| ink(*from) == Some(c)).and_then(|(_, to)| ink(*to)).unwrap_or(c);
+    if g.season != Season::Summer && !super::ink::is_signal(drawn) {
+        c = flower_inks(g.season).iter().find(|(from, _)| ink(*from) == Some(c)).and_then(|(_, to)| ink(*to)).unwrap_or(c);
+    }
     if g.snow {
         let tuft = [ink('y'), ink('Y')].contains(&Some(drawn));
         let l = lum(drawn);
@@ -468,16 +485,21 @@ pub fn dressing(over: &mut Img, origin: (i32, i32), air: &Air, open: &dyn Fn(i32
             let hh = super::ink::hash(cx, cy, 0xd1e5);
             let (wx, wy) = (cx * CELL.0 + (hh >> 4) as i32 % (CELL.0 - 2) + 1, cy * CELL.1 + (hh >> 9) as i32 % (CELL.1 - 3) + 1);
             let season = air.look(wx, wy);
-            let share = match season {
-                Season::Spring => 42,
-                Season::Summer => 16,
-                Season::Autumn => 30,
-                Season::Winter => 0,
+            let (tx, ty) = (wx.div_euclid(16), wy.div_euclid(16));
+            // The country the spot stands in chooses how thick its dressing
+            // is and which silhouettes it favours (`world::bloom`); the old
+            // realm keeps one meadow everywhere.
+            let sector = crate::world::bloom::on().then(|| crate::world::bloom::at(tx, ty));
+            let share = match (sector, season) {
+                (Some(s), season) => s.dressing_share(season),
+                (None, Season::Spring) => 42,
+                (None, Season::Summer) => 16,
+                (None, Season::Autumn) => 30,
+                (None, Season::Winter) => 0,
             };
             if hh % 100 >= share {
                 continue;
             }
-            let (tx, ty) = (wx.div_euclid(16), wy.div_euclid(16));
             if !open(tx, ty) {
                 continue;
             }
@@ -493,6 +515,11 @@ pub fn dressing(over: &mut Img, origin: (i32, i32), air: &Air, open: &dyn Fn(i32
                 continue;
             }
             let pick = (hh >> 16) as usize;
+            // Two cells in three take one of the country's own rows.
+            let pick = match sector.map(|s| s.dressing_rows(season)).filter(|rows| !rows.is_empty()) {
+                Some(rows) if pick % 3 != 0 => rows[pick / 3 % rows.len()],
+                _ => pick,
+            };
             let marks: &[(i32, i32, char)] = match season {
                 Season::Spring => match pick % 6 {
                     0 => &[(0, 0, '+'), (2, 0, '%'), (1, 1, '+'), (0, 1, 'E'), (2, 1, 'E'), (1, 2, 'E')],

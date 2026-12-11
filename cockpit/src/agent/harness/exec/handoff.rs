@@ -16,6 +16,30 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub(crate) const HANDOFF_SECS: u64 = 600;
+pub(crate) const TASK_HANDOFF_SECS: u64 = 45;
+const ACTIVE_OUTPUT_GRACE_SECS: u64 = 10;
+const BUDGET_HANDOFF_MARGIN_SECS: u64 = 15;
+const ACTIVE_GRACE_MIN_LIMIT_SECS: u64 = 10;
+
+pub(crate) fn should_defer_active_handoff(
+    spec_after: Duration,
+    force_handoff: bool,
+    has_output: bool,
+    silent: Duration,
+    elapsed_wait: Duration,
+    deadline: Option<Duration>,
+) -> bool {
+    if force_handoff || !has_output || spec_after < Duration::from_secs(ACTIVE_GRACE_MIN_LIMIT_SECS)
+    {
+        return false;
+    }
+    if silent >= Duration::from_secs(ACTIVE_OUTPUT_GRACE_SECS) {
+        return false;
+    }
+    deadline.is_none_or(|budget| {
+        elapsed_wait.saturating_add(Duration::from_secs(BUDGET_HANDOFF_MARGIN_SECS)) < budget
+    })
+}
 
 const RECENT_BYTES: usize = 64 * 1024;
 const RECEIPT_TAIL_BYTES: usize = 1500;
@@ -33,12 +57,25 @@ thread_local! {
     static ARMED: std::cell::RefCell<Option<Handoff>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) fn tool_handoff_after() -> Option<Duration> {
-    let secs = std::env::var("ANGEL_TOOL_HANDOFF_SECS")
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(HANDOFF_SECS);
+pub(crate) fn handoff_limit(
+    configured: Option<u64>,
+    task_mode: bool,
+    call_budget: Option<Duration>,
+) -> Option<Duration> {
+    let secs = match (configured, task_mode, call_budget) {
+        (Some(secs), _, _) => secs,
+        (None, false, _) => HANDOFF_SECS,
+        (None, true, Some(_)) => TASK_HANDOFF_SECS,
+        (None, true, None) => 0,
+    };
     (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+pub(crate) fn tool_handoff_after(task_mode: bool) -> Option<Duration> {
+    let configured = std::env::var("ANGEL_TOOL_HANDOFF_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    handoff_limit(configured, task_mode, super::call_budget())
 }
 
 pub(crate) fn with_handoff<T>(spec: Option<Handoff>, f: impl FnOnce() -> T) -> T {

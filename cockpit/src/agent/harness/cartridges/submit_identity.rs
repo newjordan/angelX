@@ -67,7 +67,15 @@ pub(crate) fn drain_workspace_journal(
 }
 
 fn redact_excerpt(text: &str) -> String {
-    let mut s: String = text.chars().take(400).collect();
+    let slice = if let Some(body) = dispatched_json(text) {
+        body.to_string()
+    } else if text.chars().count() > 400 {
+        let skip = text.chars().count() - 400;
+        text.chars().skip(skip).collect()
+    } else {
+        text.to_string()
+    };
+    let mut s: String = slice.chars().take(400).collect();
     for key in ["ANGEL_", "API_KEY", "Bearer ", "sk-"] {
         if s.contains(key) {
             s = s.replace(key, "[redacted]");
@@ -557,6 +565,14 @@ fn submission_words(command: &str) -> Result<Vec<Vec<Word>>, String> {
             continue;
         }
         if words.get(at + 1).map(|w| w.value.as_str()) != Some("submit") {
+            continue;
+        }
+        // `yukon submit --help` / `-h` is a help lookup, not a submission attempt.
+        let is_help = words[at + 2..]
+            .iter()
+            .take_while(|w| w.value != "--")
+            .any(|w| matches!(w.value.as_str(), "--help" | "-h"));
+        if is_help {
             continue;
         }
         if words.iter().any(|w| w.dynamic) {

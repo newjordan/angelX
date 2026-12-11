@@ -41,7 +41,12 @@ pub(crate) use transcript_view::{
 };
 
 fn cockpit_side_width(width: u16, policy: &angel_live::UiPolicy) -> u16 {
-    policy.side_width(width)
+    let base = policy.side_width(width);
+    if agent_info_header_enabled() && width >= 140 {
+        base.max(64).min(width.saturating_sub(64))
+    } else {
+        base
+    }
 }
 
 // reasoning_agent_height lives in `surfaces` (layout is role-aware).
@@ -70,6 +75,16 @@ pub(crate) fn frame_panel(
     kind: panels::PanelKind,
 ) -> Rect {
     app.panel_frames.push(kind, area);
+    if kind == panels::PanelKind::Header && crate::ui::glass::active() {
+        // In `angel-glass`, the GPU `z = -15` machined beveled optical-glass bar
+        // frames row 0 edge-to-edge with symmetric top/bottom glass padding,
+        // leaving row 1 as the lower bevel zone so row 2 (Transcript top) sits
+        // cleanly below the cyan specular seam with zero overlap.
+        if area.height >= 2 {
+            return Rect::new(area.x, area.y, area.width, 1);
+        }
+        return area;
+    }
     if boxed && area.height >= 3 && area.width >= 2 {
         let block = hud_block("");
         let inner = block.inner(area);
@@ -126,7 +141,13 @@ pub(crate) fn render_header(
     let mut spans = vec![
         Span::styled(
             "angelX",
-            Style::new().fg(HUD_BLUE).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(match hud::visual_theme() {
+                    hud::VisualTheme::Matrix => ratatui::style::Color::Rgb(58, 242, 142),
+                    hud::VisualTheme::Neon => ratatui::style::Color::Rgb(103, 232, 249),
+                    _ => HUD_BLUE,
+                })
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" {version}"), Style::new().fg(HUD_DIM)),
     ];
@@ -168,6 +189,24 @@ pub(crate) fn header_workspace_context(app: &App) -> String {
         .unwrap_or(workspace.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+/// Concept J top-bar workspace path (abbreviating `$HOME` to `~/...` when under home).
+pub(crate) fn header_workspace_display(app: &App) -> String {
+    let workspace = app.tools.current_workspace();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home_path = std::path::Path::new(&home);
+        if let Ok(rel) = workspace.strip_prefix(home_path) {
+            let rel_str = rel.to_string_lossy();
+            if rel_str.is_empty() {
+                return "~".to_string();
+            }
+            if rel_str.chars().count() <= 32 {
+                return format!("~/{rel_str}");
+            }
+        }
+    }
+    header_workspace_context(app)
 }
 
 pub(crate) fn render_header_controls(
@@ -266,6 +305,20 @@ pub(crate) fn render_cockpit_with_agent_panels(
     cockpit_area: Rect,
     chrome: &FrameChrome,
 ) {
+    render_cockpit_with_agent_panels_and_composer(frame, app, cockpit_area, None, chrome);
+}
+
+/// Lay out the left transcript column alongside the right Fantasia/Orrery column.
+/// When `left_composer_h` is `Some(h)`, the left transcript stops above the bottom-left
+/// prompt composer (`spacing(-1)`) while the right borderless Orrery extends all the way
+/// down beside the composer's right edge (Concept J physical composer → Core wiring!).
+fn render_cockpit_with_agent_panels_and_composer(
+    frame: &mut Frame,
+    app: &mut App,
+    cockpit_area: Rect,
+    left_composer_h: Option<u16>,
+    chrome: &FrameChrome,
+) -> Option<Rect> {
     // Modular surface plan: text-critical transcript vs backdrop bay/scryglass.
     // `ANGEL_BACKDROP=off` expands transcript full-width (speed path) and skips
     // side-column activity probes (raytrace/RL/loop/ceremony) entirely.
@@ -296,7 +349,7 @@ pub(crate) fn render_cockpit_with_agent_panels(
             plan.agent_frame().is_none() && plan.artifacts_frame().is_none(),
             "ANGEL_BACKDROP=off must not allocate side-column frames"
         );
-        return;
+        return None;
     }
 
     let policy = std::sync::Arc::clone(&app.live_modules.ui);
@@ -313,7 +366,7 @@ pub(crate) fn render_cockpit_with_agent_panels(
             app.module_host.is_running("artifacts"),
             raytrace_active,
             app.lifecycle_ceremony_active(),
-            crate::ui::viz::loop_viz::visible(&app.loop_ctl),
+            false,
             reinforce_active,
         );
 
@@ -326,13 +379,45 @@ pub(crate) fn render_cockpit_with_agent_panels(
             .as_ref()
             .and_then(control::BackgroundJob::live_output)
             .is_some_and(|output| !output.trim().is_empty());
-    let side_w = cockpit_side_width(cockpit_area.width, &policy);
+    let resolved_stage = app.scryglass.controller.resolved_scene(
+        app.lifecycle_ceremony_active(),
+        false,
+        app.realm.quest_owns_pane(),
+    );
+    let rich_stage_open = artifacts_active
+        && (app.scryglass.active_media().is_some()
+            || matches!(
+                resolved_stage,
+                crate::ui::scryglass::StageSurface::Research
+                    | crate::ui::scryglass::StageSurface::Observatory
+                    | crate::ui::scryglass::StageSurface::Reinforce
+                    | crate::ui::scryglass::StageSurface::AgentGraph
+                    | crate::ui::scryglass::StageSurface::Assets
+                    | crate::ui::scryglass::StageSurface::Vault
+                    | crate::ui::scryglass::StageSurface::Still(_)
+                    | crate::ui::scryglass::StageSurface::Document(_)
+                    | crate::ui::scryglass::StageSurface::Video(_)
+                    | crate::ui::scryglass::StageSurface::Fault
+            ));
+    let glass_active = crate::ui::glass::active();
+    let stage_over_orrery = rich_stage_open && glass_active;
+    let base_side_w = cockpit_side_width(cockpit_area.width, &policy);
+    let side_w = if rich_stage_open {
+        let rich_target = ((u32::from(cockpit_area.width) * 42) / 100).clamp(46, 74) as u16;
+        let max_side = cockpit_area.width.saturating_sub(62);
+        base_side_w.max(rich_target.min(max_side))
+    } else {
+        base_side_w
+    };
     let idle_agent_cap = policy.band(cockpit_area.width).idle_agent_height;
     let layout_input = crate::ui::surfaces::CockpitLayoutInput {
         area: cockpit_area,
-        agent_active,
+        // When a Wave 3 Stage C+D bay is open in Glass mode, give the full upper/mid
+        // right column to the Stage above the persistent live Orrery (zero empty void
+        // and zero orphaned Fantasia stub above the panel).
+        agent_active: agent_active && !stage_over_orrery,
         artifacts_active,
-        reasoning_visible,
+        reasoning_visible: reasoning_visible && !stage_over_orrery,
         side_width: side_w,
         idle_agent_height_cap: idle_agent_cap,
         backdrop,
@@ -357,9 +442,37 @@ pub(crate) fn render_cockpit_with_agent_panels(
     let plan =
         crate::ui::surfaces::plan_cockpit_surfaces_with_policy(layout_input, Some(height), &policy);
 
-    let left_area = plan.transcript_frame().unwrap_or(cockpit_area);
+    let full_left_area = plan.transcript_frame().unwrap_or(cockpit_area);
     let agent_area = plan.agent_frame();
     let artifacts_area = plan.artifacts_frame();
+    let (left_area, left_message_area) = match left_composer_h {
+        Some(comp_h)
+            if (agent_area.is_some() || artifacts_area.is_some())
+                && full_left_area.height > comp_h.saturating_add(2) =>
+        {
+            let [tx_area, comp_area] = Layout::vertical([
+                Constraint::Min(3),
+                Constraint::Length(comp_h),
+            ])
+            .spacing(if glass_active { 0 } else { -1 })
+            .areas(full_left_area);
+            let comp_rect = if glass_active && comp_area.width >= 16 {
+                // Clean 1-cell margin from the left window edge and from the single center
+                // vertical divider so there is zero double-border stack against the divider
+                // and the 3 straight PCB bus lines bridge cleanly from the chat box right rail.
+                Rect::new(
+                    comp_area.x.saturating_add(1),
+                    comp_area.y,
+                    comp_area.width.saturating_sub(2),
+                    comp_area.height,
+                )
+            } else {
+                comp_area
+            };
+            (tx_area, Some(comp_rect))
+        }
+        _ => (full_left_area, None),
+    };
 
     // Register each panel's outer framed rect before rendering its contents.
     app.panel_frames
@@ -384,12 +497,40 @@ pub(crate) fn render_cockpit_with_agent_panels(
     // Side column first, transcript LAST: when panels share a border column the
     // transcript owns the final paint of that junction. Backdrop paint is
     // skipped entirely when `ANGEL_BACKDROP=off` (handled by the lean path above).
+    let mut active_stage_rect: Option<Rect> = None;
     if plan.backdrop_mode.paints_in_process() {
         if let Some(area) = agent_area {
             agent_panel_view::render_agent_bay_in(frame, app, area, chrome);
         }
         if let Some(area) = artifacts_area {
-            stage_view::render_artifacts(frame, app, area);
+            if stage_over_orrery && area.height >= 20 && area.width >= 20 {
+                // Wave 3 Stage C+D Mashup: keep the live borderless Orrery anchored in
+                // the exact bottom 15-row constellation band (preserving Core + all 3
+                // composer->Core PCB wires) and dock the Stage bay cleanly above it,
+                // shifted right of the center vertical divider seam.
+                let orrery_h: u16 = 15.min(area.height / 3).max(11);
+                let stage_h = area.height.saturating_sub(orrery_h);
+                let orrery_rect = Rect::new(
+                    area.x.saturating_add(1),
+                    area.y.saturating_add(stage_h),
+                    area.width.saturating_sub(1),
+                    orrery_h,
+                );
+                let inset_l: u16 = if area.width >= 36 { 2 } else { 1 };
+                let inset_r: u16 = if area.width >= 36 { 1 } else { 0 };
+                let inset_t: u16 = u16::from(stage_h >= 12);
+                let stage_area = Rect::new(
+                    area.x.saturating_add(inset_l),
+                    area.y.saturating_add(inset_t),
+                    area.width.saturating_sub(inset_l + inset_r),
+                    stage_h.saturating_sub(inset_t),
+                );
+                stage_view::render_borderless_orrery(frame, app, orrery_rect);
+                stage_view::render_artifacts(frame, app, stage_area);
+                active_stage_rect = Some(stage_area);
+            } else {
+                stage_view::render_artifacts(frame, app, area);
+            }
         }
     }
     render_transcript(frame, app, left_area);
@@ -399,9 +540,12 @@ pub(crate) fn render_cockpit_with_agent_panels(
     if plan.backdrop_mode.paints_in_process()
         && let Some(area) = artifacts_area
     {
-        app.panes
-            .push(mouse::PaneId::Artifacts, mouse::inner_border(area));
+        let pane_rect = active_stage_rect
+            .or(app.orrery_borderless_area)
+            .unwrap_or_else(|| mouse::inner_border(area));
+        app.panes.push(mouse::PaneId::Artifacts, pane_rect);
     }
+    left_message_area
 }
 
 pub(crate) fn render_selection_and_approval_overlays(frame: &mut Frame, app: &mut App) {
@@ -455,6 +599,9 @@ pub(crate) fn render_selection_and_approval_overlays(frame: &mut Frame, app: &mu
         // pass, independent of Stage route, media overlays, focus, and the
         // side column's available height.
         crate::ui::views::loop_view::render(frame, app);
+        if app.settings_menu.is_some() {
+            crate::ui::views::settings_view::render(frame, app);
+        }
         if app.browser_picker.is_some() {
             render_browser_picker(frame, app);
         }
@@ -616,6 +763,10 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
     app.agent_menu_hits.clear();
     app.agent_menu_area = None;
     app.agent_control_area = None;
+    app.model_button_area = None;
+    app.fantasia_gutter_area = None;
+    app.orrery_borderless_area = None;
+    app.stage_panel_geom = None;
     app.header_portrait_area = None;
     app.header_card_area = None;
     app.bay_portrait_area = None;
@@ -628,6 +779,13 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
     app.transcript_links.clear();
     app.object_dock.visible = false;
     app.tool_herald_area = None;
+    app.tool_pill_area = None;
+    app.tool_pill_ledger_area = None;
+    app.tool_pill_tone = 0;
+    app.dotmax_rail_area = None;
+    app.dotmax_rail_mode = 0;
+    app.dotmax_rail_intensity = 0;
+    app.dotmax_rail_progress = 0;
     app.loop_dialog_hits.clear();
     crate::ui::glass::game_surface(app.dungeon_view_active());
     if let Some(index) = app.cart_on_screen() {
@@ -710,27 +868,108 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
     // body, sharing a border rule with each. It reserves its rows in the
     // layout — nothing floats over the transcript or the composer.
     let ticker_h = crate::ui::views::loop_view::ticker_rows(app, framed);
-    let mut section_constraints = vec![Constraint::Length(header_h)];
-    if ticker_h > 0 {
-        section_constraints.push(Constraint::Length(ticker_h));
-    }
-    section_constraints.push(Constraint::Min(1));
-    section_constraints.push(Constraint::Length(
-        crate::ui::views::status_view::composer_height(
-            &app.input,
-            framed.width,
-            framed.height.saturating_sub(header_h + ticker_h),
-        ),
-    ));
-    let sections = Layout::vertical(section_constraints)
-        .spacing(-1)
-        .split(framed);
-    let header_area = sections[0];
-    let (ticker_area, cockpit_area, message_area) = if ticker_h > 0 {
-        (Some(sections[1]), sections[2], sections[3])
-    } else {
-        (None, sections[1], sections[2])
-    };
+    let backdrop = crate::ui::surfaces::BackdropMode::from_env();
+    let research_expanded = app.scryglass_enabled
+        && app.research.expanded
+        && app
+            .scryglass
+            .controller
+            .resolved_scene(false, false, app.realm.quest_owns_pane())
+            == crate::ui::scryglass::StageSurface::Research
+        && app
+            .module_host
+            .focused()
+            .is_some_and(|id| id.as_str() == "artifacts")
+        && backdrop.paints_in_process();
+    let agent_active_top = app.module_host.is_running("agent") && app.live_modules.ui.show_agent;
+    let artifacts_active_top = app.live_modules.ui.show_artifacts
+        && stage_view::artifacts_pane_active(
+            app.module_host.is_running("artifacts"),
+            app.scryglass.controller.route() == crate::ui::scryglass::StageRoute::Raytrace,
+            app.lifecycle_ceremony_active(),
+            false,
+            app.scryglass.controller.route() == crate::ui::scryglass::StageRoute::Reinforce
+                || app.tools.rl().running(),
+        );
+    let dual_column_composer = !(app.shell_focused && app.shell.is_some())
+        && !app.viewer.has_image()
+        && !research_expanded
+        && app.focused_live_surface().is_none()
+        && !app.moa_deck_owns_input()
+        && root.width >= 100
+        && root.height >= 30
+        && app.scryglass_enabled
+        && backdrop.shows_side_column()
+        && (agent_active_top || artifacts_active_top);
+
+    let (header_area, ticker_area, cockpit_area, mut message_area, left_composer_h) =
+        if dual_column_composer {
+            let mut section_constraints = vec![Constraint::Length(header_h)];
+            if ticker_h > 0 {
+                section_constraints.push(Constraint::Length(ticker_h));
+            }
+            section_constraints.push(Constraint::Min(1));
+            let sections = Layout::vertical(section_constraints)
+                .spacing(-1)
+                .split(framed);
+            let header_area = sections[0];
+            let (ticker_area, body_area) = if ticker_h > 0 {
+                (Some(sections[1]), sections[2])
+            } else {
+                (None, sections[1])
+            };
+            let side_w = cockpit_side_width(body_area.width, &app.live_modules.ui);
+            let left_w = body_area
+                .width
+                .saturating_sub(side_w.saturating_sub(1))
+                .max(24);
+            let comp_h = crate::ui::views::status_view::composer_height(
+                &app.input,
+                left_w,
+                body_area.height,
+            );
+            let fallback_msg = Rect::new(
+                body_area.x,
+                body_area.bottom().saturating_sub(comp_h),
+                left_w.min(body_area.width),
+                comp_h.min(body_area.height),
+            );
+            (header_area, ticker_area, body_area, fallback_msg, Some(comp_h))
+        } else {
+            let mut section_constraints = vec![Constraint::Length(header_h)];
+            if ticker_h > 0 {
+                section_constraints.push(Constraint::Length(ticker_h));
+            }
+            section_constraints.push(Constraint::Min(1));
+            section_constraints.push(Constraint::Length(
+                crate::ui::views::status_view::composer_height(
+                    &app.input,
+                    framed.width,
+                    framed.height.saturating_sub(header_h + ticker_h),
+                ),
+            ));
+            let sections = Layout::vertical(section_constraints)
+                .spacing(if crate::ui::glass::active() { 0 } else { -1 })
+                .split(framed);
+            let header_area = sections[0];
+            let (ticker_area, cockpit_area, raw_msg) = if ticker_h > 0 {
+                (Some(sections[1]), sections[2], sections[3])
+            } else {
+                (None, sections[1], sections[2])
+            };
+            let message_area =
+                if crate::ui::glass::active() && !app.shell_focused && raw_msg.width >= 16 {
+                    Rect::new(
+                        raw_msg.x.saturating_add(1),
+                        raw_msg.y,
+                        raw_msg.width.saturating_sub(2),
+                        raw_msg.height,
+                    )
+                } else {
+                    raw_msg
+                };
+            (header_area, ticker_area, cockpit_area, message_area, None)
+        };
 
     let header_inner = frame_panel(
         frame,
@@ -775,23 +1014,76 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
         render_combined_header(frame, app, header_inner, &chrome);
     }
 
-    // Register the input box's frame rect before the body lays out. Its content
-    // rect is hit-tested below.
-    app.panel_frames
-        .push(panels::PanelKind::Input, message_area);
-
     if app.shell_focused && app.shell.is_some() {
-        // The shell owns the whole cockpit body — its own floating box.
+        // The shell owns the whole cockpit body — borderless Stage C+D optical specimen plate
+        // in Glass mode (zero legacy ASCII double-box frames), classic boxed pane in terminals.
         app.panel_frames
             .push(panels::PanelKind::Shell, cockpit_area);
         app.module_host.set_rect("shell", cockpit_area);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .style(panel_style())
-            .border_style(HUD_BLUE_BORDER_STYLE)
-            .title(crate::ui::views::status_view::shell_focus_title());
-        let inner = block.inner(cockpit_area);
-        frame.render_widget(block, cockpit_area);
+        let inner = if crate::ui::glass::active()
+            && cockpit_area.width >= 16
+            && cockpit_area.height >= 8
+        {
+            use ratatui::style::Color;
+            let shell_area = Rect::new(
+                cockpit_area.x.saturating_add(2),
+                cockpit_area.y.saturating_add(1),
+                cockpit_area.width.saturating_sub(4),
+                cockpit_area.height.saturating_sub(1),
+            );
+            let hdr_x = shell_area.x.saturating_add(1);
+            let hdr_w = shell_area.width.saturating_sub(2);
+            let left_label = "STAGE · SHELL";
+            let right_label = "^G return to chat";
+            let pad = usize::from(
+                hdr_w.saturating_sub((left_label.len() + right_label.len()) as u16),
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        left_label,
+                        Style::new()
+                            .fg(Color::Rgb(178, 222, 240))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(right_label, Style::new().fg(Color::Rgb(124, 152, 174))),
+                ])),
+                Rect::new(hdr_x, shell_area.y, hdr_w, 1),
+            );
+            let vp = Rect::new(
+                shell_area.x.saturating_add(1),
+                shell_area.y.saturating_add(1),
+                shell_area.width.saturating_sub(2),
+                shell_area.height.saturating_sub(2),
+            );
+            app.stage_panel_geom = Some(crate::ui::behavior_state::StagePanelGeom {
+                panel: shell_area,
+                viewport: Some(vp),
+                chip: None,
+                chip_prev: None,
+                chip_next: None,
+                kind: 8,
+                item_count: 0,
+                item_index: 0,
+                chip_active: false,
+            });
+            Rect::new(
+                vp.x.saturating_add(1),
+                vp.y.saturating_add(1),
+                vp.width.saturating_sub(2),
+                vp.height.saturating_sub(2),
+            )
+        } else {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .style(panel_style())
+                .border_style(HUD_BLUE_BORDER_STYLE)
+                .title(crate::ui::views::status_view::shell_focus_title());
+            let inner = block.inner(cockpit_area);
+            frame.render_widget(block, cockpit_area);
+            inner
+        };
         app.resize_shell_to_area(inner);
         if let Some(shell) = app.shell.as_ref() {
             shell.render(frame, inner);
@@ -829,12 +1121,24 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
             .is_some_and(|id| id.as_str() == "artifacts")
         && crate::ui::surfaces::BackdropMode::from_env().paints_in_process()
     {
+        let expanded_area = if crate::ui::glass::active()
+            && cockpit_area.width >= 20
+            && cockpit_area.height >= 12
+        {
+            Rect::new(
+                cockpit_area.x.saturating_add(2),
+                cockpit_area.y.saturating_add(1),
+                cockpit_area.width.saturating_sub(4),
+                cockpit_area.height.saturating_sub(2),
+            )
+        } else {
+            cockpit_area
+        };
         app.panel_frames
-            .push(panels::PanelKind::Artifacts, cockpit_area);
-        app.module_host.set_rect("artifacts", cockpit_area);
-        stage_view::render_artifacts(frame, app, cockpit_area);
-        app.panes
-            .push(mouse::PaneId::Artifacts, mouse::inner_border(cockpit_area));
+            .push(panels::PanelKind::Artifacts, expanded_area);
+        app.module_host.set_rect("artifacts", expanded_area);
+        stage_view::render_artifacts(frame, app, expanded_area);
+        app.panes.push(mouse::PaneId::Artifacts, expanded_area);
     } else if let Some((id, surface)) = app.focused_live_surface() {
         let block = hud_block(surface.title.as_str());
         let lines = surface.lines.iter().cloned().map(Line::from).collect::<Vec<_>>();
@@ -848,8 +1152,11 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
         // agent/artifacts focus, so the text path stays lean and consistent.
         let paint_backdrops = app.scryglass_enabled
             && crate::ui::surfaces::BackdropMode::from_env().paints_in_process();
+        let glass_idle_stage = crate::ui::glass::active() && !app.has_open_stage();
         match app.module_host.focused().map(|id| id.as_str()) {
-            Some("artifacts") if paint_backdrops && app.live_modules.ui.show_artifacts => {
+            Some("artifacts")
+                if paint_backdrops && app.live_modules.ui.show_artifacts && !glass_idle_stage =>
+            {
                 app.panel_frames
                     .push(panels::PanelKind::Artifacts, cockpit_area);
                 app.module_host.set_rect("artifacts", cockpit_area);
@@ -875,8 +1182,21 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
             }
         }
     } else {
-        render_cockpit_with_agent_panels(frame, app, cockpit_area, &chrome);
+        if let Some(left_msg) = render_cockpit_with_agent_panels_and_composer(
+            frame,
+            app,
+            cockpit_area,
+            left_composer_h,
+            &chrome,
+        ) {
+            message_area = left_msg;
+        }
     }
+
+    // Re-publish the exact resolved Input frame rect (especially in dual-column
+    // Concept J mode where the composer sits at the bottom of the left column).
+    app.panel_frames
+        .push(panels::PanelKind::Input, message_area);
 
     // The bottom strip (input / working metrics / shell hint) is its own floating
     // box. Register its chrome-free content rect for mouse hit-testing now that
@@ -885,15 +1205,50 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
         .push(mouse::PaneId::Input, mouse::inner_border(message_area));
 
     if app.shell_focused {
-        let hint = Paragraph::new(crate::ui::views::status_view::shell_hint())
-            .style(dim_panel_style())
-            .block(hud_block(" shell "));
-        frame.render_widget(hint, message_area);
+        if crate::ui::glass::active() {
+            let hint_area = Rect::new(
+                message_area.x.saturating_add(3),
+                message_area.y.saturating_add(message_area.height / 2),
+                message_area.width.saturating_sub(6),
+                1,
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        "$> ",
+                        Style::new().fg(ratatui::style::Color::Rgb(116, 204, 232)),
+                    ),
+                    Span::styled(
+                        "shell focused · keys go to the shell · ^G return to chat",
+                        Style::new().fg(ratatui::style::Color::Rgb(118, 146, 168)),
+                    ),
+                ])),
+                hint_area,
+            );
+        } else {
+            let hint = Paragraph::new(crate::ui::views::status_view::shell_hint())
+                .style(dim_panel_style())
+                .block(hud_block(" shell "));
+            frame.render_widget(hint, message_area);
+        }
     } else {
         render_message_composer(frame, app, message_area);
     }
 
     merge_frame_borders(frame, app, box_chrome);
+    // In Optical Glass mode, seamlessly weld the chat box's top-left corner into a
+    // clean `├` T-junction whenever the integrated sci-fi tool action tab is docked
+    // directly adjoining `message_area.y` above it.
+    if crate::ui::glass::active()
+        && !app.shell_focused
+        && let Some(pill) = app.tool_pill_area
+        && pill.x == message_area.x
+        && pill.bottom() == message_area.y
+        && let Some(cell) = frame.buffer_mut().cell_mut((message_area.x, message_area.y))
+        && cell.symbol() == "┌"
+    {
+        cell.set_symbol("├");
+    }
     // Formation is an operator control surface, not a Stage route that a
     // resident image can cover. Paint it after every body pane and rebuild
     // hit targets for the visible board rather than the covered world.
@@ -906,15 +1261,34 @@ pub(crate) fn ui(frame: &mut Frame, app: &mut App) {
             .retain(|(rect, _)| !rect.intersects(cockpit_area));
         app.world_buttons.clear();
         app.panes.clear();
+        if crate::ui::glass::active() {
+            app.fantasia_gutter_area = None;
+            app.orrery_borderless_area = None;
+            app.dotmax_rail_area = None;
+        }
+        let moa_area = if crate::ui::glass::active()
+            && cockpit_area.width >= 32
+            && cockpit_area.height >= 12
+        {
+            Rect::new(
+                cockpit_area.x.saturating_add(3),
+                cockpit_area.y.saturating_add(1),
+                cockpit_area.width.saturating_sub(6),
+                cockpit_area.height.saturating_sub(2),
+            )
+        } else {
+            cockpit_area
+        };
         app.panes
-            .push(mouse::PaneId::Artifacts, mouse::inner_border(cockpit_area));
-        app.module_host.set_rect("artifacts", cockpit_area);
+            .push(mouse::PaneId::Artifacts, mouse::inner_border(moa_area));
+        app.module_host.set_rect("artifacts", moa_area);
         frame.render_widget(Clear, cockpit_area);
-        render_moa_deck(frame, app, cockpit_area);
+        render_moa_deck(frame, app, moa_area);
     }
     crate::ui::object_dock::render_overlay(frame, app);
     crate::ui::views::setup_view::render(frame, root, app);
     render_selection_and_approval_overlays(frame, app);
+    publish_behavior_frame_snapshot(app, root, header_area, message_area);
     // The frame that carries a just-submitted turn's echo has now been built;
     // `advance` may launch the deferred pre-flight on the next tick.
     if let Some(pending) = app.pending_turn.as_mut() {
@@ -952,17 +1326,99 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn publish_behavior_frame_snapshot(
+    app: &App,
+    root: Rect,
+    header_area: Rect,
+    message_area: Rect,
+) {
+    let active_entry = app.tool_strip.current().filter(|entry| !entry.done);
+    let active_node_hint = active_entry.map(|entry| {
+        let act = crate::ui::views::agent_view::classify_computer_activity(&entry.name, &entry.args);
+        crate::ui::behavior_state::OrreryNode::from_subsystem(
+            act.subsystem,
+            act.bay_verb,
+            &entry.args,
+        )
+    });
+    let just_verified = app.portrait_turn_marker.is_some_and(|(marker, at)| {
+        matches!(
+            marker,
+            crate::ui::views::agent_view::PortraitMarker::Victory
+                | crate::ui::views::agent_view::PortraitMarker::Recovery
+        ) && at.elapsed() < std::time::Duration::from_secs(2)
+    });
+    let full_body_overlay = app.shell_focused || app.moa_deck_owns_input();
+    let rects = crate::ui::behavior_state::PaneRects {
+        root,
+        header: Some(header_area),
+        loop_ticker: app.panel_frames.get(panels::PanelKind::LoopTicker),
+        model_button: app.model_button_area,
+        model_menu: app.agent_menu_area,
+        menu_geom: app.agent_menu_geom,
+        transcript: (!full_body_overlay)
+            .then(|| app.panel_frames.get(panels::PanelKind::Transcript))
+            .flatten(),
+        composer: (!app.shell_focused).then_some(message_area),
+        agent_bay: (!full_body_overlay)
+            .then(|| app.panel_frames.get(panels::PanelKind::AgentBay))
+            .flatten(),
+        fantasia_gutter: (!full_body_overlay).then_some(app.fantasia_gutter_area).flatten(),
+        orrery_canvas: (!full_body_overlay)
+            .then(|| {
+                app.orrery_borderless_area
+                    .or_else(|| app.panel_frames.get(panels::PanelKind::Artifacts))
+            })
+            .flatten(),
+        orrery_borderless: app.orrery_borderless_area.is_some()
+            && !full_body_overlay
+            && !app.viewer.has_image(),
+        stage_panel: app.stage_panel_geom,
+        menu_open: app.agent_menu.is_some(),
+        tool_pill: (!full_body_overlay).then_some(app.tool_pill_area).flatten(),
+        tool_pill_ledger: (!full_body_overlay)
+            .then_some(app.tool_pill_ledger_area)
+            .flatten(),
+        tool_pill_tone: app.tool_pill_tone,
+        tool_pill_open: app.tool_strip.ledger_open(),
+        dotmax_rail: (!full_body_overlay).then_some(app.dotmax_rail_area).flatten(),
+        dotmax_rail_mode: app.dotmax_rail_mode,
+        dotmax_rail_intensity: app.dotmax_rail_intensity,
+        dotmax_rail_progress: app.dotmax_rail_progress,
+    };
+    crate::ui::behavior_state::publish_frame(
+        rects,
+        app.thinking.is_some() || app.bg_job.is_some(),
+        active_entry.is_some(),
+        active_node_hint,
+        app.pending_approval.is_some(),
+        just_verified,
+    );
+}
+
 /// Run the collapsed-border junction repair over this frame's panel boxes.
-/// The header frame only participates when it actually drew a border (a flat
-/// header strip must not inject phantom junction arms into its neighbor).
+/// Borderless surfaces (Glass header bar, frameless Fantasia bay, borderless
+/// Orrery) are excluded so they never inject phantom junction arms.
 fn merge_frame_borders(frame: &mut Frame, app: &App, header_boxed: bool) {
+    let glass_active = crate::ui::glass::active();
+    let header_bordered = header_boxed && !glass_active;
+    let orrery_borderless =
+        app.orrery_borderless_area.is_some() || app.stage_panel_geom.is_some();
+    let fantasia_frameless = app.fantasia_gutter_area.is_some();
     MERGE_RECTS.with(|scratch| {
         let mut rects = scratch.borrow_mut();
         rects.clear();
         rects.extend(
             app.panel_frames
                 .iter()
-                .filter(|(kind, _)| header_boxed || *kind != panels::PanelKind::Header)
+                .filter(|(kind, _)| {
+                    (header_bordered || *kind != panels::PanelKind::Header)
+                        && (!glass_active || *kind != panels::PanelKind::LoopTicker)
+                        && (!glass_active || *kind != panels::PanelKind::Transcript)
+                        && (!glass_active || *kind != panels::PanelKind::Shell)
+                        && (!orrery_borderless || *kind != panels::PanelKind::Artifacts)
+                        && (!fantasia_frameless || *kind != panels::PanelKind::AgentBay)
+                })
                 .map(|(_, r)| r),
         );
         hud::merge_panel_borders(frame.buffer_mut(), &rects);
@@ -1084,14 +1540,32 @@ pub(crate) fn render_message_composer(frame: &mut Frame, app: &mut App, area: Re
     // means a local command, coral asks for a deliberate second look, and live
     // phosphor means Enter will steer the running agent. Critical emphasis uses
     // opacity only and settles completely when motion is reduced or disabled.
+    let glass_active = crate::ui::glass::active();
+    let vt = hud::visual_theme();
     let (mut border_style, mut title_style) = match intent {
         crate::ui::views::status_view::ComposerIntent::Empty => (
-            Style::new().fg(HUD_DIM),
-            Style::new().fg(HUD_BLUE).add_modifier(Modifier::BOLD),
+            Style::new().fg(if glass_active {
+                match vt {
+                    hud::VisualTheme::Neon => ratatui::style::Color::Rgb(92, 74, 158),
+                    hud::VisualTheme::Matrix => ratatui::style::Color::Rgb(28, 102, 62),
+                    _ => ratatui::style::Color::Rgb(54, 78, 98),
+                }
+            } else {
+                HUD_DIM
+            }),
+            Style::new().fg(hud::theme_accent_fg()).add_modifier(Modifier::BOLD),
         ),
         crate::ui::views::status_view::ComposerIntent::Message => (
-            HUD_BLUE_BORDER_STYLE,
-            Style::new().fg(HUD_BLUE).add_modifier(Modifier::BOLD),
+            if glass_active {
+                Style::new().fg(match vt {
+                    hud::VisualTheme::Neon => ratatui::style::Color::Rgb(86, 174, 248),
+                    hud::VisualTheme::Matrix => ratatui::style::Color::Rgb(42, 198, 114),
+                    _ => ratatui::style::Color::Rgb(84, 146, 194),
+                })
+            } else {
+                HUD_BLUE_BORDER_STYLE
+            },
+            Style::new().fg(hud::theme_accent_fg()).add_modifier(Modifier::BOLD),
         ),
         crate::ui::views::status_view::ComposerIntent::Command => (
             Style::new().fg(hud::HUD_GOLD),
@@ -1105,8 +1579,10 @@ pub(crate) fn render_message_composer(frame: &mut Frame, app: &mut App, area: Re
         ),
     };
     if busy && intent != crate::ui::views::status_view::ComposerIntent::CriticalCommand {
-        border_style = Style::new().fg(HUD_PHOSPHOR);
-        title_style = PHOSPHOR_BOLD_STYLE;
+        border_style = Style::new().fg(hud::theme_accent_fg());
+        title_style = Style::new()
+            .fg(hud::theme_accent_fg())
+            .add_modifier(Modifier::BOLD);
     }
     if intent == crate::ui::views::status_view::ComposerIntent::CriticalCommand
         && app.visual_motion == crate::ui::viz::lifecycle_viz::MotionMode::Full
@@ -1127,6 +1603,9 @@ pub(crate) fn render_message_composer(frame: &mut Frame, app: &mut App, area: Re
         block = hud_block("")
             .border_style(border_style)
             .title_style(title_style);
+    } else if glass_active && app.tool_pill_area.is_some() {
+        // Keep the top-left of the chat box clear for the integrated sci-fi tool action tab.
+        block = block.title_alignment(ratatui::layout::Alignment::Right);
     }
     let input = Paragraph::new(composer.lines)
         .style(panel_style())
@@ -1159,7 +1638,9 @@ pub(crate) fn render_slash_palette(
     input: &str,
     selected_idx: usize,
 ) {
-    use crate::ui::hud::{HUD_MODAL_BG, HUD_PICK_BG, HUD_TEXT, hud_modal_block};
+    use crate::ui::hud::{HUD_TEXT, hud_modal_block, modal_bg, pick_bg, popover_border_fg};
+    let modal_bg = modal_bg();
+    let pick_bg = pick_bg();
     let entries = crate::ui::input::slash_palette_entries(input, 6);
     if entries.is_empty() || composer_area.width < 40 || composer_area.y < 8 {
         return;
@@ -1207,7 +1688,7 @@ pub(crate) fn render_slash_palette(
         } else {
             desc.chars().take(desc_budget).collect()
         };
-        let row_bg = if selected { HUD_PICK_BG } else { HUD_MODAL_BG };
+        let row_bg = if selected { pick_bg } else { modal_bg };
         let used = prefix.chars().count() + cmd_text.chars().count() + desc_clipped.chars().count();
         let pad = " ".repeat(inner_w.saturating_sub(used));
         lines.push(Line::from(vec![
@@ -1236,13 +1717,13 @@ pub(crate) fn render_slash_palette(
     let footer_pad = " ".repeat(inner_w.saturating_sub(footer_clipped.chars().count()));
     lines.push(Line::from(Span::styled(
         format!("{footer_clipped}{footer_pad}"),
-        Style::new().fg(HUD_DIM).bg(HUD_MODAL_BG),
+        Style::new().fg(HUD_DIM).bg(modal_bg),
     )));
     frame.render_widget(Clear, popup);
-    let block = hud_modal_block(title);
+    let block = hud_modal_block(title).border_style(Style::new().fg(popover_border_fg()));
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::new().fg(HUD_TEXT).bg(HUD_MODAL_BG))
+            .style(Style::new().fg(HUD_TEXT).bg(modal_bg))
             .block(block),
         popup,
     );
@@ -1737,13 +2218,77 @@ pub(crate) fn moa_deck_body_allowed() -> bool {
 }
 
 fn render_moa_deck(frame: &mut Frame, app: &mut App, area: Rect) {
-    let title = format!(" Agent Formation · {} ", app.moa_arm_status());
-    let block = hud_block(title.as_str());
-    let inner = block.inner(area);
-    let (content_area, footer_area) = visual_panel_body(inner);
-    frame.render_widget(block, area);
+    let glass = crate::ui::glass::active();
+    let (content_area, footer_area) = if glass && area.width >= 24 && area.height >= 10 {
+        use ratatui::style::Color;
+        let hdr_x = area.x.saturating_add(1);
+        let hdr_w = area.width.saturating_sub(2);
+        let left_title = "STAGE · FORMATION DECK";
+        let status = app.moa_arm_status();
+        let right_meta = format!("{status}  ×");
+        let pad = usize::from(
+            hdr_w.saturating_sub((left_title.len() + right_meta.len()) as u16),
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    left_title,
+                    Style::new()
+                        .fg(Color::Rgb(178, 222, 240))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" ".repeat(pad)),
+                Span::styled(format!("{status}  "), Style::new().fg(Color::Rgb(124, 152, 174))),
+                Span::styled("×", Style::new().fg(Color::Rgb(148, 178, 200))),
+            ])),
+            Rect::new(hdr_x, area.y, hdr_w, 1),
+        );
+        app.world_buttons.push((
+            Rect::new(hdr_x.saturating_add(hdr_w).saturating_sub(3), area.y, 3, 1),
+            WorldButton::Back,
+        ));
+        let vp = Rect::new(
+            area.x.saturating_add(1),
+            area.y.saturating_add(1),
+            area.width.saturating_sub(2),
+            area.height.saturating_sub(3),
+        );
+        app.stage_panel_geom = Some(crate::ui::behavior_state::StagePanelGeom {
+            panel: area,
+            viewport: Some(vp),
+            chip: None,
+            chip_prev: None,
+            chip_next: None,
+            kind: 9,
+            item_count: 0,
+            item_index: 0,
+            chip_active: false,
+        });
+        let content = Rect::new(
+            vp.x.saturating_add(2),
+            vp.y.saturating_add(1),
+            vp.width.saturating_sub(4),
+            vp.height.saturating_sub(2),
+        );
+        let footer = Rect::new(
+            area.x.saturating_add(2),
+            area.bottom().saturating_sub(1),
+            area.width.saturating_sub(4),
+            1,
+        );
+        (content, Some(footer))
+    } else {
+        let title = format!(" Agent Formation · {} ", app.moa_arm_status());
+        let block = hud_block(title.as_str());
+        let inner = block.inner(area);
+        let (content_area, footer_area) = visual_panel_body(inner);
+        frame.render_widget(block, area);
+        (content_area, footer_area)
+    };
     if content_area.width < 20 || content_area.height < 5 || !moa_deck_body_allowed() {
-        if let Some(footer_area) = footer_area {
+        if let Some(footer_area) = footer_area
+            && !glass
+        {
             render_panel_back(frame, app, footer_area);
         }
         return;
@@ -1758,8 +2303,8 @@ fn render_moa_deck(frame: &mut Frame, app: &mut App, area: Rect) {
     let selected = deck[selected_idx.min(deck.len().saturating_sub(1))];
     let (list_area, detail_area) = if content_area.width >= 58 {
         let [list_area, detail_area] =
-            Layout::horizontal([Constraint::Length(22), Constraint::Min(24)])
-                .spacing(1)
+            Layout::horizontal([Constraint::Length(if glass { 24 } else { 22 }), Constraint::Min(24)])
+                .spacing(if glass { 3 } else { 1 })
                 .areas(content_area);
         (list_area, detail_area)
     } else {
@@ -1772,18 +2317,66 @@ fn render_moa_deck(frame: &mut Frame, app: &mut App, area: Rect) {
     render_moa_deck_list(frame, app, list_area, selected_idx);
     render_moa_deck_detail(frame, app, detail_area, selected);
     if let Some(footer_area) = footer_area {
-        render_scene_caption(
-            frame,
-            app,
-            footer_area,
-            Line::from(""),
-            &[
+        if glass {
+            use ratatui::style::Color;
+            let actions = [
                 ("Engage next", WorldButton::ArmFormationTurn),
                 ("Engage session", WorldButton::ArmFormationSession),
                 ("Clear", WorldButton::ClearFormation),
-                ("Back", WorldButton::Back),
-            ],
-        );
+                ("Close", WorldButton::Back),
+            ];
+            let hint = "↑↓ formation · Tab roster · Enter next · S session";
+            let sep = " · ";
+            let right_w: u16 = actions
+                .iter()
+                .enumerate()
+                .map(|(i, (l, _))| l.len() as u16 + if i > 0 { 3 } else { 0 })
+                .sum();
+            let left_budget = footer_area.width.saturating_sub(right_w.saturating_add(2)) as usize;
+            let show_hint = hint.len() <= left_budget;
+            let left_w: u16 = if show_hint { hint.len() as u16 } else { 0 };
+            let gap = usize::from(footer_area.width.saturating_sub(left_w.saturating_add(right_w)));
+            let mut spans = Vec::new();
+            if show_hint {
+                spans.push(Span::styled(hint, Style::new().fg(Color::Rgb(106, 134, 156))));
+            }
+            if gap > 0 {
+                spans.push(Span::raw(" ".repeat(gap)));
+            }
+            let mut x = footer_area.x.saturating_add(left_w).saturating_add(gap as u16);
+            for (idx, (label, btn)) in actions.into_iter().enumerate() {
+                if idx > 0 {
+                    spans.push(Span::styled(sep, Style::new().fg(Color::Rgb(68, 92, 110))));
+                    x = x.saturating_add(3);
+                }
+                let style = if idx == 0 {
+                    Style::new()
+                        .fg(Color::Rgb(138, 224, 246))
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().fg(Color::Rgb(152, 200, 222))
+                };
+                spans.push(Span::styled(label, style));
+                let lw = label.len() as u16;
+                app.world_buttons
+                    .push((Rect::new(x, footer_area.y, lw, 1), btn));
+                x = x.saturating_add(lw);
+            }
+            frame.render_widget(Paragraph::new(Line::from(spans)), footer_area);
+        } else {
+            render_scene_caption(
+                frame,
+                app,
+                footer_area,
+                Line::from(""),
+                &[
+                    ("Engage next", WorldButton::ArmFormationTurn),
+                    ("Engage session", WorldButton::ArmFormationSession),
+                    ("Clear", WorldButton::ClearFormation),
+                    ("Back", WorldButton::Back),
+                ],
+            );
+        }
     }
 }
 
@@ -1827,31 +2420,63 @@ fn moa_deck_list_lines(
 ) -> Vec<Line<'static>> {
     use ratatui::style::Color;
 
+    let glass = crate::ui::glass::active();
     let deck = crate::agent::formations::built_in_deck();
     let mut lines = Vec::new();
     for (offset, formation) in deck.iter().skip(scroll).take(list_rows).enumerate() {
         let idx = scroll + offset;
         let selected = idx == selected_idx;
-        let style = if selected {
-            Style::new().fg(Color::Black).bg(HUD_PHOSPHOR)
+        if glass {
+            let row_bg = Color::Rgb(16, 44, 60);
+            let marker = if selected { "▸ " } else { "  " };
+            let marker_style = if selected {
+                Style::new()
+                    .fg(Color::Rgb(126, 224, 246))
+                    .bg(row_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(HUD_DIM)
+            };
+            let name_style = if selected {
+                Style::new()
+                    .fg(Color::Rgb(236, 248, 255))
+                    .bg(row_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(HUD_BLUE)
+            };
+            let cost_style = if selected {
+                Style::new().fg(Color::Rgb(152, 214, 236)).bg(row_bg)
+            } else {
+                Style::new().fg(HUD_DIM)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(marker, marker_style),
+                Span::styled(format!("{:<14}", formation.name), name_style),
+                Span::styled(format!(" {:>3} ", formation.est_cost_label()), cost_style),
+            ]));
         } else {
-            Style::new().fg(HUD_BLUE)
-        };
-        let marker = if selected { "> " } else { "  " };
-        lines.push(Line::from(vec![
-            Span::styled(marker, style),
-            Span::styled(format!("{:<12}", formation.name), style),
-            Span::styled(
-                format!(" {}", formation.est_cost_label()),
-                if selected {
-                    style
-                } else {
-                    Style::new().fg(HUD_DIM)
-                },
-            ),
-        ]));
+            let style = if selected {
+                Style::new().fg(Color::Black).bg(HUD_PHOSPHOR)
+            } else {
+                Style::new().fg(HUD_BLUE)
+            };
+            let marker = if selected { "> " } else { "  " };
+            lines.push(Line::from(vec![
+                Span::styled(marker, style),
+                Span::styled(format!("{:<12}", formation.name), style),
+                Span::styled(
+                    format!(" {}", formation.est_cost_label()),
+                    if selected {
+                        style
+                    } else {
+                        Style::new().fg(HUD_DIM)
+                    },
+                ),
+            ]));
+        }
     }
-    if show_hint {
+    if show_hint && !glass {
         lines.push(Line::from(Span::styled(
             "↑↓ · Tab roster · Enter/N next · S session",
             Style::new().fg(HUD_DIM),
@@ -2074,10 +2699,17 @@ fn render_moa_roster_graph(
                 );
                 let selected = *slot_index == selected_slot;
                 let style = if selected && focus == crate::agent::formations::MoaDeckFocus::Slots {
-                    Style::new()
-                        .fg(ratatui::style::Color::Black)
-                        .bg(HUD_PHOSPHOR)
-                        .add_modifier(Modifier::BOLD)
+                    if crate::ui::glass::active() {
+                        Style::new()
+                            .fg(ratatui::style::Color::Rgb(236, 248, 255))
+                            .bg(ratatui::style::Color::Rgb(18, 52, 70))
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new()
+                            .fg(ratatui::style::Color::Black)
+                            .bg(HUD_PHOSPHOR)
+                            .add_modifier(Modifier::BOLD)
+                    }
                 } else if model.is_none() || model.is_some_and(|model| model.metered) {
                     Style::new().fg(crate::ui::hud::HUD_GOLD)
                 } else {
@@ -2378,6 +3010,148 @@ fn render_browser_picker(frame: &mut Frame, app: &mut App) {
     if area.width < 24 || area.height < 7 {
         return;
     }
+
+    #[cfg(feature = "glass")]
+    if crate::ui::glass::active() && area.width >= 44 && area.height >= 12 {
+        use angel_glass::card::{Card, CardSacredBackdrop, Entrance, Knight, TITLE_ROWS};
+        use crate::ui::views::setup_view::{ACCENT, BRIGHT, INSET, SOFT, TEXT};
+        use ratatui::buffer::Buffer;
+
+        let width = area.width.saturating_sub(8).min(74);
+        let room = usize::from(width.saturating_sub(2 * INSET)).max(1);
+        let visible = picker
+            .rows
+            .len()
+            .min(usize::from(area.height.saturating_sub(TITLE_ROWS + 9)).max(3))
+            .min(10);
+        // TITLE_ROWS + pad(1) + intro(1) + gap(1) + rows + gap(1) + footer(1) + bottom pad(1)
+        let height = (TITLE_ROWS + 6 + visible as u16).min(area.height.saturating_sub(4));
+        let card_area = Rect::new(
+            area.x + area.width.saturating_sub(width) / 2,
+            (area.y + area.height.saturating_sub(height) / 2)
+                .max(area.y + 3.min(area.height)),
+            width,
+            height,
+        );
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
+        let intro_y = TITLE_ROWS + 1;
+        buffer.set_stringn(
+            INSET,
+            intro_y,
+            "Which browser should angelX drive?  ● = active browser",
+            room,
+            Style::new().fg(TEXT),
+        );
+
+        let focused = picker.selected.min(picker.rows.len().saturating_sub(1));
+        let start = focused
+            .saturating_sub(visible / 2)
+            .min(picker.rows.len().saturating_sub(visible));
+        let mut cursor_row: Option<u16> = None;
+        let mut hits: Vec<(Rect, usize)> = Vec::new();
+        let list_y = intro_y + 2;
+        for (row_offset, (index, row)) in picker
+            .rows
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(visible)
+            .enumerate()
+        {
+            let y = list_y + row_offset as u16;
+            if y + 2 >= height {
+                break;
+            }
+            let picked = index == picker.selected;
+            if picked {
+                cursor_row = Some(y);
+            }
+            let marker = if row.current { "●" } else { "○" };
+            let marker_style = if row.current && row.label.eq_ignore_ascii_case("Auto") {
+                Style::new()
+                    .fg(crate::ui::hud::HUD_GOLD)
+                    .add_modifier(Modifier::BOLD)
+            } else if row.current {
+                Style::new()
+                    .fg(crate::ui::hud::HUD_VERIFIED)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(SOFT)
+            };
+            let num_style = Style::new().fg(if picked { ACCENT } else { SOFT });
+            let label_style = if picked {
+                Style::new().fg(BRIGHT).add_modifier(Modifier::BOLD)
+            } else if row.current {
+                Style::new()
+                    .fg(crate::ui::hud::HUD_GOLD)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(TEXT)
+            };
+            let right = width.saturating_sub(INSET);
+            let mut x = INSET;
+            x = buffer
+                .set_stringn(x, y, format!("{marker} "), usize::from(right.saturating_sub(x)), marker_style)
+                .0;
+            x = buffer
+                .set_stringn(x, y, format!("{}  ", index + 1), usize::from(right.saturating_sub(x)), num_style)
+                .0;
+            let label_text = truncate_control_value(
+                &format!("{} — {}", row.label, row.detail),
+                usize::from(right.saturating_sub(x)),
+            );
+            buffer.set_stringn(x, y, label_text, usize::from(right.saturating_sub(x)), label_style);
+            hits.push((
+                Rect::new(
+                    card_area.x + INSET.saturating_sub(1),
+                    card_area.y + y,
+                    width.saturating_sub(2 * INSET - 2),
+                    1,
+                ),
+                index,
+            ));
+        }
+
+        let bar_y = height.saturating_sub(2);
+        let keys = [("↑↓", "choose"), ("1-9", "pick"), ("Enter", "use"), ("Esc", "cancel")];
+        let right = width.saturating_sub(INSET);
+        let mut kx = INSET;
+        for (key, word) in keys {
+            kx = buffer
+                .set_stringn(kx, bar_y, key, usize::from(right.saturating_sub(kx)), Style::new().fg(ACCENT))
+                .0;
+            kx = buffer
+                .set_stringn(kx, bar_y, format!(" {word}"), usize::from(right.saturating_sub(kx)), Style::new().fg(SOFT))
+                .0;
+            kx = kx.saturating_add(4).min(right);
+        }
+
+        if let Some(mut card) = Card::new(card_area, buffer) {
+            card.title = "Browser".into();
+            card.serial = 0xB805_E801;
+            card.cursor = cursor_row;
+            card.knight = Knight::Guard;
+            card.entrance = Entrance::Pop;
+            card.sacred_backdrop = Some(CardSacredBackdrop {
+                rect: Rect::new(0, 0, card_area.width, card_area.height),
+                color: [0.24, 0.68, 0.80, 0.72],
+                accent: [0.36, 0.82, 0.92, 1.0],
+                intensity: 0.36,
+                scale: 0.48,
+                center: [0.5, 0.5],
+                notch_clip: 3,
+            });
+            crate::ui::glass::set_card(Some(card));
+            app.world_buttons
+                .retain(|(_, button)| !matches!(button, WorldButton::BrowserPick(_)));
+            for (rect, index) in hits {
+                app.world_buttons
+                    .push((rect, WorldButton::BrowserPick(index)));
+            }
+            return;
+        }
+    }
+
     let selected_style = Style::new()
         .fg(ratatui::style::Color::Black)
         .bg(HUD_PHOSPHOR)

@@ -6,7 +6,7 @@ usage() { echo "usage: build-prebuilt.sh MANIFEST linux-x86_64|linux-arm64|macos
 manifest="$1"
 target="$2"
 out="$3"
-root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 glibc_floor=2.31
 macos_floor=13.0
 case "$target" in
@@ -59,13 +59,13 @@ for map in "${maps[@]}"; do
 done
 export RUSTFLAGS CFLAGS CXXFLAGS
 export ANGEL_PORTABLE_BUILD=1
-export ANGEL_DELVE_WEB=1
+export ANGEL_DELVE_WEB=0
 
 empty_cartridges=$(mktemp -d)
 trap 'rm -rf "$empty_cartridges"' EXIT
 export ANGEL_CARTRIDGES="$empty_cartridges"
 
-cargo_args=(--locked --release --no-default-features --features glass,delve --bin angel --bin angel-sandbox)
+cargo_args=(--locked --release --no-default-features --features glass --bin angel --bin angel-sandbox)
 cd "$root/cockpit"
 case "$target" in
   linux-*)
@@ -78,7 +78,7 @@ case "$target" in
     ;;
 esac
 
-system_args=(--locked --release --manifest-path "$root/crates/Cargo.toml" -p angel-delve-system -p angel-glass-term)
+system_args=(--locked --release --manifest-path "$root/crates/Cargo.toml" -p angel-glass-term)
 case "$target" in
   linux-*) CARGO_TARGET_DIR="$root/cockpit/target" cargo zigbuild "${system_args[@]}" --target "$triple.$glibc_floor" ;;
   macos-*) CARGO_TARGET_DIR="$root/cockpit/target" MACOSX_DEPLOYMENT_TARGET="$macos_floor" cargo build "${system_args[@]}" --target "$triple" ;;
@@ -86,7 +86,7 @@ esac
 
 built="$root/cockpit/target/$triple/release"
 mkdir -p "$out"
-for name in angel angel-sandbox angel-delve-system glass; do
+for name in angel angel-sandbox glass; do
   [ -x "$built/$name" ] || { echo "build-prebuilt: missing $built/$name" >&2; exit 1; }
   if LC_ALL=C grep -aqF "$HOME/.angelX/cartridges/" "$built/$name"; then
     echo "build-prebuilt: $name carries a cartridge from $HOME/.angelX/cartridges; refusing to package it" >&2
@@ -104,7 +104,7 @@ done
 floor=""
 case "$target" in
   linux-*)
-    for name in angel angel-sandbox angel-delve-system glass; do
+    for name in angel angel-sandbox glass; do
       need=$(objdump -T "$out/$name" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
       if [ "$(printf '%s\n%s\n' "$need" "$glibc_floor" | sort -V | tail -1)" != "$glibc_floor" ]; then
         echo "build-prebuilt: $name needs glibc $need, above the $glibc_floor floor" >&2
@@ -136,9 +136,10 @@ json.dump({
     "cockpit_source_sha256": "$source_sha",
     "resources_sha256": "$resource_sha",
     "rustc": """$ANGEL_BUILD_RUSTC""".splitlines()[0],
-    "features": "glass (its own window); no default features (no video decoding)",
+    "features": "glass (its own window); code CLI (no delve, no video decoding)",
     "glass": True,
-    "binaries": {"angel": "$(sha "$out/angel")", "angel-sandbox": "$(sha "$out/angel-sandbox")", "angel-delve-system": "$(sha "$out/angel-delve-system")", "glass": "$(sha "$out/glass")"},
+    "delve": False,
+    "binaries": {"angel": "$(sha "$out/angel")", "angel-sandbox": "$(sha "$out/angel-sandbox")", "glass": "$(sha "$out/glass")"},
 }, open(sys.argv[1], "w"), indent=2)
 open(sys.argv[1], "a").write("\n")
 PY

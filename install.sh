@@ -10,6 +10,9 @@
 #   ANGELX_BIN_DIR=~/.local/bin
 #                            where the angelX command is linked
 #   ANGELX_ARCHIVE=FILE      install a package file you already downloaded
+#   ANGELX_WITH_DELVE=1      also install the separate Delve game cartridge
+#   ANGELX_DELVE_ARCHIVE=FILE
+#                            install a Delve cartridge file you already downloaded
 #
 # Each release unpacks into ~/.angelX/releases/<version>-<platform>, and
 # ~/.angelX/current points at the active one. Running this again upgrades in
@@ -19,6 +22,12 @@ set -eu
 repo="newjordan/angelX"
 home_dir="${ANGELX_HOME:-$HOME/.angelX}"
 bin_dir="${ANGELX_BIN_DIR:-$HOME/.local/bin}"
+with_delve="${ANGELX_WITH_DELVE:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --with-delve) with_delve=1 ;;
+  esac
+done
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'angelX install: %s\n' "$*" >&2; exit 1; }
@@ -149,6 +158,15 @@ case "$glass_note" in
   installed) say "glass, its terminal, is installed too: run \`glass\` for a terminal that shows pictures, video and charts." ;;
   kept) say "glass, its terminal, is at $home_dir/current/bin/glass (your own $bin_dir/glass was left as it is)." ;;
 esac
+if [ "$with_delve" = 1 ] || [ -n "${ANGELX_DELVE_ARCHIVE:-}" ]; then
+  delve_setup="$home_dir/current/docs/examples/cartridges/delve/setup.sh"
+  if [ -x "$delve_setup" ]; then
+    ANGELX_HOME="$home_dir" ANGELX_VERSION="${ANGELX_VERSION:-v$version}" \
+      sh "$delve_setup" "$home_dir/cartridges/delve"
+  else
+    die "Delve cartridge setup script is missing from this release"
+  fi
+fi
 # A command that is not on the PATH is the first thing a new user trips on, so
 # the shell's startup file gets the line itself (once). ANGELX_NO_MODIFY_PATH=1
 # prints the line instead.

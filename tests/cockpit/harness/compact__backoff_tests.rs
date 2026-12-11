@@ -28,3 +28,30 @@ fn failure_backoff_arms_and_escalates() {
         "success also resets the escalation counter"
     );
 }
+
+#[test]
+fn compact_url_label_matches_http_club_name_and_arms_cooldown() {
+    let _guard = crate::tests::env_lock();
+    assert!(is_compact_url_label("compact"));
+    assert!(is_compact_url_label("compact/treebeard"));
+    assert!(!is_compact_url_label("openai/gpt-6.2-sol"));
+
+    note_compact_url_success();
+    assert!(!compact_url_in_cooldown());
+
+    let club = crate::agent::club::HttpClub::new(
+        "compact",
+        "http://127.0.0.1:1",
+        "treebeard",
+        None,
+    );
+    assert!(
+        is_compact_url_label(club.label()),
+        "HttpClub('compact') label {:?} must trip the ANGEL_COMPACT_URL circuit breaker",
+        club.label()
+    );
+    note_compact_url_failure();
+    assert!(compact_url_in_cooldown());
+    note_compact_url_success();
+    assert!(!compact_url_in_cooldown());
+}

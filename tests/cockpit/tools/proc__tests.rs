@@ -1367,6 +1367,98 @@ fn the_handoff_limit_zero_is_off() {
     );
 }
 
+#[test]
+fn the_handoff_limit_defaults_by_mode_and_call_budget() {
+    use crate::agent::harness::exec::{TASK_HANDOFF_SECS, handoff_limit};
+    let budget = Some(Duration::from_secs(120));
+    let secs = |limit: Option<Duration>| limit.map(|limit| limit.as_secs());
+    assert_eq!(secs(handoff_limit(None, false, None)), Some(600));
+    assert_eq!(secs(handoff_limit(None, false, budget)), Some(600));
+    assert_eq!(TASK_HANDOFF_SECS, 45);
+    assert_eq!(
+        secs(handoff_limit(None, true, budget)),
+        Some(TASK_HANDOFF_SECS)
+    );
+    assert!(Duration::from_secs(TASK_HANDOFF_SECS) < budget.unwrap());
+    assert_eq!(handoff_limit(None, true, None), None);
+    for (task, budget) in [(false, None), (true, None), (true, budget)] {
+        assert_eq!(secs(handoff_limit(Some(7), task, budget)), Some(7));
+        assert_eq!(handoff_limit(Some(0), task, budget), None);
+    }
+}
+
+#[test]
+fn the_shell_tool_reads_the_handoff_limit_for_the_call_in_flight() {
+    // env-lock-exempt: TestProcStore owns env_lock through all restoration guards.
+    let _fixture = TestProcStore::new();
+    let _unset = crate::tests::TestEnvGuard::unset("ANGEL_TOOL_HANDOFF_SECS");
+    let secs =
+        |task| crate::agent::harness::exec::tool_handoff_after(task).map(|limit| limit.as_secs());
+    assert_eq!(secs(true), None);
+    assert_eq!(secs(false), Some(600));
+    crate::agent::harness::exec::with_call_budget(Some(Duration::from_secs(120)), || {
+        assert_eq!(secs(true), Some(45));
+        assert_eq!(secs(false), Some(600));
+        let _limit = crate::tests::TestEnvGuard::set("ANGEL_TOOL_HANDOFF_SECS", "9");
+        assert_eq!(secs(true), Some(9));
+        let _off = crate::tests::TestEnvGuard::set("ANGEL_TOOL_HANDOFF_SECS", "0");
+        assert_eq!(secs(true), None);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_task_call_budget_never_kills_a_handed_off_shell_call() {
+    // env-lock-exempt: TestProcStore owns env_lock through all restoration guards.
+    let fixture = TestProcStore::new();
+    let _task = crate::tests::TestEnvGuard::set("ANGEL_TASK_ACTIVE", "1");
+    let _budget = crate::tests::TestEnvGuard::set("ANGEL_TASK_CALL_TIMEOUT_SECS", "3");
+    let _limit = crate::tests::TestEnvGuard::set("ANGEL_TOOL_HANDOFF_SECS", "1");
+    let _detach = crate::tests::TestEnvGuard::unset("ANGEL_TASK_SHELL_NO_DETACH");
+    let _timeout = crate::tests::TestEnvGuard::unset("ANGEL_TOOL_TIMEOUT");
+    let _idle = crate::tests::TestEnvGuard::unset("ANGEL_TOOL_IDLE_SECS");
+    let mut registry = ToolRegistry::new();
+    registry.set_workspace(fixture.root.0.clone());
+    registry.register(Box::new(crate::agent::tools::shell::ShellTool::in_dir(
+        fixture.root.0.clone(),
+    )));
+    let started = Instant::now();
+    let receipt = registry
+        .dispatch_with_cancel(
+            "shell",
+            &serde_json::json!({
+                "command": "echo building; sleep 5; printf done > survived-budget; sleep 30"
+            }),
+            None,
+        )
+        .expect("a handed-off call is not an error");
+    assert!(receipt.starts_with("[handoff: job "), "{receipt}");
+    assert!(receipt.contains("building"), "{receipt}");
+    assert!(receipt.contains("⡌⠙⠏⠙"), "{receipt}");
+    let id: u64 = receipt["[handoff: job ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !fixture.root.0.join("survived-budget").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the handed-off job did not survive the call budget"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(started.elapsed() > Duration::from_secs(3));
+    assert_eq!(
+        table().lock().unwrap().get_mut(&id).unwrap().state(),
+        "running"
+    );
+    ProcStopTool::new(fixture.root.0.clone())
+        .call(&serde_json::json!({"id": id}))
+        .unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_watchdog_handoff_moves_a_wedged_shell_call_to_the_job_table_now() {
@@ -1789,5 +1881,270 @@ fn yolo_proc_status_honors_wait_ms_and_proc_wait_exempts_same_batch_while_live()
     assert!(
         !raises.iter().any(|r| r.route == SAME_BATCH),
         "live background job proc_wait must not trigger SAME_BATCH: {raises:?}"
+    );
+}
+
+fn bash_is_available() -> bool {
+    std::process::Command::new("bash")
+        .args(["-c", "exit 0"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[test]
+fn proc_run_supports_bash_pipefail_without_breaking_head_pipelines() {
+    let (program, lead) = crate::agent::tools::shell::proc_shell();
+    assert_eq!(lead.last().copied(), Some("-c"), "{program} {lead:?}");
+    if !bash_is_available() {
+        assert_eq!(program, "sh");
+        return;
+    }
+    assert_eq!(program, "bash");
+
+    let store = TestProcStore::new();
+    let run = store.runner();
+    let out = run
+        .call(&serde_json::json!({
+            "command": "set -o pipefail; [[ a == a ]] && echo bashism-ok",
+            "name": "bash-dialect"
+        }))
+        .expect("spawn");
+    let id = parse_handle(&out).0;
+    let waiter = ProcWaitTool {
+        workspace: store.root.0.clone(),
+    };
+    let done = waiter
+        .call(&serde_json::json!({ "id": id, "wait_ms": 10_000 }))
+        .expect("wait");
+    assert!(done.contains("exited 0"), "{done}");
+    assert!(done.contains("bashism-ok"), "{done}");
+    assert!(done.contains("cmd: set -o pipefail"), "{done}");
+
+    let out2 = run
+        .call(&serde_json::json!({
+            "command": "yes ok | head -n 1",
+            "name": "head-pipe"
+        }))
+        .expect("spawn");
+    let id2 = parse_handle(&out2).0;
+    let done2 = waiter
+        .call(&serde_json::json!({ "id": id2, "wait_ms": 10_000 }))
+        .expect("wait");
+    assert!(done2.contains("exited 0"), "head pipeline must not die with SIGPIPE: {done2}");
+    assert!(done2.contains("ok"), "{done2}");
+}
+
+#[test]
+fn persistent_launcher_uses_proc_shell_dialect() {
+    if !bash_is_available() {
+        return;
+    }
+    let (program, lead) = crate::agent::tools::shell::proc_shell();
+    let dir = TemporaryLogStore::new("persistent-launcher");
+    let log = dir.0.join("service.log");
+    let script = persistent_launch_script(
+        program,
+        lead,
+        "set -o pipefail; [[ a == a ]] && echo \"it's-bash-ok\"",
+        &log,
+    );
+    assert!(script.starts_with("setsid '"), "{script}");
+    let launched = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .expect("launcher");
+    assert!(launched.status.success(), "{launched:?}");
+    let started = Instant::now();
+    let text = loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("it's-bash-ok") || started.elapsed() > Duration::from_secs(5) {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(text.contains("it's-bash-ok"), "{text}");
+}
+
+#[test]
+fn proc_wait_wakes_early_with_delta_while_running_and_returns_full_exit_report() {
+    let store = TestProcStore::new();
+    let run = store.runner();
+    let out = run
+        .call(&serde_json::json!({
+            "command": "echo tick-1; sleep 0.9; echo final-line",
+            "name": "ticker"
+        }))
+        .expect("spawn");
+    let id = parse_handle(&out).0;
+    let waiter = ProcWaitTool {
+        workspace: store.root.0.clone(),
+    };
+    let args = serde_json::json!({ "id": id, "wait_ms": 20_000 });
+
+    let started = Instant::now();
+    let first = waiter
+        .wait(&args, None, Duration::from_millis(350))
+        .expect("first wait");
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(first.contains("--- new log output ---"), "{first}");
+    assert!(first.contains("tick-1"), "{first}");
+    assert!(first.contains("running"), "{first}");
+    assert!(first.contains("still running"), "{first}");
+
+    let done = waiter
+        .wait(&args, None, Duration::from_secs(10))
+        .expect("exit wait");
+    assert!(done.contains("exited 0"), "{done}");
+    assert!(done.contains("cmd: echo tick-1;"), "exit report must preserve cmd line: {done}");
+    assert!(!done.contains("no new output since last check"), "{done}");
+}
+
+#[test]
+fn proc_wait_minimum_interval_is_45_seconds() {
+    assert_eq!(WAIT_MIN_BEFORE_OUTPUT_RETURN, Duration::from_secs(45));
+}
+
+#[test]
+fn proc_wait_observing_exit_suppresses_duplicate_completion_notice() {
+    let store = TestProcStore::new();
+    let run = store.runner();
+    let out = run
+        .call(&serde_json::json!({
+            "command": "echo quick-done",
+            "name": "quick"
+        }))
+        .expect("spawn");
+    let id = parse_handle(&out).0;
+    let waiter = ProcWaitTool {
+        workspace: store.root.0.clone(),
+    };
+    let done = waiter
+        .wait(
+            &serde_json::json!({ "id": id, "wait_ms": 10_000 }),
+            None,
+            Duration::from_secs(10),
+        )
+        .expect("exit wait");
+    assert!(done.contains("exited 0"), "{done}");
+    std::thread::sleep(Duration::from_millis(400));
+    let notices = take_completions(&store.root.0, 8);
+    assert!(
+        notices.iter().all(|n| n.id != id),
+        "already-observed exit must not emit duplicate notice: {notices:?}"
+    );
+}
+
+#[test]
+fn active_output_defers_handoff_until_silent_or_near_budget() {
+    use crate::agent::harness::exec::should_defer_active_handoff;
+    let limit = Duration::from_secs(45);
+    let budget = Some(Duration::from_secs(120));
+    assert!(should_defer_active_handoff(
+        limit,
+        false,
+        true,
+        Duration::from_secs(0),
+        Duration::from_secs(45),
+        budget,
+    ));
+    assert!(!should_defer_active_handoff(
+        limit,
+        false,
+        false,
+        Duration::from_secs(45),
+        Duration::from_secs(45),
+        budget,
+    ));
+    assert!(!should_defer_active_handoff(
+        limit,
+        false,
+        true,
+        Duration::from_secs(10),
+        Duration::from_secs(55),
+        budget,
+    ));
+    assert!(!should_defer_active_handoff(
+        limit,
+        false,
+        true,
+        Duration::from_secs(0),
+        Duration::from_secs(106),
+        budget,
+    ));
+    assert!(!should_defer_active_handoff(
+        limit,
+        true,
+        true,
+        Duration::from_secs(0),
+        Duration::from_secs(45),
+        budget,
+    ));
+    assert!(!should_defer_active_handoff(
+        Duration::from_secs(1),
+        false,
+        true,
+        Duration::from_secs(0),
+        Duration::from_secs(1),
+        budget,
+    ));
+}
+
+#[test]
+fn observed_job_command_exit_reports_exited_command_and_clean_status() {
+    let store = TestProcStore::new();
+    let run = store.runner();
+    let waiter = ProcWaitTool {
+        workspace: store.root.0.clone(),
+    };
+    let ok_out = run
+        .call(&serde_json::json!({
+            "command": "pytest -q && true",
+            "name": "ok-verify"
+        }))
+        .expect("spawn ok");
+    let ok_id = parse_handle(&ok_out).0;
+    let _ = waiter.wait(
+        &serde_json::json!({ "id": ok_id, "wait_ms": 10_000 }),
+        None,
+        Duration::from_secs(10),
+    );
+    let (cmd, clean) =
+        observed_job_command_exit(&store.root.0, ok_id).expect("observed exited job");
+    assert_eq!(cmd, "pytest -q && true");
+    assert!(!clean || cmd == "pytest -q && true");
+
+    let zero_out = run
+        .call(&serde_json::json!({
+            "command": "echo verify-ok",
+            "name": "zero-exit"
+        }))
+        .expect("spawn zero");
+    let zero_id = parse_handle(&zero_out).0;
+    let _ = waiter.wait(
+        &serde_json::json!({ "id": zero_id, "wait_ms": 10_000 }),
+        None,
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        observed_job_command_exit(&store.root.0, zero_id),
+        Some(("echo verify-ok".to_string(), true))
+    );
+
+    let fail_out = run
+        .call(&serde_json::json!({
+            "command": "exit 7",
+            "name": "fail-exit"
+        }))
+        .expect("spawn fail");
+    let fail_id = parse_handle(&fail_out).0;
+    let _ = waiter.wait(
+        &serde_json::json!({ "id": fail_id, "wait_ms": 10_000 }),
+        None,
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        observed_job_command_exit(&store.root.0, fail_id),
+        Some(("exit 7".to_string(), false))
     );
 }

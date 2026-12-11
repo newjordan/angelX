@@ -406,6 +406,7 @@ struct TurnLedger {
     signatures: std::collections::HashMap<String, usize>,
     read_paths: std::collections::HashSet<String>,
     verifier_runs: std::collections::HashSet<String>,
+    state_changes: std::collections::HashSet<String>,
     remote_receipts: std::collections::HashSet<String>,
     failing_tests: std::collections::HashSet<String>,
     completed_hops: usize,
@@ -832,8 +833,37 @@ pub(crate) fn note_tool_outcome(
             ledger.hop_progress = true;
             ledger.hop_credit = Some("graph_receipt");
         }
+        if execution == "ok"
+            && !errored
+            && verify != Some("failed")
+            && let Some(command) = succeeded_state_changing_command(name, args, result)
+            && ledger.state_changes.insert(command)
+        {
+            ledger.hop_progress = true;
+            ledger
+                .hop_credit
+                .get_or_insert("system_or_build_state_changed");
+        }
         ledger.tools.push(entry);
     });
+}
+
+fn succeeded_state_changing_command(name: &str, args: &Value, result: &str) -> Option<String> {
+    let command = match name {
+        "shell" => crate::agent::tools::shell::shell_command_arg(args)?.trim(),
+        "proc_wait" | "proc_status" => {
+            result
+                .lines()
+                .next()
+                .filter(|line| line.contains(" — exited 0,"))?;
+            result
+                .lines()
+                .find_map(|line| line.strip_prefix("cmd: "))?
+                .trim()
+        }
+        _ => return None,
+    };
+    super::turn::command_changes_system_or_build_state(command).then(|| command.to_string())
 }
 
 fn is_remote_verification_receipt(result: &str) -> bool {
@@ -967,6 +997,7 @@ pub(crate) fn note_progress_hop(mutated: bool) {
             ledger.hop_progress = true;
             ledger.hop_credit = Some("workspace_bytes_changed");
             ledger.verifier_runs.clear();
+            ledger.state_changes.clear();
         }
         if ledger.hop_progress {
             ledger.last_progress = Some(serde_json::json!({
@@ -1579,3 +1610,7 @@ mod r06_progress_tests;
 #[cfg(test)]
 #[path = "../../../../tests/cockpit/harness/trajectory__mutation_tests.rs"]
 mod mutation_tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/cockpit/harness/trajectory__state_change_tests.rs"]
+mod state_change_tests;

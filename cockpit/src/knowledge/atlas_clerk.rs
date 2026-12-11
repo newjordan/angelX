@@ -3,8 +3,32 @@
 use crate::agent::backplane::{BackplaneRegistry, LeaseMode, ModelRevision, RouteId, WorkloadRole};
 use crate::agent::club::Club;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+const MAX_HARVEST_ATTEMPTS: u32 = 3;
+const FAILURE_BACKOFF_BASE_SECS: u64 = 30;
+const FAILURE_BACKOFF_MAX_SECS: u64 = 300;
+
+fn clerk_enabled() -> bool {
+    match std::env::var("ANGEL_ATLAS_CLERK") {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
+        Err(_) => true,
+    }
+}
+
+fn failure_backoff(attempts: u32) -> Duration {
+    let shift = attempts.saturating_sub(1).min(4);
+    Duration::from_secs(
+        FAILURE_BACKOFF_BASE_SECS
+            .saturating_mul(1u64 << shift)
+            .min(FAILURE_BACKOFF_MAX_SECS),
+    )
+}
 
 #[derive(Clone)]
 pub(crate) struct ClerkRoute {
@@ -29,6 +53,10 @@ pub(crate) struct ClerkStatus {
 struct WorkerState {
     in_flight: bool,
     status: ClerkStatus,
+    failed_harvest_id: Option<String>,
+    consecutive_failures: u32,
+    retry_after: Option<Instant>,
+    abandoned_harvests: HashSet<String>,
 }
 
 pub(crate) struct AtlasClerkWorker {
@@ -84,7 +112,19 @@ impl AtlasClerkWorker {
         state.status.queue_depth = queue_depth;
         state.status.oldest_age_secs =
             oldest_ms.map(|created| now_ms().saturating_sub(created) / 1_000);
-        if !foreground_idle || queue_depth == 0 || state.in_flight {
+        if !foreground_idle || queue_depth == 0 || state.in_flight || !clerk_enabled() {
+            return;
+        }
+        if state
+            .retry_after
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return;
+        }
+        let Some(harvest) = self.atlas.next_harvest() else {
+            return;
+        };
+        if state.abandoned_harvests.contains(&harvest.id) {
             return;
         }
         let Some(route) = route() else {
@@ -107,9 +147,7 @@ impl AtlasClerkWorker {
                 return;
             }
         };
-        let Some(harvest) = self.atlas.next_harvest() else {
-            return;
-        };
+        let harvest_id = harvest.id.clone();
         state.in_flight = true;
         state.status.health = ClerkHealth::Running;
         state.status.selected_model_revision = Some(route.model_revision.clone());
@@ -138,10 +176,28 @@ impl AtlasClerkWorker {
                         Ok(result) => {
                             state.status.health = ClerkHealth::Idle;
                             state.status.last_result = Some(result);
+                            state.failed_harvest_id = None;
+                            state.consecutive_failures = 0;
+                            state.retry_after = None;
                         }
                         Err(error) => {
+                            let yielded = error.contains("yielded to foreground work");
                             state.status.health = ClerkHealth::Degraded;
                             state.status.last_result = Some(error);
+                            if !yielded {
+                                if state.failed_harvest_id.as_deref() == Some(harvest_id.as_str()) {
+                                    state.consecutive_failures =
+                                        state.consecutive_failures.saturating_add(1);
+                                } else {
+                                    state.failed_harvest_id = Some(harvest_id.clone());
+                                    state.consecutive_failures = 1;
+                                }
+                                state.retry_after =
+                                    Some(Instant::now() + failure_backoff(state.consecutive_failures));
+                                if state.consecutive_failures >= MAX_HARVEST_ATTEMPTS {
+                                    state.abandoned_harvests.insert(harvest_id);
+                                }
+                            }
                         }
                     }
                     let (depth, oldest) = worker.atlas.harvest_queue_status();

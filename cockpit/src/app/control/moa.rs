@@ -463,6 +463,39 @@ impl App {
         self.system_msg("Formation cleared — normal coordinator turns restored".to_string());
     }
 
+    /// Active quick-formation preset shown in the Concept I2 popover.
+    pub(crate) fn active_quick_formation(&self) -> crate::agent::formations::FormationId {
+        use crate::agent::formations::FormationId;
+        match self.moa_armed().map(|e| e.formation) {
+            None | Some(FormationId::SoloStrike) => FormationId::SoloStrike,
+            Some(FormationId::Council) => FormationId::Council,
+            Some(_) => FormationId::AllIn,
+        }
+    }
+
+    /// Immediately apply a Solo / Council / Swarm formation preset from the
+    /// Concept I2 Model dropdown without opening the full roster board.
+    pub(crate) fn select_quick_formation(&mut self, id: crate::agent::formations::FormationId) {
+        use crate::agent::formations::{FormationId, FormationRoster, MoaEngagement};
+        crate::ui::behavior_state::note_panel_pulse(
+            crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 3 },
+        );
+        if id == FormationId::SoloStrike {
+            self.clear_moa_arm();
+            return;
+        }
+        let choices = self.bag.moa_model_choices();
+        let roster = FormationRoster::new(id, &choices);
+        if let Some(engagement) = MoaEngagement::new(id, roster)
+            && engagement.roster.is_ready()
+        {
+            self.arm_moa_engagement(engagement, true);
+        } else {
+            self.open_moa_deck(None);
+            self.select_moa_card(id);
+        }
+    }
+
     pub(crate) fn apply_armed_moa_to_turn(&mut self) -> bool {
         let one_shot = self.moa_one_shot.clone();
         let Some(engagement) = one_shot.clone().or_else(|| self.moa_session.clone()) else {

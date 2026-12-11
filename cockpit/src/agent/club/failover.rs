@@ -276,6 +276,12 @@ impl Club for FallbackClub {
         self.chain.first().and_then(|club| club.reasoning_effort())
     }
 
+    fn expects_quiet_tool_calls(&self) -> bool {
+        self.chain
+            .first()
+            .is_some_and(|club| club.expects_quiet_tool_calls())
+    }
+
     fn reasoning_levels(&self) -> &[String] {
         self.chain
             .first()

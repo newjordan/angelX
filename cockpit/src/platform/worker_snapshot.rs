@@ -22,7 +22,7 @@ impl Drop for Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn capture(root: &Path, files: &[&str], label: &str) -> Result<Self, String> {
+    fn check(files: &[&str], label: &str) -> Result<(), String> {
         if label.is_empty() || !label.bytes().all(|c| c.is_ascii_lowercase() || c == b'-') {
             return Err("invalid worker snapshot label".into());
         }
@@ -45,6 +45,11 @@ impl Snapshot {
         if files.is_empty() || files.len() > 128 {
             return Err(format!("{label} module has an invalid file count"));
         }
+        Ok(())
+    }
+
+    pub(crate) fn capture(root: &Path, files: &[&str], label: &str) -> Result<Self, String> {
+        Self::check(files, label)?;
         let read_all = || {
             let mut total = 0usize;
             let mut result = Vec::with_capacity(files.len());
@@ -64,6 +69,36 @@ impl Snapshot {
                 "{label} module changed while preparing its generation"
             ));
         }
+        Self::materialize(files, first, label)
+    }
+
+    pub(crate) fn embedded(files: &[(&str, &[u8])], label: &str) -> Result<Self, String> {
+        let paths = files.iter().map(|(path, _)| *path).collect::<Vec<_>>();
+        Self::check(&paths, label)?;
+        let total = files.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+        if total > MAX_GENERATION
+            || files.iter().any(|(_, bytes)| bytes.len() as u64 > MAX_MODULE)
+        {
+            return Err(format!("{label} module generation exceeds its byte limit"));
+        }
+        let contents = files.iter().map(|(_, bytes)| bytes.to_vec()).collect();
+        Self::materialize(&paths, contents, label)
+    }
+
+    pub(crate) fn capture_or_embedded(
+        root: &Path,
+        files: &[(&str, &[u8])],
+        label: &str,
+    ) -> Result<Self, String> {
+        let paths = files.iter().map(|(path, _)| *path).collect::<Vec<_>>();
+        if paths.iter().any(|path| root.join(path).exists()) {
+            Self::capture(root, &paths, label)
+        } else {
+            Self::embedded(files, label)
+        }
+    }
+
+    fn materialize(files: &[&str], contents: Vec<Vec<u8>>, label: &str) -> Result<Self, String> {
         let mut created = None;
         for _ in 0..128 {
             let name = format!(
@@ -90,7 +125,7 @@ impl Snapshot {
         let snapshot = Self {
             dir: created.ok_or_else(|| format!("could not allocate {label} snapshot"))?,
         };
-        for (path, bytes) in files.iter().zip(first) {
+        for (path, bytes) in files.iter().zip(contents) {
             let target = snapshot.dir.join(path);
             std::fs::create_dir_all(target.parent().ok_or("invalid snapshot path")?)
                 .map_err(|error| error.to_string())?;

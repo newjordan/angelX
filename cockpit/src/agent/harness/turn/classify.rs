@@ -174,6 +174,11 @@ pub(crate) fn is_permanent_provider_error(error: &str) -> bool {
         return false;
     }
     let lower = error.to_ascii_lowercase();
+    if lower.contains("hardware key")
+        && (lower.contains("re-authenticate") || lower.contains("not authenticated"))
+    {
+        return true;
+    }
     rejected_request_text(&lower) || provider_error_status(&lower).is_some_and(is_client_fault)
 }
 
@@ -306,6 +311,311 @@ pub(crate) fn dependency_mutation_command(command: &str) -> bool {
             || seg.eq_ignore_ascii_case("pnpm install")
             || seg.eq_ignore_ascii_case("go mod tidy")
     })
+}
+
+const STATE_CHANGING_PROGRAMS: &[&str] = &[
+    "make",
+    "gmake",
+    "ninja",
+    "cmake",
+    "meson",
+    "bazel",
+    "scons",
+    "gcc",
+    "g++",
+    "cc",
+    "c++",
+    "clang",
+    "clang++",
+    "rustc",
+    "javac",
+    "ocamlfind",
+    "ocamlopt",
+    "dune",
+    "tsc",
+    "configure",
+    "unzip",
+    "dpkg-source",
+    "gunzip",
+    "bunzip2",
+    "unxz",
+    "7z",
+    "mkdir",
+    "cp",
+    "mv",
+    "ln",
+    "install",
+    "rsync",
+    "chmod",
+    "chown",
+    "tee",
+    "useradd",
+    "groupadd",
+    "update-alternatives",
+    "ldconfig",
+];
+
+const STATE_CHANGING_VERBS: &[&str] = &[
+    "install",
+    "reinstall",
+    "remove",
+    "purge",
+    "erase",
+    "uninstall",
+    "upgrade",
+    "dist-upgrade",
+    "full-upgrade",
+    "update",
+    "source",
+    "build-dep",
+    "autoremove",
+    "add",
+    "del",
+    "sync",
+    "pip",
+    "refresh",
+    "localinstall",
+    "groupinstall",
+    "tap",
+    "link",
+    "download",
+    "create",
+    "fetch",
+    "build",
+    "vendor",
+    "rustc",
+    "get",
+    "generate",
+    "mod",
+    "ci",
+    "i",
+    "restore",
+    "publish",
+    "start",
+    "stop",
+    "restart",
+    "reload",
+    "enable",
+    "disable",
+    "daemon-reload",
+    "mask",
+    "unmask",
+];
+
+const GIT_STATE_VERBS: &[&str] = &[
+    "clone",
+    "init",
+    "checkout",
+    "switch",
+    "merge",
+    "pull",
+    "fetch",
+    "apply",
+    "am",
+    "commit",
+    "rebase",
+    "reset",
+    "cherry-pick",
+    "restore",
+    "revert",
+    "submodule",
+    "worktree",
+    "add",
+];
+
+fn arguments_change_state(program: &str, words: &[&str]) -> bool {
+    let subcommand = words
+        .iter()
+        .skip(1)
+        .find(|word| !word.starts_with('-'))
+        .copied()
+        .unwrap_or("");
+    match program {
+        "npm" | "pnpm" | "yarn" | "bun" if subcommand == "run" => words.contains(&"build"),
+        "apt" | "apt-get" | "aptitude" | "dnf" | "yum" | "zypper" | "apk" | "brew" | "snap"
+        | "flatpak" | "cargo" | "go" | "npm" | "pnpm" | "yarn" | "bun" | "pip" | "pip3"
+        | "pipx" | "uv" | "poetry" | "conda" | "gem" | "bundle" | "composer" | "opam"
+        | "systemctl" => STATE_CHANGING_VERBS.contains(&subcommand),
+        "service" => words.iter().any(|word| STATE_CHANGING_VERBS.contains(word)),
+        "dpkg" => words.iter().any(|word| {
+            matches!(
+                *word,
+                "-i" | "--install"
+                    | "-r"
+                    | "--remove"
+                    | "-P"
+                    | "--purge"
+                    | "--configure"
+                    | "-x"
+                    | "--extract"
+                    | "--unpack"
+            )
+        }),
+        "pacman" => words.iter().any(|word| {
+            word.starts_with("-S") && !word.starts_with("-Ss") && !word.starts_with("-Si")
+                || word.starts_with("-R")
+                || word.starts_with("-U")
+        }),
+        "python" | "python3" => {
+            words.windows(2).any(|pair| {
+                pair[0] == "-m" && matches!(pair[1], "pip" | "venv" | "build" | "ensurepip")
+            }) || (words.iter().any(|word| word.ends_with("setup.py"))
+                && words
+                    .iter()
+                    .any(|word| matches!(*word, "build" | "install" | "develop" | "build_ext")))
+        }
+        "git" => GIT_STATE_VERBS.contains(&subcommand),
+        "tar" => {
+            words.iter().skip(1).any(|word| {
+                *word == "--extract"
+                    || (word.starts_with('-') && !word.starts_with("--") && word.contains('x'))
+            }) || words
+                .get(1)
+                .is_some_and(|word| word.chars().all(char::is_alphabetic) && word.contains('x'))
+        }
+        "curl" => words.iter().enumerate().any(|(index, word)| {
+            let writes_a_file = word.starts_with("--output")
+                || *word == "--remote-name"
+                || (word.starts_with('-')
+                    && !word.starts_with("--")
+                    && word.contains(['o', 'O', 'J']));
+            writes_a_file && words.get(index + 1) != Some(&"/dev/null")
+        }),
+        "wget" => !words
+            .iter()
+            .any(|word| matches!(*word, "--spider" | "-O-" | "-qO-")),
+        "sed" => words
+            .iter()
+            .any(|word| word.starts_with("-i") || word.starts_with("--in-place")),
+        _ => false,
+    }
+}
+
+const COMMAND_WRAPPERS: &[&str] = &[
+    "sudo", "doas", "env", "nice", "ionice", "time", "nohup", "exec", "command", "setsid", "stdbuf",
+];
+
+fn segment_changes_state(segment: &str, depth: usize) -> bool {
+    let mut words: Vec<&str> = segment.split_whitespace().collect();
+    loop {
+        match words.first() {
+            Some(word) if word.contains('=') && !word.starts_with('-') => {
+                words.remove(0);
+            }
+            Some(word) if COMMAND_WRAPPERS.contains(word) => {
+                words.remove(0);
+                while words.first().is_some_and(|word| word.starts_with('-')) {
+                    words.remove(0);
+                }
+            }
+            Some(&"timeout") => {
+                words.drain(..words.len().min(2));
+            }
+            _ => break,
+        }
+    }
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let program = first.rsplit('/').next().unwrap_or(first);
+    if matches!(program, "sh" | "bash" | "zsh" | "dash") {
+        let Some(at) = words
+            .iter()
+            .position(|word| word.starts_with('-') && word.ends_with('c'))
+        else {
+            return false;
+        };
+        let inner = words[at + 1..].join(" ");
+        return depth < 2 && command_changes_state(inner.trim_matches(['\'', '"']), depth + 1);
+    }
+    STATE_CHANGING_PROGRAMS.contains(&program) || arguments_change_state(program, &words)
+}
+
+fn unquoted_redirects_to_file(command: &str) -> bool {
+    let bytes = command.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if byte == b'\\' && !in_single {
+            escaped = true;
+            continue;
+        }
+        if byte == b'\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if byte == b'"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if in_single || in_double {
+            continue;
+        }
+        if byte != b'>' || (index > 0 && matches!(bytes[index - 1], b'>' | b'<' | b'-' | b'=')) {
+            continue;
+        }
+        let target = command[index + 1..].trim_start_matches('>').trim_start();
+        if !(target.is_empty() || target.starts_with('&') || target.starts_with("/dev/")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_unquoted_segments(command: &str) -> Vec<&str> {
+    let bytes = command.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if byte == b'\\' && !in_single {
+            escaped = true;
+            continue;
+        }
+        if byte == b'\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if byte == b'"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if !in_single && !in_double && matches!(byte, b'\n' | b';' | b'&' | b'|') {
+            let seg = command[start..index].trim();
+            if !seg.is_empty() {
+                out.push(seg);
+            }
+            start = index + 1;
+        }
+    }
+    let tail = command[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn command_changes_state(command: &str, depth: usize) -> bool {
+    let command = command.split("<<").next().unwrap_or(command);
+    unquoted_redirects_to_file(command)
+        || split_unquoted_segments(command)
+            .into_iter()
+            .any(|segment| segment_changes_state(segment, depth))
+}
+
+pub(crate) fn command_changes_system_or_build_state(command: &str) -> bool {
+    command_changes_state(command, 0)
 }
 
 pub(crate) fn is_product_mutation_call(call: &ToolCall) -> bool {
@@ -930,3 +1240,7 @@ fn is_empty_reply_error_native(error: &str) -> bool {
 #[cfg(test)]
 #[path = "../../../../../tests/cockpit/harness/result_classify__tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../../../tests/cockpit/harness/turn__classify_state_tests.rs"]
+mod state_tests;

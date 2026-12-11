@@ -176,16 +176,16 @@ pub(crate) fn relevant_skill_name<'a>(skills: &'a [SkillSummary], task: &str) ->
 }
 
 pub fn load_skills_for(workspace: &Path) -> Vec<Skill> {
-    let scoped = |dir: &Path| {
-        cached_skill_scan(dir)
+    let scoped = |dir: &Path, allow_top_level_dir_symlinks: bool| {
+        cached_skill_scan_with_policy(dir, allow_top_level_dir_symlinks)
             .skills
             .into_iter()
             .filter(|skill| skill.applies_to(workspace))
             .collect::<Vec<_>>()
     };
     let mut skills = embedded_skills();
-    for dir in skill_source_dirs(workspace) {
-        skills = merge_skills(skills, scoped(&dir));
+    for (dir, allow_top_level_dir_symlinks) in skill_source_dirs_with_policy(workspace) {
+        skills = merge_skills(skills, scoped(&dir, allow_top_level_dir_symlinks));
     }
     skills
 }
@@ -201,26 +201,31 @@ fn configured_user_skill_dir() -> PathBuf {
         })
 }
 
-fn skill_source_dirs(workspace: &Path) -> Vec<PathBuf> {
+fn skill_source_dirs_with_policy(workspace: &Path) -> Vec<(PathBuf, bool)> {
     let bundled = std::env::var_os("ANGEL_BUNDLED_SKILLS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::platform::runtime_paths::cockpit_dir().join("skills"));
-    let mut dirs = vec![bundled];
-    dirs.extend(repo_skill_dirs(workspace));
-    dirs.extend(plugin_skill_dirs(workspace));
+    let mut dirs = vec![(bundled, false)];
+    dirs.extend(repo_skill_dirs(workspace).into_iter().map(|d| (d, false)));
+    dirs.extend(plugin_skill_dirs(workspace).into_iter().map(|d| (d, false)));
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        dirs.extend([
+        for user_dir in [
             home.join(".claude/skills"),
             home.join(".config/opencode/skills"),
             home.join(".agents/skills"),
-        ]);
+        ] {
+            let allow = user_dir.is_absolute();
+            dirs.push((user_dir, allow));
+        }
     }
-    dirs.push(configured_user_skill_dir());
+    let configured = configured_user_skill_dir();
+    let allow = configured.is_absolute();
+    dirs.push((configured, allow));
     dirs
 }
 
 pub(crate) fn audit_skills_for(workspace: &Path) -> SkillCatalogAudit {
-    let sources = skill_source_dirs(workspace);
+    let sources = skill_source_dirs_with_policy(workspace);
     let embedded = embedded_skills();
     let mut audit = SkillCatalogAudit {
         configured_sources: sources.len().saturating_add(1),
@@ -229,8 +234,8 @@ pub(crate) fn audit_skills_for(workspace: &Path) -> SkillCatalogAudit {
         ..SkillCatalogAudit::default()
     };
     let mut active = embedded;
-    for source in sources {
-        let scan = cached_skill_scan(&source);
+    for (source, allow_top_level_dir_symlinks) in sources {
+        let scan = cached_skill_scan_with_policy(&source, allow_top_level_dir_symlinks);
         audit.available_sources += usize::from(scan.available);
         audit.usable_entries += scan.skills.len();
         audit.rejected_entries += scan.rejected_entries;
@@ -508,7 +513,23 @@ fn skill_scan_cache()
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn skill_source_signature(dir: &Path) -> Option<SkillSourceSignature> {
+fn resolve_user_symlink_skill_dir(dir: &Path, entry_name: &std::ffi::OsStr) -> Option<PathBuf> {
+    if !dir.is_absolute() {
+        return None;
+    }
+    let link_path = dir.join(entry_name);
+    let meta = std::fs::symlink_metadata(&link_path).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let resolved = link_path.canonicalize().ok()?;
+    resolved.is_dir().then_some(resolved)
+}
+
+fn skill_source_signature(
+    dir: &Path,
+    allow_top_level_dir_symlinks: bool,
+) -> Option<SkillSourceSignature> {
     let canonical_dir = dir.canonicalize().ok()?;
     let mut entries = confined_read_dir(dir, Path::new("")).ok()?;
     entries.sort_by(|left, right| left.name.cmp(&right.name));
@@ -518,6 +539,25 @@ fn skill_source_signature(dir: &Path) -> Option<SkillSourceSignature> {
         .take(MAX_SKILLS_PER_DIR)
         .map(|entry| {
             let path = PathBuf::from(&entry.name);
+            let symlinked_dir = (!entry.is_dir && allow_top_level_dir_symlinks)
+                .then(|| resolve_user_symlink_skill_dir(dir, &entry.name))
+                .flatten();
+            if let Some(target_dir) = symlinked_dir {
+                let link_meta = std::fs::symlink_metadata(dir.join(&path))
+                    .ok()
+                    .map(SkillFileSignature::from_metadata);
+                let target_skill = target_dir.join("SKILL.md");
+                let resolved_target = std::fs::symlink_metadata(&target_skill)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| (target_skill, SkillFileSignature::from_metadata(m)));
+                return SkillEntrySignature {
+                    name: entry.name,
+                    is_dir: true,
+                    file: link_meta,
+                    resolved_target,
+                };
+            }
             let candidate = if entry.is_dir {
                 Some(path.join("SKILL.md"))
             } else if path.extension().and_then(|extension| extension.to_str()) == Some("md")
@@ -562,10 +602,10 @@ fn skill_source_signature(dir: &Path) -> Option<SkillSourceSignature> {
     })
 }
 
-fn cached_skill_scan(dir: &Path) -> SkillScan {
+fn cached_skill_scan_with_policy(dir: &Path, allow_top_level_dir_symlinks: bool) -> SkillScan {
     let cache_key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let Some(before) = skill_source_signature(dir) else {
-        return scan_skills_from(dir);
+    let Some(before) = skill_source_signature(dir, allow_top_level_dir_symlinks) else {
+        return scan_skills_from_with_policy(dir, allow_top_level_dir_symlinks);
     };
     if let Ok(mut cache) = skill_scan_cache().lock()
         && let Some(cached) = cache.get_mut(&cache_key)
@@ -578,8 +618,8 @@ fn cached_skill_scan(dir: &Path) -> SkillScan {
         return cached.scan.clone();
     }
 
-    let scan = scan_skills_from(dir);
-    let Some(after) = skill_source_signature(dir) else {
+    let scan = scan_skills_from_with_policy(dir, allow_top_level_dir_symlinks);
+    let Some(after) = skill_source_signature(dir, allow_top_level_dir_symlinks) else {
         return scan;
     };
     if before != after {
@@ -613,6 +653,10 @@ pub(crate) fn skill_scan_cache_hits(dir: &Path) -> Option<usize> {
 }
 
 fn scan_skills_from(dir: &Path) -> SkillScan {
+    scan_skills_from_with_policy(dir, false)
+}
+
+fn scan_skills_from_with_policy(dir: &Path, allow_top_level_dir_symlinks: bool) -> SkillScan {
     let mut scan = SkillScan::default();
     let mut entries = match confined_read_dir(dir, Path::new("")) {
         Ok(entries) => entries,
@@ -623,21 +667,35 @@ fn scan_skills_from(dir: &Path) -> SkillScan {
     scan.capped_entries = entries.len().saturating_sub(MAX_SKILLS_PER_DIR);
     for entry in entries.into_iter().take(MAX_SKILLS_PER_DIR) {
         let path = PathBuf::from(&entry.name);
-        let (md_path, fallback_name) = if entry.is_dir {
+        let symlinked_dir = (!entry.is_dir && allow_top_level_dir_symlinks)
+            .then(|| resolve_user_symlink_skill_dir(dir, &entry.name))
+            .flatten();
+        let (read_root, md_path, fallback_name, skill_base_dir) = if let Some(target_dir) =
+            symlinked_dir
+        {
             (
+                target_dir.clone(),
+                PathBuf::from("SKILL.md"),
+                entry.name.to_string_lossy().to_string(),
+                Some(target_dir),
+            )
+        } else if entry.is_dir {
+            (
+                dir.to_path_buf(),
                 path.join("SKILL.md"),
                 entry.name.to_string_lossy().to_string(),
+                Some(dir.join(&path)),
             )
         } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             if stem.eq_ignore_ascii_case("readme") {
                 continue;
             }
-            (path.clone(), stem.to_string())
+            (dir.to_path_buf(), path.clone(), stem.to_string(), None)
         } else {
             continue;
         };
-        let bytes = match confined_read_limited(dir, &md_path, MAX_SKILL_FILE_BYTES) {
+        let bytes = match confined_read_limited(&read_root, &md_path, MAX_SKILL_FILE_BYTES) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => {
                 scan.reject(&entry.name, "file exceeds 256 KiB");
@@ -656,9 +714,7 @@ fn scan_skills_from(dir: &Path) -> SkillScan {
             }
         };
         let mut skill = parse_skill(&text, &fallback_name);
-        if entry.is_dir {
-            skill.base_dir = Some(dir.join(&path));
-        }
+        skill.base_dir = skill_base_dir;
         if safe_skill_name(&skill.name) {
             scan.skills.push(skill);
         } else {
@@ -955,5 +1011,56 @@ impl Tool for SkillTool {
                 names.join(", ")
             }
         ))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod symlink_skill_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn user_skill_root_loads_single_hop_symlinked_skill_dirs_but_workspace_root_rejects() {
+        let base = std::env::temp_dir().join(format!(
+            "angelx-skill-symlink-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let user_root = base.join("user-skills");
+        let external_pkg = base.join("external-repo").join("linked-skill");
+        let outside = base.join("outside-secret");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::create_dir_all(external_pkg.join("references")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        std::fs::write(
+            external_pkg.join("SKILL.md"),
+            "---\nname: linked-skill\ndescription: A symlinked user skill\n---\n\nFollow linked instructions.\n",
+        )
+        .unwrap();
+        std::fs::write(external_pkg.join("references/guide.md"), "guide\n").unwrap();
+        std::fs::write(outside.join("secret.md"), "secret\n").unwrap();
+        // Nested symlink inside the target pointing outside must stay excluded.
+        symlink(outside.join("secret.md"), external_pkg.join("references/escape.md")).unwrap();
+        // Top-level symlink inside user_root -> external_pkg.
+        symlink(&external_pkg, user_root.join("linked-skill")).unwrap();
+
+        // Untrusted / default policy does NOT follow top-level symlinks.
+        let strict = scan_skills_from_with_policy(&user_root, false);
+        assert!(strict.skills.is_empty());
+
+        // Absolute user-owned skill root loads the top-level symlinked skill directory.
+        let allowed = scan_skills_from_with_policy(&user_root, true);
+        assert_eq!(allowed.skills.len(), 1);
+        assert_eq!(allowed.skills[0].name, "linked-skill");
+        let base_dir = allowed.skills[0]
+            .base_dir
+            .as_ref()
+            .expect("base_dir populated");
+        let supporting = supporting_skill_paths(base_dir);
+        assert!(supporting.iter().any(|p| p == Path::new("references/guide.md")));
+        assert!(!supporting.iter().any(|p| p == Path::new("references/escape.md")));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

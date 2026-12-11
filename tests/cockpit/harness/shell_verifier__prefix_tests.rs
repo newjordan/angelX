@@ -73,6 +73,10 @@ fn shell_verifier_cd_and_env_prefixes_execute_and_reach_ledger() {
         "env npm test",
         "TEST_MODE=one TEST_MODE=two npm test",
         "cd . && npm test",
+        "cd . && npm test | tail",
+        "cd . && npm test 2>&1",
+        "cd . && npm test 2>&1 | tail -20",
+        "cd . && npm test 2>&1 | tail -n 20",
     ] {
         for tool in ["shell", "proc_run"] {
             assert!(
@@ -84,9 +88,11 @@ fn shell_verifier_cd_and_env_prefixes_execute_and_reach_ledger() {
     for command in [
         "cd .. && npm test",
         "cd 'suite space' && cd .. && npm test",
-        "cd . && npm test | tail",
+        "cd . && npm test | tee log",
         "cd . && npm test; echo ok",
-        "cd . && npm test 2>&1",
+        "cd . && npm test > log 2>&1",
+        "cd . && npm test &",
+        "cd . && npm test 2>&1 | grep passed",
         "cd . && npm test || true",
         "cd . && npm test && echo ok",
         "cd missing && npm test",

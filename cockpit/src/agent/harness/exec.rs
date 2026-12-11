@@ -15,6 +15,8 @@ pub(crate) use delegate_activity::{
     DelegateSnapshot, observe_delegate_turn, owned_delegate_snapshot,
 };
 pub(crate) use handoff::{Handoff, tool_handoff_after, with_handoff};
+#[cfg(test)]
+pub(crate) use handoff::{TASK_HANDOFF_SECS, handoff_limit, should_defer_active_handoff};
 pub(crate) use release::{
     Release, clear_release, release_pending, request_release, take_watchdog_release,
 };
@@ -1205,7 +1207,16 @@ fn output_timed_inner(
         let mut watchdog_stop = release.is_some() && !force_handoff;
         if let (Some(spec), Some(tap), Some(wall)) =
             (handoff_spec.as_ref(), tap.as_ref(), wall_started)
-            && (wall.elapsed() >= spec.after || force_handoff)
+            && (force_handoff
+                || (wall.elapsed() >= spec.after
+                    && !handoff::should_defer_active_handoff(
+                        spec.after,
+                        force_handoff,
+                        stamp != u64::MAX,
+                        silent,
+                        wait_started.elapsed(),
+                        deadline,
+                    )))
         {
             let owner = cancel.map_or(0, |c| c as *const _ as usize);
             let stamp = last_output_ms.load(Ordering::Acquire);

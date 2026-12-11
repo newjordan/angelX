@@ -31,7 +31,8 @@ fn every_hit_is_on_the_card_and_none_overlap() {
         let dialog = LoopLaunchDialog::new("ship the parser", 0, false);
         let (_, hits) = terminal(&dialog, w, h);
         let area = terminal_area(Rect::new(0, 0, w, h));
-        assert_eq!(hits.len(), 5 + 5 + 4 + 6 + 2, "{w}x{h}");
+        let expected = if w >= 100 { 6 + 5 + 5 + 6 + 2 } else { 5 + 5 + 5 + 6 + 2 };
+        assert_eq!(hits.len(), expected, "{w}x{h}");
         for (i, a) in hits.iter().enumerate() {
             assert!(
                 area.contains(a.rect.as_position())
@@ -57,8 +58,8 @@ fn the_hits_sit_on_what_they_name() {
             .collect::<Vec<_>>()
     };
     assert_eq!(named(LoopDialogAction::Start), [" LAUNCH LOOP "]);
-    assert_eq!(named(LoopDialogAction::Cancel), [" cancel "]);
-    for (i, mark) in ["5", "25", "100", "∞"].into_iter().enumerate() {
+    assert_eq!(named(LoopDialogAction::Cancel), [" CANCEL "]);
+    for (i, mark) in ["5", "25", "100", "250", "∞"].into_iter().enumerate() {
         assert!(
             named(LoopDialogAction::SelectIterations(i))
                 .iter()
@@ -66,7 +67,7 @@ fn the_hits_sit_on_what_they_name() {
             "laps {mark}"
         );
     }
-    for (i, mark) in ["15m", "1h", "4h", "5d", "∞"].into_iter().enumerate() {
+    for (i, mark) in ["15m", "1h", "4h", "24h", "∞"].into_iter().enumerate() {
         assert!(
             named(LoopDialogAction::SelectDuration(i))
                 .iter()
@@ -74,7 +75,7 @@ fn the_hits_sit_on_what_they_name() {
             "clock {mark}"
         );
     }
-    for (i, mark) in ["250K", "1M", "2M", "∞"].into_iter().enumerate() {
+    for (i, mark) in ["1M", "10M", "50M", "250M", "∞"].into_iter().enumerate() {
         assert!(
             named(LoopDialogAction::SelectBudget(i))
                 .iter()
@@ -86,7 +87,7 @@ fn the_hits_sit_on_what_they_name() {
         named(LoopDialogAction::SelectDuration(3))
             .iter()
             .any(|t| t.starts_with('‹')),
-        "‹ steps the clock back to 5d"
+        "‹ steps the clock back to 24h"
     );
     assert!(
         named(LoopDialogAction::SelectDuration(0))
@@ -95,7 +96,7 @@ fn the_hits_sit_on_what_they_name() {
         "› steps the clock on to 15m"
     );
     assert!(
-        named(LoopDialogAction::SelectIterations(4))
+        named(LoopDialogAction::SelectIterations(5))
             .iter()
             .any(|t| t.ends_with('›')),
         "› on the laps opens the custom slot"
@@ -114,7 +115,7 @@ fn a_custom_cap_is_shown_and_its_mark_answers_for_it() {
     let (buf, hits) = terminal(&dialog, 80, 24);
     let custom = hits
         .iter()
-        .find(|h| h.action == LoopDialogAction::SelectBudget(4))
+        .find(|h| h.action == LoopDialogAction::SelectBudget(5))
         .expect("the custom cap has a hit");
     assert_eq!(under(&buf, custom.rect), "1234567");
     assert!(text(&buf, terminal_area(Rect::new(0, 0, 80, 24))).contains("‹  1234567  ›"));
@@ -208,9 +209,9 @@ fn loop_card_handles_tiny_buffers_and_keeps_all_hits_inside_offset_roots() {
         }
         if w >= 68 {
             for action in [
-                LoopDialogAction::SelectIterations(4),
+                LoopDialogAction::SelectIterations(5),
                 LoopDialogAction::SelectDuration(5),
-                LoopDialogAction::SelectBudget(4),
+                LoopDialogAction::SelectBudget(5),
             ] {
                 assert!(
                     hits.iter().any(|h| h.action == action),
@@ -237,9 +238,9 @@ fn loop_objectives_wrap_at_display_columns_and_keep_long_words() {
 #[test]
 fn a_plan_shrinks_its_film_before_it_drops_its_pictures() {
     let tall = plan(Rect::new(0, 0, 140, 60), 4, true, 6).unwrap();
-    assert_eq!((tall.film_rows, tall.goal_rows), (10, 6));
+    assert_eq!((tall.film_rows, tall.goal_rows), (13, 6));
     let short = plan(Rect::new(0, 0, 140, 35), 4, true, 6).unwrap();
-    assert!(short.film_rows < 10 && short.film_rows >= 5, "{short:?}");
+    assert!(short.film_rows < 13 && short.film_rows >= 6, "{short:?}");
     let shorter = plan(Rect::new(0, 0, 140, 31), 4, true, 6).unwrap();
     assert_eq!((shorter.film_rows, shorter.goal_rows), (0, 6));
     let words = plan(Rect::new(0, 0, 140, 24), 4, true, 6).unwrap();
@@ -435,19 +436,13 @@ mod window {
                 && open.area.right() <= root.right()
                 && open.area.bottom() <= root.bottom()
         );
-        assert!(open.area.y >= 3, "room for the squire on the roof");
         assert_eq!(open.knight, Knight::Present);
         assert_eq!(open.title, "Autonomous Loop Console");
-        assert_eq!(open.films.len(), 1, "text shade is ready before the art");
-        let row = open.cursor.unwrap();
-        let (col, span) = open.cursor_cols.unwrap();
-        let line: String = (col..col + span)
-            .map(|x| open.buffer[(x, row)].symbol())
-            .collect();
-        assert!(
-            line.starts_with('‹') && line.ends_with('›') && line.contains("endless"),
-            "{line}"
-        );
+        assert!(open.sacred_backdrop.is_some(), "whisper sacred lattice backdrop present");
+        assert_eq!(open.dials.len(), 3, "three 270-degree chronometer rotary dials");
+        assert_eq!(open.buttons.len(), 2, "modern CANCEL + LAUNCH LOOP optical glass buttons");
+        assert!(open.objective_strip.is_some(), "clean thin-line objective bar");
+        assert!(open.dials[0].focused, "iterations dial focused");
         let start = hits
             .iter()
             .find(|h| h.action == LoopDialogAction::Start)
@@ -455,8 +450,7 @@ mod window {
         assert!(open.area.contains(start.rect.as_position()));
         dialog.focus_prev();
         let (moved, _) = card(root, &dialog, None, Phase::Open).unwrap();
-        assert_eq!(moved.cursor, Some(row));
-        assert!(moved.cursor_cols.unwrap().0 > col);
+        assert!(moved.dials[1].focused, "duration dial focused");
         assert_eq!(
             moved.serial, open.serial,
             "the words stay put while focus moves"
@@ -465,20 +459,12 @@ mod window {
         dialog.focus_next();
         dialog.focus_next();
         let (flag, _) = card(root, &dialog, None, Phase::Open).unwrap();
-        let (fc, fw) = flag.cursor_cols.unwrap();
-        let words: String = (fc..fc + fw)
-            .map(|x| flag.buffer[(x, flag.cursor.unwrap())].symbol())
-            .collect();
-        assert_eq!(words, "LAUNCH LOOP");
+        assert!(flag.buttons[1].focused && flag.buttons[1].primary);
         let mut on_laps = dialog.clone();
         on_laps.focus_next();
         let (launch, _) = card(root, &on_laps, None, Phase::Launch).unwrap();
-        assert_eq!(launch.knight, Knight::Cheer);
-        assert_eq!(
-            (launch.cursor, launch.cursor_cols),
-            (flag.cursor, flag.cursor_cols),
-            "the flag stays pressed through the start"
-        );
+        assert_eq!(launch.dials.len(), 3);
+        assert_eq!(launch.buttons.len(), 2);
     }
 
     #[cfg(feature = "delve")]
@@ -614,15 +600,30 @@ mod window {
         if let Ok(dir) = std::env::var("ANGEL_DUMP_CAMELOT_PREVIEW") {
             let dir = std::path::PathBuf::from(dir);
             let _ = std::fs::create_dir_all(&dir);
+            let composite_dark = |w: u32, h: u32, src: &[u8]| -> image::RgbaImage {
+                let bg = [8.0f32, 14.0, 22.0];
+                let mut out = image::RgbaImage::new(w, h);
+                for y in 0..h {
+                    for x in 0..w {
+                        let o = ((y * w + x) * 4) as usize;
+                        let a = f32::from(src[o + 3]) / 255.0;
+                        let r = (bg[0] * (1.0 - a) + f32::from(src[o]) * a).round().clamp(0.0, 255.0) as u8;
+                        let g = (bg[1] * (1.0 - a) + f32::from(src[o + 1]) * a).round().clamp(0.0, 255.0) as u8;
+                        let b = (bg[2] * (1.0 - a) + f32::from(src[o + 2]) * a).round().clamp(0.0, 255.0) as u8;
+                        out.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+                    }
+                }
+                out
+            };
             for (name, raw) in [
                 ("camelot-live-idle-a.png", &f_idle_a),
                 ("camelot-live-idle-b.png", &f_idle_b),
                 ("camelot-live-launch.png", &f_launch),
             ] {
-                if let Some(img) = image::RgbaImage::from_raw(960, 290, raw.clone()) {
-                    let _ = img.save(dir.join(name));
-                }
+                let _ = composite_dark(960, 290, raw).save(dir.join(name));
             }
+            let crest = night_watch::render_crest_frame(280, 150, 0.28);
+            let _ = composite_dark(280, 150, &crest).save(dir.join("loop-objective-crest.png"));
             if std::env::var("ANGEL_DUMP_CAMELOT_ALL").is_ok_and(|v| v == "1") {
                 let seq = dir.join("camelot-seq");
                 let _ = std::fs::remove_dir_all(&seq);

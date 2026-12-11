@@ -242,16 +242,21 @@ current OSV result.
 ## Prebuilt packages
 
 `install.sh` installs angelX without Rust or a compiler. Each GitHub release
-carries one package per platform (`angelX-linux-x86_64.tar.gz`,
+carries one lean core package per platform (`angelX-linux-x86_64.tar.gz`,
 `angelX-linux-arm64.tar.gz`, `angelX-macos-arm64.tar.gz`), a copy of
-`install.sh`, and `SHA256SUMS`. A package is the source release above,
-unpacked, with `angel` and `angel-sandbox` in `cockpit/target/release/` and a
-`PREBUILT.json` that names the source archive, its manifest and the binary
+`install.sh`, and `SHA256SUMS`. Each core package contains only Glass (`bin/glass`),
+the coding CLI (`cockpit/target/release/angel` built with `--features glass`, no
+Delve and no video decoding), `angel-sandbox`, the minimal runtime helpers/assets,
+and `PREBUILT.json` naming the source archive, its manifest and the binary
 digests. `bin/angelX` sees `PREBUILT.json` and runs the shipped binaries.
-They carry angelX's own window (`--features glass`, no video decoding), and
-`PREBUILT.json` says so with `"glass": true`. On a desktop the launcher opens
-the window only for a package that says so; an older one stays in the
-terminal it was typed in.
+`"glass": true` enables angelX's own window on a desktop; `"delve": false` marks
+that the Delve game is shipped separately as a cartridge.
+
+The Delve game (dungeon, kingdom overworld, `angel-delve`, `angel-delve-system`,
+and game assets) is built and packaged separately as
+`angelX-delve-<platform>.tar.gz` (`docs/examples/cartridges/delve`) and installed
+into `~/.angelX/cartridges/delve` on demand (`angelX plugin install delve` or
+`ANGELX_WITH_DELVE=1 install.sh`).
 
 The binaries are built from the release commit and carry the manifest's source
 and resource identities, so `angel --build-info --json` names the source
@@ -260,15 +265,19 @@ release they came from:
 ```bash
 npm run release:evidence -- --out /path/rel
 M=/path/rel/angelX-source-<version>-<commit>.manifest.json
-# Linux x86_64 host with zig and cargo-zigbuild on PATH (links against glibc 2.31):
+# Lean core (Glass + code CLI) — Linux x86_64 host with zig and cargo-zigbuild on PATH:
 RUSTY_V8_ARCHIVE=/path/librusty_v8_release_x86_64-unknown-linux-gnu.a \
   scripts/release/build-prebuilt.sh "$M" linux-x86_64 /path/rel/bin/linux-x86_64
 RUSTY_V8_ARCHIVE=/path/librusty_v8_release_aarch64-unknown-linux-gnu.a \
   scripts/release/build-prebuilt.sh "$M" linux-arm64 /path/rel/bin/linux-arm64
 # Apple-silicon Mac with the same commit checked out:
 scripts/release/build-prebuilt.sh "$M" macos-arm64 /path/rel/bin/macos-arm64
+# Separate Delve game cartridge (optional per platform):
+RUSTY_V8_ARCHIVE=/path/librusty_v8_release_x86_64-unknown-linux-gnu.a \
+  scripts/release/build-delve-cartridge.sh "$M" linux-x86_64 /path/rel/delve-bin/linux-x86_64
 # Back on Linux, once per target:
 scripts/release/package-prebuilt.sh "$M" /path/rel/bin/<target> /path/rel/dist
+scripts/release/package-delve-cartridge.sh "$M" /path/rel/delve-bin/<target> /path/rel/dist
 gh release upload v<version> /path/rel/dist/* --repo newjordan/angelX
 ```
 

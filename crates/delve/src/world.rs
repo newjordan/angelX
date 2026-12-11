@@ -14,6 +14,7 @@ pub mod routing;
 pub mod materials;
 pub mod wild;
 pub mod biome;
+pub mod bloom;
 pub mod roads;
 pub mod signs;
 pub mod finds;

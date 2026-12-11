@@ -15,6 +15,7 @@ pub(crate) enum Overlay {
     Approval,
     Setup,
     BrowserPicker,
+    Settings,
     LoopDialog,
     AgentMenu,
     MoaDeck,
@@ -27,6 +28,7 @@ impl Overlay {
             Self::Approval => "approval",
             Self::Setup => "setup",
             Self::BrowserPicker => "browser_picker",
+            Self::Settings => "settings",
             Self::LoopDialog => "loop_dialog",
             Self::AgentMenu => "agent_menu",
             Self::MoaDeck => "moa_deck",
@@ -46,6 +48,8 @@ impl App {
             Overlay::Setup
         } else if self.browser_picker.is_some() {
             Overlay::BrowserPicker
+        } else if self.settings_menu.is_some() {
+            Overlay::Settings
         } else if self.loop_dialog.is_some() {
             Overlay::LoopDialog
         } else if self.agent_menu.is_some() {

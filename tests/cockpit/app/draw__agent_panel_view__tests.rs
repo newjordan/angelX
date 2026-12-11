@@ -176,9 +176,12 @@ fn blocked_approval_owns_the_bay_caption_and_sampler_precedence() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
+    // Concept E + J: frameless Agent Bay expresses blocked approval via Tension
+    // Fantasia waveform in the left gutter (Braille) without boxy caption chrome.
     assert!(
-        rendered.contains("Approval needed"),
-        "blocked caption missing: {rendered}"
+        app.fantasia_gutter_area.is_some()
+            && rendered.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
+        "blocked approval should drive the vertical Fantasia Tension waveform: {rendered}"
     );
 }
 
@@ -213,8 +216,9 @@ fn active_tool_updates_bay_title_and_renders_computer_subsystem_radar() {
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(
-        rendered.contains("Browsing"),
-        "active browser tool should title the bay 'Browsing': {rendered}"
+        app.fantasia_gutter_area.is_some()
+            && rendered.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
+        "active browser tool should render the vertical Fantasia Reading wave: {rendered}"
     );
     assert!(
         !rendered.contains("◉ NET") && !rendered.contains("READ"),
@@ -488,8 +492,8 @@ fn comp_mode_skips_side_column_kitty_compose_without_slowing_default() {
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(
-        lean_text.contains("agent"),
-        "comp-mode keeps bay chrome\n{lean_text}"
+        app.fantasia_gutter_area.is_some() && lean_text.contains("◈"),
+        "comp-mode keeps frameless Fantasia bay and route button\n{lean_text}"
     );
     assert!(
         !lean_text.contains("Round Table") && !lean_text.contains("the council gathers"),

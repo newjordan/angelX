@@ -109,13 +109,14 @@ pub fn shipped_prepared() -> std::io::Result<Option<angel_serve::http::PreparedA
     #[cfg(test)]
     assert!(crate::tests::capacity_held(), "a test that admits a browser generation holds `tests::browser_capacity()`");
     crate::lend_source_tree();
+    let delve = crate::delve_root();
     let resource = std::env::var_os("ANGEL_RESOURCE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     let exe = std::env::current_exe().ok();
     let source = angel_live::host::runtime_paths::source_cockpit_dir().map(Path::to_path_buf);
     let identity = angel_live::host::runtime_paths::bundle_identity();
     angel_serve::http::PreparedAssets::start_static(move |cancel| {
         let root = angel_live::host::runtime_paths::resolve_root(resource.clone(), exe.as_deref(), source.as_deref(), identity);
-        let roots: Vec<_> = resource.into_iter().chain(source.and_then(|p| p.parent().map(Path::to_path_buf))).chain(Some(root)).collect();
+        let roots: Vec<_> = delve.into_iter().chain(resource).chain(source.and_then(|p| p.parent().map(Path::to_path_buf))).chain(Some(root)).collect();
         capture(&roots, cancel)
     }, PREPARED_FILES).map(Some)
 }

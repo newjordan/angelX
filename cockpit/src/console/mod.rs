@@ -4,6 +4,7 @@ pub(crate) mod drive;
 pub(crate) mod feed;
 pub(crate) mod glass;
 pub(crate) mod loop_art;
+pub(crate) mod mini_stage;
 pub(crate) mod stage;
 pub(crate) mod viewer;
 
@@ -12,7 +13,7 @@ use ratatui::crossterm::event::KeyEvent;
 use std::time::Instant;
 
 pub(crate) const NO_REALM: &str =
-    "This console holds no Delve. /game lists the cartridges in the slot.";
+    "This console holds no Delve cartridge. Install it with `angelX plugin install delve` (or `/plugins install delve`). /game lists the cartridges in the slot.";
 
 pub(crate) struct Site {
     pub(crate) id: String,
@@ -38,6 +39,7 @@ impl World {
 #[derive(Default)]
 pub(crate) struct Shelf {
     pub(crate) world: World,
+    pub(crate) stage: mini_stage::MiniStage,
 }
 
 impl RealmHost for Shelf {
@@ -81,7 +83,9 @@ impl RealmHost for Shelf {
 
     fn go_in(&mut self, _cx: &mut dyn HostCx) {}
 
-    fn tick(&mut self, _cx: &mut dyn HostCx) {}
+    fn tick(&mut self, _cx: &mut dyn HostCx) {
+        self.stage.advance_ticks(1);
+    }
 
     fn steer_walk(&mut self, _cx: &mut dyn HostCx) {}
 
@@ -100,7 +104,7 @@ impl RealmHost for Shelf {
     }
 
     fn wants_fast_tick(&self, _facts: &Facts) -> bool {
-        false
+        self.stage.wants_fast_tick()
     }
 
     fn step_due(&self, _facts: &Facts) -> Option<Instant> {
@@ -111,13 +115,23 @@ impl RealmHost for Shelf {
         false
     }
 
-    fn note_call(&mut self, _id: &str, _name: &str, _args: &str) {}
+    fn note_call(&mut self, id: &str, name: &str, args: &str) {
+        self.stage.note_call(id, name, args);
+    }
 
-    fn note_result(&mut self, _id: &str, _clean: bool) {}
+    fn note_result(&mut self, id: &str, clean: bool) {
+        self.stage.note_result(id, None, clean);
+    }
 
-    fn note_loop(&mut self, _iteration: usize) {}
+    fn note_loop(&mut self, iteration: usize) {
+        self.stage.note_loop_iteration(iteration);
+    }
 
-    fn note_turn(&mut self, _cache: u64, _fresh: u64, _secs: u64) {}
+    fn note_turn(&mut self, cache: u64, fresh: u64, _secs: u64) {
+        self.stage.note_turn_usage(cache, fresh);
+    }
 
-    fn note_end(&mut self, _cx: &mut dyn HostCx, _ok: bool) {}
+    fn note_end(&mut self, _cx: &mut dyn HostCx, ok: bool) {
+        self.stage.note_turn_ended(ok);
+    }
 }

@@ -124,11 +124,13 @@ impl RepoSet {
 }
 
 fn repo_snapshot() -> Result<crate::platform::worker_snapshot::Snapshot, String> {
-    crate::platform::worker_snapshot::Snapshot::capture(
+    const EMBEDDED_ENTRY: &[u8] = include_bytes!("../../../scripts/runtime/repo-search.mjs");
+    const EMBEDDED_LIB: &[u8] = include_bytes!("../../../lib/repo-search/rules.mjs");
+    crate::platform::worker_snapshot::Snapshot::capture_or_embedded(
         &crate::platform::runtime_paths::root(),
         &[
-            "scripts/runtime/repo-search.mjs",
-            "lib/repo-search/rules.mjs",
+            ("scripts/runtime/repo-search.mjs", EMBEDDED_ENTRY),
+            ("lib/repo-search/rules.mjs", EMBEDDED_LIB),
         ],
         "repository",
     )

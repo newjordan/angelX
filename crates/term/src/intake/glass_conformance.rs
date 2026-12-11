@@ -206,6 +206,15 @@ fn every_kind_is_reached() {
             angel_glass::LayerKind::Particles(_) => "particles",
             angel_glass::LayerKind::Primitive { .. } => "prim",
             angel_glass::LayerKind::Stroke(_) => "stroke",
+            angel_glass::LayerKind::FrostSlab { .. } => "frost_slab",
+            angel_glass::LayerKind::GlassBar { .. } => "glass_bar",
+            angel_glass::LayerKind::FantasiaLine { .. } => "fantasia_line",
+            angel_glass::LayerKind::GlassTrace { .. } => "glass_trace",
+            angel_glass::LayerKind::DotmaxRail { .. } => "dotmax_rail",
+            angel_glass::LayerKind::LoopBloom { .. } => "loop_bloom",
+            angel_glass::LayerKind::SacredLattice { .. } => "sacred_lattice",
+            angel_glass::LayerKind::ChronoArc { .. } => "chrono_arc",
+            angel_glass::LayerKind::NotchedFrame { .. } => "notched_frame",
         })
         .collect();
     assert_eq!(kinds, vec!["solid", "glow", "particles", "prim", "picture", "part"]);

@@ -88,7 +88,9 @@ fn command(raw: &str, root: &Path, nested: bool) -> Result<Route, String> {
     if let Some((prefix, rest)) = inner.split_once("&&") {
         if nested
             || prefix.contains(['$', '`', '|', '&', ';', '<', '>', '\n', '\r'])
-            || rest.contains(['$', '`', '|', '&', ';', '<', '>', '\n', '\r'])
+            || rest.contains(['$', '`', ';', '<', '\n', '\r'])
+            || rest.contains("&&")
+            || rest.contains("||")
         {
             return Err(
                 "cd prefix requires one cd and one && without other shell operators".into(),

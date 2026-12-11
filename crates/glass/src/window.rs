@@ -568,15 +568,20 @@ impl Stats {
 
 impl<T: Send + 'static> Glass<T> {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        let attributes = Window::default_attributes()
+        let mut attributes = Window::default_attributes()
             .with_title(self.options.title.clone())
             .with_transparent(true);
         #[cfg(all(unix, not(target_os = "macos")))]
-        let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-            attributes,
-            self.options.app_id.clone(),
-            self.options.app_id.clone(),
-        );
+        {
+            if !std::env::var("ANGEL_GLASS_DECORATIONS").is_ok_and(|v| v == "1") {
+                attributes = attributes.with_decorations(false);
+            }
+            attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+                attributes,
+                self.options.app_id.clone(),
+                self.options.app_id.clone(),
+            );
+        }
         let window = Arc::new(
             event_loop
                 .create_window(attributes)

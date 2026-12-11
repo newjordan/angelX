@@ -73,6 +73,7 @@ use std::time::{Duration, Instant};
 
 mod brief;
 mod evidence;
+pub(crate) use evidence::loop_binary_identity;
 mod recovery;
 #[cfg(test)]
 #[path = "../../../tests/cockpit/loop_ctl/recovery_tests.rs"]
@@ -86,7 +87,10 @@ use evidence::{
 // Source cartridges' roundtrip checks use the stable loop accounting surface.
 #[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use evidence::{apply_reply, reconcile_submission_results};
+pub(crate) use evidence::{
+    apply_reply, observe_workspace_change as observe_workspace_change_for_test,
+    reconcile_submission_results,
+};
 pub(crate) use recovery::ExperimentPending;
 mod watchdog;
 pub(crate) use watchdog::LoopWatch;
@@ -101,6 +105,13 @@ const DEFAULT_LOOP_FIRST_CANDIDATE_ITERS: usize = 3;
 /// Podrace: iterations after the first measured candidate before a missing
 /// submission is overdue; twice this reinforces the next-action directive.
 const DEFAULT_LOOP_FIRST_SUBMISSION_ITERS: usize = 4;
+/// Podrace: wall-clock seconds since loop start or the last live submission
+/// before a missing submission is overdue even when `measured_candidates == 0`
+/// (remote-scored or cross-host tracks where local `run` never fires; `0` = off).
+const DEFAULT_LOOP_SUBMISSION_SLA_SECS: u64 = 2_700;
+/// Podrace: completed `submit --dry-run` invocations without a live submission
+/// before firing an immediate submit-or-abandon directive (`0` = off).
+const DEFAULT_LOOP_DRY_RUN_LIMIT: usize = 2;
 /// Most recent findings / directions injected into an iteration prompt. The
 /// full lists persist and the dedup ledger spans the whole run; only the
 /// prompt is windowed, so an endless run's per-iteration cost stays flat
@@ -409,6 +420,21 @@ pub struct LoopState {
     /// while there are newer measured candidates than this.
     #[serde(default)]
     pub measured_at_submission: usize,
+    /// Podrace wall-clock submission SLA (seconds since loop start or last live
+    /// submission; `0` = off). Arms even when `measured_candidates == 0` so
+    /// remote-scored or cross-host tracks cannot spin for hours without shipping.
+    #[serde(default)]
+    pub submission_sla_secs: u64,
+    /// Podrace ceiling on repeated `submit --dry-run` runs without a live
+    /// submission (`0` = off).
+    #[serde(default)]
+    pub dry_run_limit: usize,
+    /// Epoch ms of loop start or the most recent live submission receipt.
+    #[serde(default)]
+    pub last_submission_ms: u64,
+    /// Completed `submit --dry-run` invocations since the last live submission.
+    #[serde(default)]
+    pub dry_runs_since_submission: usize,
     /// Every stamped `<board> submit --model grok-4.6 --harness angelX` (accepted, refused, or rejected).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub submissions_log: Vec<SubmissionLogRow>,
@@ -516,6 +542,9 @@ pub struct LoopState {
     pub tool_calls_total: usize,
     #[serde(default)]
     pub tool_errors_total: usize,
+    /// Persistent behavioral reward & momentum telemetry across turns/iterations.
+    #[serde(default)]
+    pub momentum: crate::agent::harness::MomentumSnapshot,
     /// Canonical costly-action keys retained across iterations. This catches an
     /// identical benchmark/submit disguised by a new output filename.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -718,6 +747,11 @@ impl LoopState {
                 "ANGEL_LOOP_FIRST_SUBMISSION_ITERS",
                 DEFAULT_LOOP_FIRST_SUBMISSION_ITERS,
             ),
+            submission_sla_secs: env_u64(
+                "ANGEL_LOOP_SUBMISSION_SLA_SECS",
+                DEFAULT_LOOP_SUBMISSION_SLA_SECS,
+            ),
+            dry_run_limit: env_usize("ANGEL_LOOP_DRY_RUN_LIMIT", DEFAULT_LOOP_DRY_RUN_LIMIT),
             ..Default::default()
         }
     }
@@ -1495,7 +1529,7 @@ impl crate::App {
         st.last_workspace_fingerprint = st
             .workspace
             .as_deref()
-            .and_then(crate::agent::harness::workspace_fingerprint);
+            .and_then(crate::agent::harness::workspace_activity_fingerprint);
         st.task = task.clone();
         st.interval_secs = interval;
         st.deli = deli;
@@ -1517,8 +1551,10 @@ impl crate::App {
             .as_ref()
             .and_then(|g| g.accept_cmd.clone())
             .filter(|c| !c.trim().is_empty());
-        st.started_ms = now_ms();
-        st.updated_ms = now_ms();
+        let started = now_ms();
+        st.started_ms = started;
+        st.updated_ms = started;
+        st.last_submission_ms = started;
         st.binary = Some(evidence::loop_binary_identity());
         st.tokens = LoopTokenSplit::default();
         st.wake_at = Some(Instant::now());
@@ -1961,17 +1997,33 @@ impl crate::App {
                 ou_checkpoints::BLOCKED.cells()
             ));
         }
-        // Submission-overdue: measured candidates exist, nothing has reached
-        // the board. Rides right behind the blocker; research is not an
-        // acceptable outcome for this iteration.
+        // Submission-overdue: measured candidates exist, wall-clock SLA expired,
+        // or repeated `--dry-run` calls occurred with no live submission.
+        // Rides right behind the blocker; research is not an acceptable outcome.
         if self.loop_submission_overdue() {
             let since = self.loop_iters_since_first_measurement().unwrap_or(0);
+            let elapsed_min = self
+                .loop_secs_since_last_submission()
+                .map(|secs| secs / 60)
+                .unwrap_or(0);
+            let dry_runs = self.loop_ctl.dry_runs_since_submission;
             prompt.push_str(&format!(
-                "\n\n{} measured={} submissions={} iterations_since_first_measurement={since}",
+                "\n\n{} measured={} submissions={} iterations_since_first_measurement={since} elapsed_min={elapsed_min} dry_runs_without_submit={dry_runs}",
                 ou_checkpoints::OVERDUE.cells(),
                 self.loop_ctl.measured_candidates,
                 self.loop_ctl.submissions
             ));
+            if self.loop_dry_run_stall() {
+                prompt.push_str(&format!(
+                    "\nRepeated submit --dry-run ({dry_runs}x) with 0 live submissions since the last submit: fire the live submit command on your best verified candidate NOW or abandon this cut for a higher-leverage structural change. Do not run another --dry-run without submitting."
+                ));
+            } else if self.loop_wall_submission_overdue()
+                && self.loop_ctl.measured_candidates <= self.loop_ctl.measured_at_submission
+            {
+                prompt.push_str(&format!(
+                    "\nWall-clock submission SLA reached ({elapsed_min}m without a live submission and 0 local board-verifier receipts): stop open-ended exploration — converge on the highest-probability path to a strict frontier win, and on remote-scored or constrained-memory tracks submit as soon as build, unit/static checks, and focused component parity prove a strict gain (do not submit ties or unverified drafts)."
+                ));
+            }
         }
         if f_skip > 0 || d_skip > 0 {
             prompt.push_str(&format!(
@@ -2060,6 +2112,51 @@ impl crate::App {
         if self.loop_ctl.podrace {
             prompt.push_str(&format!("\n\n{}", er_loop::PODRACE.cells()));
         }
+        if let Some(wheel) =
+            self.loop_search_wheel_directive(self.tools.current_workspace(), &task)
+        {
+            prompt.push_str(&format!("\n\n{wheel}"));
+            let m = &self.loop_ctl.momentum;
+            if m.xp > 0 || m.streak > 0 {
+                let bounties = if m.bounties.is_empty() {
+                    "none".to_string()
+                } else {
+                    m.bounties.join(", ")
+                };
+                prompt.push_str(&format!(
+                    "\n- Momentum: {} {} (streak {} · best {} · {} · {} XP · bounties: {bounties})",
+                    m.tier.glyph(),
+                    m.tier.label(),
+                    m.streak,
+                    m.best_streak,
+                    m.tier.multiplier_text(),
+                    m.xp,
+                ));
+            }
+        }
+        if self.loop_ctl.podrace || crate::drive::comp_mode::enabled() {
+            prompt.push_str(&format!(
+                "\n\n{}",
+                crate::agent::harness::competition_engineering_contract()
+            ));
+            let zero_edit_streak = self
+                .loop_ctl
+                .log
+                .iter()
+                .rev()
+                .take_while(|rec| {
+                    !rec.workspace_changed
+                        && rec.verified_outcome_actions == 0
+                        && rec.novel_outcome_actions == 0
+                })
+                .count();
+            if zero_edit_streak >= 2 {
+                prompt.push_str(&format!(
+                    "\n\n[PODRACE NO-EDIT BREAKER] Zero workspace edits, verified measurements, or novel build/check outcomes across the last {zero_edit_streak} consecutive iterations. \
+                     STOP running passive read-only audits right now: advance the candidate source/proof/model with a concrete edit and verify it against the target gate (do not run throwaway tie replays just to clear this check)."
+                ));
+            }
+        }
         // What ranks the learned entries below. The task is often a one-line
         // pointer to a brief, so recent hypotheses and findings carry the topic.
         let harness_query = std::iter::once(prompt.as_str())
@@ -2092,6 +2189,125 @@ impl crate::App {
             conversation.push(ChatMsg::harness(learned));
         }
         conversation
+    }
+
+    /// Build a live OpenRSI Search-Wheel strategy directive for podrace / `--comp`
+    /// runs from Labyrinth nodes plus the loop's own measured candidate & board
+    /// submission receipts, so the 3-stance wheel (`BIG_LEAP_ARCHITECT` ->
+    /// `PARETO_COMPOUNDER` -> `SOLO_REPLAY_FINISHER`), Pareto/lagging alerts,
+    /// orthogonal lane rotation, and 4-stage clean-slate recovery stay active
+    /// even when measurements come through plain shell verifiers.
+    pub(crate) fn loop_search_wheel_directive(
+        &self,
+        workspace: &Path,
+        task: &str,
+    ) -> Option<String> {
+        use crate::drive::labyrinth::search_wheel::{
+            EvalPoint, WheelConfig, WheelQuery, analyze_series, extract_eval_points,
+            parse_score_and_components, render_podrace_directive,
+        };
+        if !self.loop_ctl.podrace && !crate::drive::comp_mode::enabled() {
+            return None;
+        }
+        let mut points: Vec<EvalPoint> = Vec::new();
+        let mut direction = infer_task_direction(task);
+        let mut seen_ids = std::collections::HashSet::new();
+
+        if let Ok(Some(map)) = crate::drive::labyrinth::load(workspace) {
+            let root = crate::drive::labyrinth::task_root(task);
+            let (lab_points, lab_dir) = extract_eval_points(&map.nodes, Some(&root));
+            if !lab_points.is_empty() {
+                direction = lab_dir;
+                for pt in lab_points {
+                    seen_ids.insert(pt.id.clone());
+                    points.push(pt);
+                }
+            }
+        }
+
+        for (idx, row) in self.loop_ctl.measured_candidates_log.iter().enumerate() {
+            let (parsed_score, components) = row
+                .result
+                .as_deref()
+                .map(parse_score_and_components)
+                .unwrap_or_default();
+            let Some(score) = row.local_score.or(parsed_score).filter(|s| s.is_finite()) else {
+                continue;
+            };
+            let id = format!("m{}-iter{}", idx + 1, row.iteration);
+            if seen_ids.insert(id.clone()) {
+                points.push(EvalPoint {
+                    id,
+                    score,
+                    components,
+                    idea: row.verifier.command.clone(),
+                    evidence_sha256: (!row.verifier.sha256.is_empty())
+                        .then(|| row.verifier.sha256.clone()),
+                    elapsed_ms: row.elapsed_ms,
+                    passed: true,
+                });
+            }
+        }
+
+        for sub in &self.loop_ctl.submission_results {
+            let score = sub
+                .official_score
+                .as_deref()
+                .and_then(|s| s.replace(',', "").parse::<f64>().ok())
+                .filter(|s| s.is_finite());
+            let Some(score) = score else {
+                continue;
+            };
+            let id = format!("sub-{}", sub.submission_id);
+            let passed = !matches!(
+                sub.status.to_ascii_lowercase().as_str(),
+                "rejected" | "failed" | "error" | "invalid"
+            );
+            if seen_ids.insert(id.clone()) {
+                points.push(EvalPoint {
+                    id,
+                    score,
+                    components: std::collections::BTreeMap::new(),
+                    idea: format!("submission {} ({})", sub.submission_id, sub.status),
+                    evidence_sha256: None,
+                    elapsed_ms: None,
+                    passed,
+                });
+            }
+        }
+
+        let elapsed_secs = if self.loop_ctl.started_ms > 0 {
+            (now_ms().saturating_sub(self.loop_ctl.started_ms) as f64) / 1000.0
+        } else {
+            0.0
+        };
+        let rem_secs = (self.loop_ctl.deadline_secs > 0)
+            .then(|| (self.loop_ctl.deadline_secs as f64 - elapsed_secs).max(0.0));
+        let budget_left_pct = (self.loop_ctl.token_budget > 0).then(|| {
+            let used = self.loop_ctl.tokens_spent.min(self.loop_ctl.token_budget) as f64;
+            ((self.loop_ctl.token_budget as f64 - used) / self.loop_ctl.token_budget as f64)
+                .clamp(0.0, 1.0)
+        });
+        let pivot = self.loop_ctl.pivot.max(2);
+        let lane = 1 + ((self.loop_ctl.stale_count + self.loop_ctl.iteration / 4) % 3);
+        let has_measured_series = !points.is_empty();
+        let recovery_stage = (self.loop_ctl.stale_count >= pivot
+            && (has_measured_series || !self.loop_wall_submission_overdue()))
+            .then(|| ((self.loop_ctl.stale_count - pivot) % 4 + 1) as u8);
+        let clean_slate = has_measured_series && self.loop_ctl.stale_count > pivot;
+
+        let query = WheelQuery {
+            direction: Some(direction),
+            lane: Some(lane),
+            elapsed_secs: Some(elapsed_secs),
+            rem_secs,
+            budget_left_pct,
+            recovery_stage,
+            clean_slate,
+            ..WheelQuery::default()
+        };
+        let report = analyze_series(&points, direction, &query, WheelConfig::default());
+        Some(render_podrace_directive(&report))
     }
 
     /// Test helper for a completed iteration with no tool activity.
@@ -2156,21 +2372,25 @@ impl crate::App {
             self.loop_ctl.findings.len(),
             self.loop_ctl.measured_candidates,
             self.loop_ctl.submissions,
-            self.loop_ctl.last_workspace_fingerprint,
         );
         apply_reply_with_tools(&mut self.loop_ctl, &reply, &tools);
         // An iteration that did nothing is not re-fired at once: re-prompting a
         // fresh context that is waiting on something (a submission validating,
         // a job running) only restates status. A steer or a background result
         // wakes the loop early.
+        let workspace_changed = self
+            .loop_ctl
+            .log
+            .last()
+            .is_some_and(|rec| rec.workspace_changed);
         self.loop_ctl.idle_wait = !self.loop_ctl.deli
             && tools.calls <= LOOP_IDLE_CALLS
+            && !workspace_changed
             && before
                 == (
                     self.loop_ctl.findings.len(),
                     self.loop_ctl.measured_candidates,
                     self.loop_ctl.submissions,
-                    self.loop_ctl.last_workspace_fingerprint,
                 );
         // This reply answered every note it was shown or drained mid-turn;
         // notes still queued (typed after the turn stopped draining) are new.
@@ -2910,12 +3130,40 @@ impl crate::App {
             return;
         }
         self.loop_ctl.updated_ms = now;
-        // Publish the live tool-call count without touching the in-memory
-        // counter the iteration-boundary harvest adds to (no double count).
-        let settled = self.loop_ctl.tool_calls_total;
-        self.loop_ctl.tool_calls_total = settled.saturating_add(self.tool_strip.snapshot().calls);
+        // Publish the live tool-call count and in-flight token spend without
+        // touching the in-memory counters the turn-end / iteration-boundary
+        // harvest settles into (zero double count).
+        let settled_tools = self.loop_ctl.tool_calls_total;
+        let settled_tokens = self.loop_ctl.tokens.clone();
+        let settled_spent = self.loop_ctl.tokens_spent;
+        let settled_est = self.loop_ctl.iteration_input_estimate;
+        let settled_reported = self.loop_ctl.iteration_spend_reported;
+        self.loop_ctl.tool_calls_total =
+            settled_tools.saturating_add(self.tool_strip.snapshot().calls);
+        if let Some(thinking) = self.thinking.as_ref()
+            && let Some(club) = thinking.club.as_ref()
+            && let Some(before) = thinking.spawn_usage.get().copied()
+        {
+            let before_usage = before.usage_before.unwrap_or_default();
+            if let Some(after) = club
+                .token_usage()
+                .filter(|after| after.turns > before_usage.turns)
+            {
+                let input = after.total_input.saturating_sub(before_usage.total_input);
+                let output = after.total_output.saturating_sub(before_usage.total_output);
+                let cache_read = club
+                    .cache_usage()
+                    .read_input_tokens
+                    .saturating_sub(before.cache_before.read_input_tokens);
+                self.loop_ctl.settle_turn_spend(input, cache_read, output);
+            }
+        }
         save(&self.loop_ctl);
-        self.loop_ctl.tool_calls_total = settled;
+        self.loop_ctl.tool_calls_total = settled_tools;
+        self.loop_ctl.tokens = settled_tokens;
+        self.loop_ctl.tokens_spent = settled_spent;
+        self.loop_ctl.iteration_input_estimate = settled_est;
+        self.loop_ctl.iteration_spend_reported = settled_reported;
     }
 
     pub(crate) fn loop_finish(&mut self, status: LoopStatus, reason: &str) {
@@ -2991,11 +3239,42 @@ impl crate::App {
             st.submissions_seen = st.submissions;
             st.measured_at_submission = st.measured_candidates;
             st.first_measured_iteration = None;
+            st.last_submission_ms = now_ms();
+            st.dry_runs_since_submission = 0;
         }
         if st.measured_candidates > st.measured_at_submission && st.first_measured_iteration.is_none()
         {
             st.first_measured_iteration = Some(st.iteration);
         }
+    }
+
+    /// Wall-clock seconds since loop start or the most recent live submission;
+    /// `None` when the wall-clock submission SLA is disabled or unanchored.
+    fn loop_secs_since_last_submission(&self) -> Option<u64> {
+        let st = &self.loop_ctl;
+        if !st.podrace || st.submission_sla_secs == 0 || st.iteration == 0 {
+            return None;
+        }
+        let anchor = if st.last_submission_ms > 0 {
+            st.last_submission_ms
+        } else {
+            st.started_ms
+        };
+        if anchor == 0 {
+            return None;
+        }
+        Some(now_ms().saturating_sub(anchor) / 1_000)
+    }
+
+    fn loop_wall_submission_overdue(&self) -> bool {
+        self.loop_secs_since_last_submission()
+            .is_some_and(|secs| secs >= self.loop_ctl.submission_sla_secs)
+    }
+
+    fn loop_dry_run_stall(&self) -> bool {
+        self.loop_ctl.podrace
+            && self.loop_ctl.dry_run_limit > 0
+            && self.loop_ctl.dry_runs_since_submission >= self.loop_ctl.dry_run_limit
     }
 
     /// Iterations since the first measured candidate that no submission has
@@ -3012,27 +3291,51 @@ impl crate::App {
     fn loop_submission_overdue(&self) -> bool {
         self.loop_iters_since_first_measurement()
             .is_some_and(|since| since >= self.loop_ctl.first_submission_iters)
+            || self.loop_wall_submission_overdue()
+            || self.loop_dry_run_stall()
     }
 
     /// Podrace submission clock, second stage: measured but never submitted
-    /// for twice the threshold — reinforce the next-action directive.
+    /// for twice the threshold, repeated `--dry-run` without submitting, or
+    /// wall-clock SLA exceeded — reinforce the next-action directive.
     fn loop_submission_directive_due(&self) -> bool {
         self.loop_iters_since_first_measurement()
             .is_some_and(|since| since >= self.loop_ctl.first_submission_iters.saturating_mul(2))
+            || self.loop_wall_submission_overdue()
+            || self.loop_dry_run_stall()
     }
 
     fn loop_steer_submission(&mut self) {
         let since = self.loop_iters_since_first_measurement().unwrap_or(0);
         let measured = self.loop_ctl.measured_candidates;
-        self.loop_ctl.last_setback = Some(format!(
-            "{} measured={measured} since={since}",
-            d45_iteration::SUBMIT_DUE
-        ));
+        let dry_runs = self.loop_ctl.dry_runs_since_submission;
+        let elapsed_min = self
+            .loop_secs_since_last_submission()
+            .map(|secs| secs / 60)
+            .unwrap_or(0);
+        let mut detail = format!("{} measured={measured} since={since}", d45_iteration::SUBMIT_DUE);
+        if self.loop_dry_run_stall() {
+            detail.push_str(&format!(" dry_runs={dry_runs}"));
+        }
+        if self.loop_wall_submission_overdue() {
+            detail.push_str(&format!(" elapsed_min={elapsed_min}"));
+        }
+        self.loop_ctl.last_setback = Some(detail);
         // The operator's line states the facts; the directive is `⠘⠁⠋`.
-        self.note(format!(
-            "loop · {measured} measured candidate(s) and no submission in the {since} iterations \
-             since the first measurement"
-        ));
+        if self.loop_dry_run_stall() {
+            self.note(format!(
+                "loop · {dry_runs} submit --dry-run call(s) with no live submission — ship or pivot"
+            ));
+        } else if self.loop_wall_submission_overdue() && measured <= self.loop_ctl.measured_at_submission {
+            self.note(format!(
+                "loop · {elapsed_min}m since last submission with 0 new local verifier receipts — ship on fast component/build gates"
+            ));
+        } else {
+            self.note(format!(
+                "loop · {measured} measured candidate(s) and no submission in the {since} iterations \
+                 since the first measurement"
+            ));
+        }
     }
 
     /// Preserve the missing-receipt diagnostic and steer a real measurement
@@ -3335,7 +3638,7 @@ impl crate::App {
     fn loop_club(&self) -> Arc<dyn Club> {
         let local = self
             .loop_local_club()
-            .unwrap_or_else(|| self.bag.in_hand_with_fallback());
+            .unwrap_or_else(|| self.apply_loop_launch_route(self.bag.in_hand_with_fallback()));
         let base = match self.loop_ctl.tier {
             EscalationTier::Local => local,
             EscalationTier::Swarm => Arc::new(SwarmClub::from_env("swarm", local)),
@@ -3358,11 +3661,26 @@ impl crate::App {
     }
 
     fn loop_local_club(&self) -> Option<Arc<dyn Club>> {
-        select_loop_local_club(&self.bag)
+        let selected = select_loop_local_club(&self.bag)?;
+        Some(self.apply_loop_launch_route(selected))
     }
 
     fn loop_sota_club(&self) -> Option<Arc<dyn Club>> {
-        select_loop_sota_club(&self.bag)
+        let selected = select_loop_sota_club(&self.bag)?;
+        Some(self.apply_loop_launch_route(selected))
+    }
+
+    /// Preserve CLI launch-bound route/effort (`--driver`/`--model`/`--effort`)
+    /// whenever loop club selection resolves to the currently active in-hand slot.
+    fn apply_loop_launch_route(&self, selected: Arc<dyn Club>) -> Arc<dyn Club> {
+        if let Some(bound) = &self.launch_route
+            && bound.indices == self.bag.selected_route_indices()
+            && bound.route == self.bag.in_hand_route_identity()
+            && Arc::ptr_eq(&selected, &self.bag.in_hand())
+        {
+            return Arc::clone(&bound.club);
+        }
+        selected
     }
 
     fn loop_sota_available(&self) -> bool {
@@ -3571,15 +3889,20 @@ fn select_loop_local_club(bag: &crate::agent::club::Bag) -> Option<Arc<dyn Club>
     let roster = bag.roster();
     let labels: Vec<String> = roster.iter().map(|c| c.label().to_string()).collect();
     let available: Vec<bool> = roster.iter().map(|c| bag.available_cached(c)).collect();
-    let in_hand = bag.in_hand_with_fallback().label().to_string();
+    let in_hand_raw = bag.in_hand();
+    let in_hand_club = bag.in_hand_with_fallback();
+    let in_hand = in_hand_raw.label().to_string();
     let pin = std::env::var("ANGEL_LOOP_LOCAL_CLUB")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let chosen = preferred_loop_local_label(&in_hand, &labels, &available, pin.as_deref())?;
+    if chosen.eq_ignore_ascii_case(&in_hand) && bag.available_cached(&in_hand_raw) {
+        return Some(in_hand_club);
+    }
     roster
         .into_iter()
-        .find(|c| c.label().eq_ignore_ascii_case(&chosen))
+        .find(|c| c.label().eq_ignore_ascii_case(&chosen) && bag.available_cached(c))
 }
 
 /// Pure ranking used by [`select_loop_local_club`].
@@ -3632,16 +3955,21 @@ fn select_loop_sota_club(bag: &crate::agent::club::Bag) -> Option<Arc<dyn Club>>
     let roster = bag.roster();
     let labels: Vec<String> = roster.iter().map(|c| c.label().to_string()).collect();
     let available: Vec<bool> = roster.iter().map(|c| bag.available_cached(c)).collect();
-    let in_hand = bag.in_hand_with_fallback().label().to_string();
+    let in_hand_raw = bag.in_hand();
+    let in_hand_club = bag.in_hand_with_fallback();
+    let in_hand = in_hand_raw.label().to_string();
     let pin = std::env::var("ANGEL_LOOP_SOTA_CLUB")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let chosen =
         preferred_loop_sota_label(&in_hand, &labels, &available, allow_openai, pin.as_deref())?;
+    if chosen.eq_ignore_ascii_case(&in_hand) && bag.available_cached(&in_hand_raw) {
+        return Some(in_hand_club);
+    }
     roster
         .into_iter()
-        .find(|c| c.label().eq_ignore_ascii_case(&chosen))
+        .find(|c| c.label().eq_ignore_ascii_case(&chosen) && bag.available_cached(c))
 }
 
 /// Pure ranking used by [`select_loop_sota_club`] (testable without a live bag).
@@ -4695,6 +5023,21 @@ mod private_io_tests;
 #[cfg(test)]
 #[path = "../../../tests/cockpit/loop_ctl/baseline_capture_tests.rs"]
 mod baseline_capture_tests;
+
+fn infer_task_direction(task: &str) -> crate::drive::labyrinth::search_wheel::Direction {
+    let lower = task.to_ascii_lowercase();
+    if lower.contains("lower is better") || lower.contains("minimize") {
+        return crate::drive::labyrinth::search_wheel::Direction::Lower;
+    }
+    if lower.contains("higher is better")
+        || lower.contains("maximize")
+        || lower.contains("composite")
+        || lower.contains("throughput")
+    {
+        return crate::drive::labyrinth::search_wheel::Direction::Higher;
+    }
+    crate::drive::labyrinth::search_wheel::Direction::Lower
+}
 
 #[cfg(test)]
 #[path = "../../../tests/cockpit/loop_ctl/settlement_planning_tests.rs"]

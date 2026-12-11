@@ -397,6 +397,8 @@ static int stop(span s) {
     return eq(s, "tools");
   case 2300132045u:
     return eq(s, "under");
+  case 1775113223u:
+    return eq(s, "using");
   case 3979690785u:
     return eq(s, "very");
   case 383959538u:
@@ -432,6 +434,10 @@ static int weak_corroboration(span s) {
   switch (hash(s)) {
   case 2221393911u:
     return eq(s, "already");
+  case 2822665706u:
+    return eq(s, "angel");
+  case 3010534471u:
+    return eq(s, "check");
   case 653492337u:
     return eq(s, "done");
   case 1216469057u:
@@ -693,6 +699,11 @@ size_t angel_skill_route_v1(span task, const skill *skills, size_t count,
     span slug = {nt.copy, name.n};
     int exact = explicit_slug(task_lc, slug);
     if (eq(slug, "research-answer") && !exact && !research_intent) {
+      free(ns);
+      token_free(&nt);
+      continue;
+    }
+    if (eq(slug, "write-skill") && !exact && !has(task_lc, "skill")) {
       free(ns);
       token_free(&nt);
       continue;

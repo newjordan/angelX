@@ -288,7 +288,7 @@ pub(crate) fn hooks_text() -> String {
     "hooks\n  the cockpit fires PreToolUse, PostToolUse, and SessionStart hooks\n  \
      from ~/.angelX/hooks.json (override ANGEL_HOOKS_CONFIG)\n  \
      PostToolUse sees: ANGEL_TOOL_NAME / _ARGS / _RESULT / _TIMEOUT\n  \
-     SessionStart reads {\"hook_event_name\",\"session_id\",\"cwd\",\"source\"} on stdin\n  \
+     SessionStart reads {\"hook_event_name\",\"session_id\",\"cwd\",\"source\",\"control_socket\"?} on stdin\n  \
      and ANGEL_SESSION_ID / ANGEL_WORKSPACE (not a runtime menu)"
         .to_string()
 }

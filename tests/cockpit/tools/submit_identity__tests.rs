@@ -4,6 +4,8 @@ use super::*;
 fn non_submissions_pass_untouched() {
     let _env = crate::tests::env_lock();
     assert!(stamp("board submissions --all", None).unwrap().is_none());
+    assert!(stamp("board submit --help", None).unwrap().is_none());
+    assert!(stamp("board submit -h", None).unwrap().is_none());
     assert!(stamp("cargo build --release", None).unwrap().is_none());
     for command in [
         "echo 'board submit'",

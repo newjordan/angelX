@@ -4,6 +4,14 @@
 
 use ratatui::layout::Rect;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AgentMenuSection {
+    #[default]
+    Model,
+    Intelligence,
+    Formation,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentMenuKind {
     Model,
@@ -35,6 +43,8 @@ pub(crate) enum AgentMenuAction {
         slot_index: usize,
         effort: String,
     },
+    SelectFormation(crate::agent::formations::FormationId),
+    OpenFormationDeck,
 }
 
 pub(crate) type AgentMenuHits = Vec<(Rect, AgentMenuAction)>;

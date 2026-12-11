@@ -29,7 +29,7 @@ pub(crate) fn ordinary_args(args: &[OsString]) -> &[OsString] {
         .take_while(|arg| {
             matches!(
                 arg.to_str(),
-                Some("--yolo" | "--comp" | "--lean" | "--turbo" | "--angelturbo")
+                Some("--yolo" | "--daybreak" | "--comp" | "--lean" | "--turbo" | "--angelturbo")
             )
         })
         .count();
@@ -79,9 +79,13 @@ pub(crate) fn machine_mode(arg: &OsStr) -> bool {
 pub(crate) fn parse(args: &[OsString]) -> Result<Option<InteractiveLaunch>> {
     let ordinary = ordinary_args(args);
     let globals = &args[..args.len() - ordinary.len()];
-    if globals.iter().filter(|arg| *arg == "--yolo").count() > 1
-        || globals.iter().filter(|arg| *arg != "--yolo").count() > 1
-    {
+    let yolo_count = globals.iter().filter(|arg| *arg == "--yolo").count();
+    let daybreak_count = globals.iter().filter(|arg| *arg == "--daybreak").count();
+    let comp_count = globals
+        .iter()
+        .filter(|arg| *arg != "--yolo" && *arg != "--daybreak")
+        .count();
+    if yolo_count > 1 || daybreak_count > 1 || comp_count > 1 {
         return Err(invalid("duplicate global option"));
     }
     let args = ordinary;

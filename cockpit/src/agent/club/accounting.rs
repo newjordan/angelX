@@ -365,6 +365,13 @@ impl AccountingAttempt<'_> {
         ResponseByteReader { inner, count }
     }
 
+    pub(crate) fn add_response_bytes(&mut self, bytes: usize) {
+        let count = self
+            .response_bytes
+            .get_or_insert_with(|| std::sync::Arc::new(AtomicU64::new(0)));
+        count.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
     pub(crate) fn reserve_formation(
         &mut self,
         reservation: crate::agent::harness::formation_budget::Reservation,

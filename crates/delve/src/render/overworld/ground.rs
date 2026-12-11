@@ -7,7 +7,7 @@
 //! step. Every mark is a pure function of the world pixel and that step.
 
 use super::ink::{hash, vnoise};
-use super::map::{Realm, TILE};
+use super::map::{MAP_H, MAP_W, Realm, TILE};
 
 fn road_like(t: u8) -> bool {
     matches!(t, b'=' | b':' | b'H')
@@ -44,7 +44,7 @@ pub fn mark(realm: &Realm, wx: i32, wy: i32, tick: u32) -> Option<char> {
             }
         }
         b'H' => Some(planks(wx, wy)),
-        _ => meadow(wx, wy),
+        _ => meadow_at(wx, wy),
     }
 }
 
@@ -88,11 +88,59 @@ pub fn tuft(cx: i32, cy: i32) -> Option<(i32, i32, bool)> {
     Some((ox, oy, bright))
 }
 
-pub fn meadow(wx: i32, wy: i32) -> Option<char> {
-    let (cx, cy) = (wx.div_euclid(7), wy.div_euclid(6));
-    let (lx, ly) = (wx.rem_euclid(7), wy.rem_euclid(6));
+/// The tufts of the living land's sectors (`crate::world::bloom`): thicker
+/// where the country grows tall, the hill's swell still thinning the high
+/// ground. None where the sectors are not worn.
+pub fn sector_tuft(cx: i32, cy: i32) -> Option<(i32, i32, bool)> {
+    if !crate::world::bloom::on() {
+        return None;
+    }
+    let (wx, wy) = (cx * 11 + 5, cy * 9 + 4);
     let h = hash(cx, cy, 21);
+    let sector = crate::world::bloom::at(wx / TILE, wy / TILE);
+    let swell = hill(wx, wy);
+    let thick = sector.tufts_per_tenth() + ((1.0 - swell) * 2.0) as u32;
+    if (h >> 12) % 10 >= thick {
+        return None;
+    }
+    let (ox, oy) = (((h >> 3) % 8) as i32, ((h >> 6) % 7) as i32);
+    let bright = (h >> 9).is_multiple_of(3) || (swell > 0.66 && (h >> 9) % 2 == 0);
+    Some((ox, oy, bright))
+}
+
+pub fn meadow(wx: i32, wy: i32) -> Option<char> {
+    meadow_at(wx, wy)
+}
+
+/// [`meadow`] in the living land: the country's own grasses and tufts (its
+/// flowers are the frame's `ambient::dressing`, worn over the scenery).
+pub fn meadow_at(wx: i32, wy: i32) -> Option<char> {
+    // The living land's tufts stand in a wider cell than the old realm's
+    // (11x9, not 7x6): a tuft to every 7th column read as a grid across a
+    // whole frame of one country, and a 4-wide jitter never reached the
+    // cell's far side.
     let green = crate::world::plan::tabula();
+    let (cell_w, cell_h) = if green && crate::world::bloom::on() { (11, 9) } else { (7, 6) };
+    let (cx, cy) = (wx.div_euclid(cell_w), wy.div_euclid(cell_h));
+    let (lx, ly) = (wx.rem_euclid(cell_w), wy.rem_euclid(cell_h));
+    let h = hash(cx, cy, 21);
+    if green && crate::world::bloom::on() {
+        let sector = crate::world::bloom::at(wx / TILE, wy / TILE);
+        // The flowers are not drawn here: the frame's own living meadow
+        // (`ambient::dressing`, over the scenery) wears them by country and
+        // season, and a second meadow baked in the atlas was only hidden
+        // under it. The ground keeps the country's grasses and tufts.
+        if let Some((ox, oy, bright)) = sector_tuft(cx, cy) {
+            let (lit, plain) = sector.tuft();
+            if ly == oy && (lx == ox || lx == ox + 2) {
+                return Some(if bright { lit } else { plain });
+            }
+            if ly == oy + 1 && lx == ox + 1 {
+                return Some(sector.stem());
+            }
+        }
+        return Some(crate::world::bloom::grass_at(sector, wx, wy));
+    }
     if let Some((ox, oy, bright)) = tuft(cx, cy) {
         if ly == oy && (lx == ox || lx == ox + 2) {
             return Some(match (green, bright) {
@@ -113,6 +161,12 @@ pub fn meadow(wx: i32, wy: i32) -> Option<char> {
 }
 
 pub fn grass(wx: i32, wy: i32) -> char {
+    if crate::world::bloom::on() {
+        let (tx, ty) = (wx.div_euclid(TILE), wy.div_euclid(TILE));
+        if tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H {
+            return crate::world::bloom::grass_at(crate::world::bloom::at(tx, ty), wx, wy);
+        }
+    }
     let (x, y) = (wx as f32, wy as f32);
     let t = hill(wx, wy) * 0.55 + vnoise(x / 21.0, y / 17.0, 953) * 0.3 + vnoise(x / 6.0, y / 5.0, 957) * 0.15;
     let t = t + (super::ink::bayer(wx, wy) - 0.5) * 0.07;

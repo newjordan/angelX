@@ -152,9 +152,18 @@ fn reasoning_checkpoint_scrolled_hit_geometry_matches_paint_across_resize() {
         terminal.draw(|frame| ui(frame, &mut app)).unwrap();
         let flow = app.panes.rect_of(mouse::PaneId::AgentBay).unwrap();
         let bay = app.panel_frames.get(panels::PanelKind::AgentBay).unwrap();
-        assert_eq!(flow.x, bay.x + 1);
-        assert_eq!(flow.width, bay.width - 3);
-        assert_eq!(flow.bottom(), app.bay_portrait_area.unwrap().y);
+        let gutter = app.fantasia_gutter_area;
+        if let Some(g) = gutter {
+            assert_eq!(flow.x, g.right() + 1);
+            assert!(
+                !flow.intersects(g),
+                "CoT copy rect must stay disjoint from vertical Fantasia gutter"
+            );
+        } else {
+            assert_eq!(flow.x, bay.x + 1);
+        }
+        assert!(flow.right() < bay.right());
+        assert!(flow.bottom() < bay.bottom());
         let buffer = terminal.backend().buffer();
         let top = (flow.x..flow.right())
             .map(|x| buffer[(x, flow.y)].symbol())

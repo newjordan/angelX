@@ -115,6 +115,47 @@ fn runner_timeout_fallback_uses_the_captured_generation() {
 }
 
 #[test]
+fn a_binary_without_its_resource_bundle_still_reads_test_summaries() {
+    let _guard = crate::tests::env_lock();
+    let root = crate::tests::TestGitWorkspace::new("runner-bare-binary");
+    let _resource =
+        crate::tests::TestEnvGuard::set("ANGEL_RESOURCE_DIR", root.path().to_str().unwrap());
+    let _node = crate::tests::TestEnvGuard::unset("ANGEL_NODE_BIN");
+    assert!(!root.path().join("lib/test-runner/report.mjs").exists());
+    let counts = super::parse_runner_output(Lang::Python, "12 passed in 0.05s", "", None)
+        .expect("compiled-in inline parser");
+    assert_eq!((counts.passed, counts.failed), (12, 0));
+    let counts = super::parse_runner_output(Lang::Js, "# pass 9\n# fail 2\n# skipped 1\n", "", None)
+        .expect("compiled-in inline parser");
+    assert_eq!((counts.passed, counts.failed, counts.skipped), (9, 2, 1));
+}
+
+#[test]
+fn a_binary_without_its_resource_bundle_falls_back_to_embedded_node_worker() {
+    let _guard = crate::tests::env_lock();
+    let root = crate::tests::TestGitWorkspace::new("runner-bare-node");
+    let _resource =
+        crate::tests::TestEnvGuard::set("ANGEL_RESOURCE_DIR", root.path().to_str().unwrap());
+    let node = crate::agent::tools::runtime_missing::resolve("node").unwrap();
+    let _node = crate::tests::TestEnvGuard::set("ANGEL_NODE_BIN", node.to_str().unwrap());
+    let counts = super::parse_runner_output(Lang::Js, "# pass 7\n# fail 0\n", "", None)
+        .expect("compiled-in embedded node fallback");
+    assert_eq!((counts.passed, counts.failed), (7, 0));
+}
+
+#[test]
+fn a_partial_resource_bundle_is_not_replaced_by_the_compiled_copy() {
+    let _guard = crate::tests::env_lock();
+    let root = crate::tests::TestGitWorkspace::new("runner-partial-bundle");
+    let _resource =
+        crate::tests::TestEnvGuard::set("ANGEL_RESOURCE_DIR", root.path().to_str().unwrap());
+    let wrapper = root.path().join("scripts/runtime/test-runner-report.mjs");
+    std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+    std::fs::write(&wrapper, "// shipped").unwrap();
+    assert!(super::parse_runner_output(Lang::Python, "1 passed", "", None).is_err());
+}
+
+#[test]
 fn embedded_runner_report_matches_pinned_node_for_real_summaries() {
     let _guard = crate::tests::env_lock();
     let _resource = crate::tests::TestEnvGuard::unset("ANGEL_RESOURCE_DIR");

@@ -48,6 +48,7 @@ struct ProcEntry {
     receipt: Option<PathBuf>,
     confinement: String,
     last_read_offset: Option<u64>,
+    exit_observed: bool,
 }
 
 enum JobChild {
@@ -306,6 +307,17 @@ pub(crate) fn take_completions(workspace: &Path, limit: usize) -> Vec<ProcComple
     notices
 }
 
+fn dismiss_completion(workspace: &Path, id: u64) {
+    if let Ok(mut projects) = completion_notices().lock()
+        && let Some(pending) = projects.get_mut(workspace)
+    {
+        pending.retain(|item| item.id != id);
+        if pending.is_empty() {
+            projects.remove(workspace);
+        }
+    }
+}
+
 fn ensure_completion_reaper() -> Result<(), String> {
     static REAPER: OnceLock<Result<(), String>> = OnceLock::new();
     REAPER
@@ -397,7 +409,9 @@ fn reap_completion_batch(cursor: &mut u64) {
                 ));
             }
             if let Some(completion) = entry.pending_completion.take() {
-                if !enqueue_completion(&entry.notification_workspace, &completion) {
+                if !entry.exit_observed
+                    && !enqueue_completion(&entry.notification_workspace, &completion)
+                {
                     entry.pending_completion = Some(completion);
                 }
                 continue;
@@ -406,6 +420,7 @@ fn reap_completion_batch(cursor: &mut u64) {
                 continue;
             }
             entry.completion_reported = true;
+            let suppress_notice = entry.exit_observed;
             let receipt = entry.receipt.take();
             let terminal_path = receipt
                 .as_ref()
@@ -445,6 +460,7 @@ fn reap_completion_batch(cursor: &mut u64) {
                 completion,
                 receipt,
                 body,
+                suppress_notice,
             ));
         }
     }
@@ -466,7 +482,7 @@ fn reap_completion_batch(cursor: &mut u64) {
             record_log_warning(&warning, format!("submission journal error: {error}"));
         }
     }
-    for (workspace, mut completion, running_receipt, body) in finished {
+    for (workspace, mut completion, running_receipt, body, suppress_notice) in finished {
         if let Some(path) = &completion.receipt {
             let result = serde_json::to_vec_pretty(&body)
                 .map_err(|e| e.to_string())
@@ -483,9 +499,10 @@ fn reap_completion_batch(cursor: &mut u64) {
                 Err(error) => completion.persistence_error = Some(error),
             }
         }
-        if !enqueue_completion(&workspace, &completion) {
+        if !suppress_notice && !enqueue_completion(&workspace, &completion) {
             if let Ok(mut procs) = table().lock()
                 && let Some(entry) = procs.get_mut(&completion.id)
+                && !entry.exit_observed
             {
                 entry.pending_completion = Some(completion);
             }
@@ -1310,13 +1327,24 @@ fn persistent_shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+fn persistent_launch_script(program: &str, lead: &[&str], command: &str, log: &Path) -> String {
+    format!(
+        "setsid {} {} {} </dev/null >>{} 2>&1 & echo $!",
+        persistent_shell_quote(program),
+        lead.iter()
+            .map(|arg| persistent_shell_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" "),
+        persistent_shell_quote(command),
+        persistent_shell_quote(&log.to_string_lossy())
+    )
+}
+
 fn run_persistent_service(command: &str, name: &str, cwd: &Path) -> Result<String, String> {
     if !persistent_services_enabled() {
-        return Err(
-            "persistent services are not enabled for this run \
+        return Err("persistent services are not enabled for this run \
              (set ANGEL_PROC_PERSISTENT_SERVICES=1); use a tracked proc_run job instead"
-                .to_string(),
-        );
+            .to_string());
     }
     let dir = proc_dir().join("persistent");
     std::fs::create_dir_all(&dir).map_err(|e| format!("persistent log dir: {e}"))?;
@@ -1325,11 +1353,8 @@ fn run_persistent_service(command: &str, name: &str, cwd: &Path) -> Result<Strin
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let log = dir.join(format!("{name}-{stamp}.log"));
-    let script = format!(
-        "setsid sh -c {} </dev/null >>{} 2>&1 & echo $!",
-        persistent_shell_quote(command),
-        persistent_shell_quote(&log.to_string_lossy())
-    );
+    let (shell_program, shell_lead) = crate::agent::tools::shell::proc_shell();
+    let script = persistent_launch_script(shell_program, shell_lead, command, &log);
     #[cfg(target_os = "linux")]
     let before_children = sandbox::process_owner::direct_children();
     #[cfg(target_os = "linux")]
@@ -1469,7 +1494,10 @@ impl Tool for ProcRunTool {
 
         let mut policy = SandboxPolicy::permissive();
         policy.writable_roots.push(self.workspace.clone());
-        let mut cmd = sandbox::command("sh", ["-c", command], &policy)?;
+        let (shell_program, shell_lead) = crate::agent::tools::shell::proc_shell();
+        let mut shell_argv: Vec<&str> = shell_lead.to_vec();
+        shell_argv.push(command);
+        let mut cmd = sandbox::command(shell_program, shell_argv, &policy)?;
 
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1586,6 +1614,7 @@ impl Tool for ProcRunTool {
                 receipt,
                 confinement: proc_confinement_label(),
                 last_read_offset: None,
+                exit_observed: false,
             },
         );
         let monitor_note = ensure_completion_reaper()
@@ -1675,6 +1704,7 @@ pub(crate) fn hand_off(
             receipt,
             confinement: proc_confinement_label(),
             last_read_offset: None,
+            exit_observed: false,
         },
     );
     let _ = ensure_completion_reaper();
@@ -1708,6 +1738,12 @@ impl Tool for ProcStatusTool {
         crate::agent::harness::core_catalog::baseline_def("proc_status")
     }
     fn call(&self, args: &Value) -> Result<String, String> {
+        self.status(args, false)
+    }
+}
+
+impl ProcStatusTool {
+    fn status(&self, args: &Value, since_last_look: bool) -> Result<String, String> {
         let identity = crate::platform::workspace_store::repo_identity(&self.workspace);
         let contains = match args.get("contains") {
             None => None,
@@ -1747,9 +1783,6 @@ impl Tool for ProcStatusTool {
             }
             let explicit_tail = args.get("tail_lines").is_some();
             let n = args["tail_lines"].as_u64().unwrap_or(40).clamp(1, 400) as usize;
-            let incremental = env_flag("ANGEL_PROC_STATUS_INCREMENTAL", false)
-                && contains.is_none()
-                && !explicit_tail;
             let found = {
                 let mut procs = table().lock().unwrap();
                 procs
@@ -1759,6 +1792,13 @@ impl Tool for ProcStatusTool {
                     })
                     .map(|entry| {
                         let state = entry.state();
+                        let exited_ws = if entry.exit.is_some() {
+                            entry.exit_observed = true;
+                            entry.pending_completion = None;
+                            Some(entry.notification_workspace.clone())
+                        } else {
+                            None
+                        };
                         (
                             entry.name.clone(),
                             state,
@@ -1774,14 +1814,27 @@ impl Tool for ProcStatusTool {
                             entry.exit.is_none(),
                             entry.exit.as_ref().is_none_or(JobExit::is_clean),
                             entry.last_read_offset,
+                            exited_ws,
                         )
                     })
             };
             let Some(snapshot) = found else {
                 return adopted_status(id, &identity, n, requested_wait_ms, contains);
             };
+            if let Some(ws) = snapshot.10.as_deref() {
+                dismiss_completion(ws, id);
+            }
+            let incremental = contains.is_none()
+                && !explicit_tail
+                && ((since_last_look && snapshot.7)
+                    || env_flag("ANGEL_PROC_STATUS_INCREMENTAL", false));
             let mut is_delta_poll = false;
-            let mut tail = if incremental && let Some(prev_off) = snapshot.9 {
+            let prev_offset = if since_last_look && snapshot.7 {
+                Some(snapshot.9.unwrap_or(0))
+            } else {
+                snapshot.9
+            };
+            let mut tail = if incremental && let Some(prev_off) = prev_offset {
                 match read_log_delta(&snapshot.5, prev_off, n) {
                     Some((delta, new_len)) => {
                         is_delta_poll = true;
@@ -1834,6 +1887,11 @@ impl Tool for ProcStatusTool {
                 String::new()
             };
             let text = if is_delta_poll {
+                let delta_trailer = if since_last_look {
+                    running_note.as_str()
+                } else {
+                    ""
+                };
                 if tail.trim().is_empty() {
                     format!(
                         "[{id}] {} — {}, up {} (pid {}) · no new output since last check",
@@ -1842,6 +1900,7 @@ impl Tool for ProcStatusTool {
                         fmt_uptime(snapshot.2),
                         snapshot.3,
                     ) + &log_warning
+                        + delta_trailer
                 } else {
                     format!(
                         "[{id}] {} — {}, up {} (pid {})\n--- new log output ---\n{tail}",
@@ -1850,6 +1909,7 @@ impl Tool for ProcStatusTool {
                         fmt_uptime(snapshot.2),
                         snapshot.3,
                     ) + &log_warning
+                        + delta_trailer
                 }
             } else {
                 let captured = crate::agent::harness::book::d46_recovery::CAPTURED_OUTPUT.cells();
@@ -2151,6 +2211,8 @@ fn adopted_stop(
     ))
 }
 
+const WAIT_MIN_BEFORE_OUTPUT_RETURN: Duration = Duration::from_secs(45);
+
 struct ProcWaitTool {
     workspace: PathBuf,
 }
@@ -2171,6 +2233,17 @@ impl Tool for ProcWaitTool {
         &self,
         args: &Value,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<String, String> {
+        self.wait(args, cancel, WAIT_MIN_BEFORE_OUTPUT_RETURN)
+    }
+}
+
+impl ProcWaitTool {
+    fn wait(
+        &self,
+        args: &Value,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        min_before_output_return: Duration,
     ) -> Result<String, String> {
         let id = args["id"].as_u64().ok_or("missing or invalid 'id'")?;
         let default_secs: u64 = std::env::var("ANGEL_PROC_WAIT_DEFAULT_SECS")
@@ -2201,10 +2274,12 @@ impl Tool for ProcWaitTool {
         let identity = crate::platform::workspace_store::repo_identity(&self.workspace);
         let started = Instant::now();
         let mut adopted = None;
+        let mut seen_len: Option<u64> = None;
         loop {
             if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 return Err("process wait cancelled; no completion inferred".to_string());
             }
+            let mut unseen_output = false;
             let running = {
                 let mut entries = table().lock().map_err(|_| "process table unavailable")?;
                 entries
@@ -2212,7 +2287,11 @@ impl Tool for ProcWaitTool {
                     .filter(|entry| {
                         entry.project_root == identity.root && entry.project_key == identity.key
                     })
-                    .map(|entry| entry.poll().is_none())
+                    .map(|entry| {
+                        let seen = *seen_len.get_or_insert(entry.last_read_offset.unwrap_or(0));
+                        unseen_output = current_log_len(&entry.log).is_some_and(|len| len > seen);
+                        entry.poll().is_none()
+                    })
             };
             let running = match running {
                 Some(running) => running,
@@ -2226,14 +2305,36 @@ impl Tool for ProcWaitTool {
             if !running || started.elapsed() >= max_wait {
                 break;
             }
+            if unseen_output && started.elapsed() >= min_before_output_return {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
         let mut status_args = args.clone();
         if let Some(obj) = status_args.as_object_mut() {
             obj.remove("wait_ms");
         }
-        ProcStatusTool::new(self.workspace.clone()).call(&status_args)
+        ProcStatusTool::new(self.workspace.clone()).status(&status_args, true)
     }
+}
+
+pub(crate) fn observed_job_command_exit(workspace: &Path, id: u64) -> Option<(String, bool)> {
+    let identity = crate::platform::workspace_store::repo_identity(workspace);
+    if let Ok(mut entries) = table().lock()
+        && let Some(entry) = entries.get_mut(&id)
+        && entry.project_root == identity.root
+        && entry.project_key == identity.key
+    {
+        let exit = entry.poll().cloned()?;
+        return Some((entry.command.clone(), exit.is_clean()));
+    }
+    if receipts_enabled()
+        && let Ok(Some(receipt)) = find_receipt(id, &identity)
+        && let Some(label) = receipt.exit.as_deref()
+    {
+        return Some((receipt.command, is_clean_label(label)));
+    }
+    None
 }
 
 pub(crate) fn maybe_register_proc_tools(r: &mut ToolRegistry, workspace: Option<PathBuf>) {

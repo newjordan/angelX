@@ -20,6 +20,7 @@ pub(crate) mod launch;
 // Bounded process bridge to the isolated surface-free WebGPU renderer. Visible
 // output is admitted only through the calibrated Kitty image adapter.
 pub(crate) mod control;
+pub(crate) mod control_socket;
 pub(crate) mod hotload;
 pub(crate) mod local_command;
 pub(crate) mod magic_keywords;
@@ -187,6 +188,10 @@ pub(crate) enum WorldButton {
     StageFormationEffort(usize),
     /// Commit `/browser` chooser row `index`.
     BrowserPick(usize),
+    /// Switch live visual theme from `/settings`.
+    SettingsTheme(crate::ui::hud::VisualTheme),
+    /// Toggle/cycle an option row inside `/settings`.
+    SettingsRow(usize),
     ArmFormationTurn,
     ArmFormationSession,
     ClearFormation,
@@ -565,6 +570,11 @@ pub(crate) struct App {
     /// shell (see `toolstrip`). Replaces the old per-call T:/R: transcript
     /// spam with a compact status row + lateral loading bar.
     pub(crate) tool_strip: toolstrip::ToolStrip,
+    /// Live behavioral reward & momentum state from the active turn/loop.
+    pub(crate) momentum: crate::agent::harness::MomentumSnapshot,
+    /// Timestamp of the latest verified breakthrough/bounty unlock (drives a
+    /// brief celebratory dotmax shockwave burst across the feedback rail).
+    pub(crate) momentum_burst_started: Option<Instant>,
     /// `/trace`: flip the old full T:/R: tool trace back on for debugging.
     pub(crate) transcript_mode: TranscriptMode,
     pub(crate) turn_truncated: bool,
@@ -759,6 +769,15 @@ pub(crate) struct App {
     pub(crate) agent_buttons: Vec<(Rect, AgentButton)>,
     /// The tool strip's herald row on the last draw; a click opens its ledger.
     pub(crate) tool_herald_area: Option<Rect>,
+    /// Optical glass checkmark pill hitbox & expanded ledger rect above the composer.
+    pub(crate) tool_pill_area: Option<Rect>,
+    pub(crate) tool_pill_ledger_area: Option<Rect>,
+    pub(crate) tool_pill_tone: u8,
+    /// Native-pixel GPU `DotmaxRail` telemetry bar placement & mode above the composer.
+    pub(crate) dotmax_rail_area: Option<Rect>,
+    pub(crate) dotmax_rail_mode: u8,
+    pub(crate) dotmax_rail_intensity: u8,
+    pub(crate) dotmax_rail_progress: u8,
     /// Where this frame's dialogs will be drawn. A terminal image repaints
     /// over anything drawn on its cells, so image panes under a dialog fall
     /// back to plain cells while it is open.
@@ -767,8 +786,12 @@ pub(crate) struct App {
     pub(crate) setup: crate::app::setup_menu::Setup,
     /// `/browser` chooser popup, while the operator is picking a browser.
     pub(crate) browser_picker: Option<BrowserPicker>,
+    /// `/settings` Concept B control panel with live theme switcher & Frostmark backdrop.
+    pub(crate) settings_menu: Option<crate::ui::views::settings_view::SettingsMenu>,
     /// Floating selector opened by MODEL or THINK, plus its last-drawn geometry.
     pub(crate) agent_menu: Option<crate::ui::agent_panel::controls::AgentControlMenu>,
+    /// Active focus subcategory inside the expanded Concept I2 popover.
+    pub(crate) agent_menu_section: crate::ui::agent_panel::controls::AgentMenuSection,
     /// `Some` while `/` filter mode owns printable keys; empty means the filter
     /// prompt is active but still matches every row.
     pub(crate) agent_menu_search: Option<String>,
@@ -776,7 +799,15 @@ pub(crate) struct App {
     pub(crate) agent_menu_show_unavailable: bool,
     pub(crate) agent_menu_hits: crate::ui::agent_panel::controls::AgentMenuHits,
     pub(crate) agent_menu_area: Option<Rect>,
+    pub(crate) agent_menu_geom: crate::ui::behavior_state::MenuGeometry,
     pub(crate) agent_control_area: Option<Rect>,
+    /// Exact screen cell rect of the single top `[ ◈ Model ▾ ]` button.
+    pub(crate) model_button_area: Option<Rect>,
+    /// Frameless left vertical gutter in the upper-right bay hosting the Fantasia living line.
+    pub(crate) fantasia_gutter_area: Option<Rect>,
+    /// Borderless lower-right Orrery canvas rect when active (suppresses box cage).
+    pub(crate) orrery_borderless_area: Option<Rect>,
+    pub(crate) stage_panel_geom: Option<crate::ui::behavior_state::StagePanelGeom>,
     /// Centered portrait plate on the roomy header bar, when that layout owns it.
     pub(crate) header_portrait_area: Option<Rect>,
     /// Header data card rect (roomy layout): identity + telemetry live here,
@@ -876,6 +907,7 @@ pub(crate) struct App {
     pub(crate) module_host: runtime::ModuleHost,
     /// Persistent unmodified `agy acp` subprocess used when an `agy-acp` seat is selected in `/model`.
     pub(crate) agy_acp: crate::agent::agy_acp::AgyAcpSession,
+    pub(crate) control_socket: Option<control_socket::ControlSocketServer>,
 }
 
 /// An approval awaiting the user's keypress; `reply` sends the decision back to
@@ -1086,6 +1118,12 @@ impl App {
         // receipt remains the truthful compact record and no hidden animation
         // is armed. Tests that have not drawn yet retain the neutral preview
         // behavior.
+        // Legacy pixel-art `tourney · challenge raised` ceremony popup boxes are
+        // retired in Glass mode: keep the borderless Orrery + silky composer border
+        // clean and unobstructed whenever a loop or goal starts/completes.
+        if crate::ui::glass::active() {
+            return false;
+        }
         let stage_available = self.last_root_area.is_none()
             || self
                 .panes
@@ -1267,7 +1305,9 @@ impl App {
             transcript_spawns: Vec::new(),
             transcript_rolling: false,
             divider_motion: crate::ui::pane_motion::Divider::default(),
-            tool_strip: toolstrip::ToolStrip::default(),
+            tool_strip: toolstrip::ToolStrip::for_session(),
+            momentum: crate::agent::harness::MomentumSnapshot::default(),
+            momentum_burst_started: None,
             transcript_mode: TranscriptMode::Conversation,
             turn_truncated: false,
             turn_route_receipt: None,
@@ -1383,16 +1423,30 @@ impl App {
             table_work: std::collections::BTreeMap::new(),
             agent_buttons: Vec::new(),
             tool_herald_area: None,
+            tool_pill_area: None,
+            tool_pill_ledger_area: None,
+            tool_pill_tone: 0,
+            dotmax_rail_area: None,
+            dotmax_rail_mode: 0,
+            dotmax_rail_intensity: 0,
+            dotmax_rail_progress: 0,
             image_occluders: Vec::new(),
             setup: Default::default(),
             browser_picker: None,
+            settings_menu: None,
             agent_menu: None,
+            agent_menu_section: crate::ui::agent_panel::controls::AgentMenuSection::Model,
             agent_menu_search: None,
             agent_menu_details: false,
             agent_menu_show_unavailable: false,
             agent_menu_hits: Vec::new(),
             agent_menu_area: None,
+            agent_menu_geom: crate::ui::behavior_state::MenuGeometry::default(),
             agent_control_area: None,
+            model_button_area: None,
+            fantasia_gutter_area: None,
+            orrery_borderless_area: None,
+            stage_panel_geom: None,
             header_portrait_area: None,
             header_card_area: None,
             bay_portrait_area: None,
@@ -1416,6 +1470,7 @@ impl App {
             module_host,
             live_modules,
             agy_acp: crate::agent::agy_acp::AgyAcpSession::new(),
+            control_socket: None,
         };
         // Wake the village: adopt the persisted hamlet and start the single
         // sensing thread (forge + heads, staggered probes). Never under test —

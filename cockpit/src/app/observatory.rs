@@ -1006,10 +1006,7 @@ fn active_campaign_motion(width: usize, time: f32) -> Line<'static> {
         .ok()
         .and_then(|mut rows| (!rows.is_empty()).then(|| rows.remove(0)))
         .unwrap_or_default();
-    Line::from(Span::styled(
-        row,
-        Style::new().fg(HUD_BLUE).add_modifier(Modifier::DIM),
-    ))
+    Line::from(Span::styled(row, Style::new().fg(HUD_PHOSPHOR)))
 }
 
 fn report_title_line(report: &Report) -> Line<'static> {

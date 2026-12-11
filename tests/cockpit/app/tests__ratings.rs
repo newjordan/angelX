@@ -86,10 +86,31 @@ fn brain_route_plus_minus_rates_last_answer_without_selecting_a_model() {
 }
 
 #[test]
-fn pending_feedback_buttons_are_responsive_mouseable_and_reclaimed() {
+fn pending_feedback_buttons_are_private_dev_only_and_reclaimed_when_enabled() {
+    use crate::tests::TestEnvGuard;
     use ratatui::crossterm::event::{MouseButton, MouseEventKind};
 
     let _guard = env_lock();
+    // Public builds must NOT show the private-dev `[+ useful] [- miss]` top rail.
+    {
+        let _off = TestEnvGuard::unset("ANGEL_DEV_FEEDBACK");
+        let mut app = seed_preview_app();
+        app.bag = Bag::for_reasoning_render_test();
+        app.last_completed_route = Some(LastCompletedRoute {
+            route: crate::agent::club::RouteIdentity {
+                driver: "openai".to_string(),
+                model: Some("gpt-5.6-sol".to_string()),
+                reasoning_effort: Some("medium".to_string()),
+            },
+            completed_ms: 123,
+            verdict: None,
+        });
+        let public_text = render_app_text(&mut app, 144, 48);
+        assert!(!public_text.contains("[+ useful]"), "public UI must hide private rating rail:\n{public_text}");
+        assert!(!public_text.contains("[- miss]"), "public UI must hide private rating rail:\n{public_text}");
+    }
+
+    let _on = TestEnvGuard::set("ANGEL_DEV_FEEDBACK", "1");
     for (width, height) in [(144, 48), (90, 30), (72, 24)] {
         let mut app = seed_preview_app();
         app.bag = Bag::for_reasoning_render_test();
@@ -175,12 +196,14 @@ fn process_fixed_reasoning_hint_is_visible_but_not_clickable() {
     let _guard = env_lock();
     let mut app = seed_preview_app();
     app.bag = Bag::for_fixed_reasoning_render_test();
+    app.open_agent_menu(crate::ui::agent_panel::controls::AgentMenuKind::Model);
     let text = render_app_text(&mut app, 144, 48);
-    assert!(text.contains("[THINK:high·fixed]"), "{text}");
+    assert!(text.contains("High · fixed"), "{text}");
     assert!(
-        app.agent_buttons
-            .iter()
-            .all(|(_, button)| *button != AgentButton::ReasoningEffort),
+        app.agent_menu_hits.iter().all(|(_, action)| !matches!(
+            action,
+            crate::ui::agent_panel::controls::AgentMenuAction::SelectEffort { .. }
+        )),
         "process-global reasoning hints must remain read-only"
     );
 }

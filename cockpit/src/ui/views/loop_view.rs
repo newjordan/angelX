@@ -114,12 +114,18 @@ pub(crate) fn ticker_rows(app: &App, root: Rect) -> u16 {
     loop_card::TICKER_ROWS
 }
 
+fn composer_y(app: &App) -> Option<u16> {
+    app.panel_frames
+        .get(crate::ui::panels::PanelKind::Input)
+        .map(|r| r.y)
+}
+
 pub(crate) fn occluder(root: Rect, app: &App) -> Option<Rect> {
     if app.loop_dialog.is_none() {
         return None;
     }
     #[cfg(feature = "glass")]
-    if crate::ui::glass::active() && loop_card::card_plan(root).is_some() {
+    if crate::ui::glass::active() && loop_card::card_plan_above(root, composer_y(app)).is_some() {
         return None;
     }
     Some(loop_card::terminal_area(root))
@@ -127,16 +133,17 @@ pub(crate) fn occluder(root: Rect, app: &App) -> Option<Rect> {
 
 pub(crate) fn render(frame: &mut Frame, app: &mut App) {
     let root = frame.area();
+    let comp_y = composer_y(app);
     if let Some(dialog) = app.loop_dialog.as_ref() {
         app.loop_card.launch = None;
         #[cfg(feature = "glass")]
         if crate::ui::glass::active()
-            && let Some(plan) = loop_card::card_plan(root)
+            && let Some(plan) = loop_card::card_plan_above(root, comp_y)
         {
             let art = crate::ui::glass::cell_pixels()
                 .and_then(|cell| loop_card::art(loop_card::art_key(plan, cell)));
             if let Some((card, hits)) =
-                loop_card::card(root, dialog, art.as_deref(), loop_card::Phase::Open)
+                loop_card::card_above(root, comp_y, dialog, art.as_deref(), loop_card::Phase::Open)
             {
                 app.loop_dialog_hits = hits;
                 crate::ui::glass::set_card(Some(card));
@@ -218,12 +225,13 @@ fn render_window(
     if let Some((dialog, at)) = app.loop_card.launch.as_ref() {
         let t = now.saturating_duration_since(*at).as_secs_f32();
         if t < LAUNCH_HOLD {
+            let comp_y = composer_y(app);
             let art = crate::ui::glass::cell_pixels().and_then(|cell| {
-                loop_card::card_plan(root)
+                loop_card::card_plan_above(root, comp_y)
                     .and_then(|plan| loop_card::art(loop_card::art_key(plan, cell)))
             });
             if let Some((card, _)) =
-                loop_card::card(root, dialog, art.as_deref(), loop_card::Phase::Launch)
+                loop_card::card_above(root, comp_y, dialog, art.as_deref(), loop_card::Phase::Launch)
             {
                 crate::ui::glass::set_card(Some(card));
             }

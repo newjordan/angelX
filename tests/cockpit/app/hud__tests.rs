@@ -25,8 +25,8 @@ fn merge_turns_shared_corners_into_junctions() {
     merge_panel_borders(&mut buf, &[top, bottom]);
     assert_eq!(buf.cell((0, 2)).unwrap().symbol(), "├");
     assert_eq!(buf.cell((9, 2)).unwrap().symbol(), "┤");
-    assert_eq!(buf.cell((0, 0)).unwrap().symbol(), "╭");
-    assert_eq!(buf.cell((9, 4)).unwrap().symbol(), "╯");
+    assert_eq!(buf.cell((0, 0)).unwrap().symbol(), "┌");
+    assert_eq!(buf.cell((9, 4)).unwrap().symbol(), "┘");
 }
 
 #[test]
@@ -121,4 +121,70 @@ fn merge_leaves_titles_and_content_alone() {
     buf.cell_mut((3, 2)).unwrap().set_symbol("T");
     merge_panel_borders(&mut buf, &[a, b]);
     assert_eq!(buf.cell((3, 2)).unwrap().symbol(), "T");
+}
+
+#[test]
+fn visual_theme_parses_aliases_and_cycles_cleanly() {
+    for alias in ["frost", "obsidian", "default", "ice", "slate", "glass", "lake"] {
+        assert_eq!(VisualTheme::parse(alias), Some(VisualTheme::Frost), "{alias}");
+    }
+    for alias in [
+        "deep-dark",
+        "deepdark",
+        "deep_dark",
+        "deep",
+        "dark",
+        "black",
+        "void",
+        "oled",
+        "pitch",
+        "PITCH-BLACK",
+    ] {
+        assert_eq!(
+            VisualTheme::parse(alias),
+            Some(VisualTheme::DeepDark),
+            "{alias}"
+        );
+    }
+    for alias in ["neon", "frost-glass", "frostglass", "glow", "electric", "violet"] {
+        assert_eq!(VisualTheme::parse(alias), Some(VisualTheme::Neon), "{alias}");
+    }
+    for alias in ["matrix", "green", "phosphor", "emerald", "zion"] {
+        assert_eq!(VisualTheme::parse(alias), Some(VisualTheme::Matrix), "{alias}");
+    }
+    assert_eq!(VisualTheme::parse("neon-pink"), None);
+    assert_eq!(VisualTheme::Frost.next(), VisualTheme::DeepDark);
+    assert_eq!(VisualTheme::DeepDark.next(), VisualTheme::Neon);
+    assert_eq!(VisualTheme::Neon.next(), VisualTheme::Matrix);
+    assert_eq!(VisualTheme::Matrix.next(), VisualTheme::Frost);
+    assert_eq!(VisualTheme::Frost.prev(), VisualTheme::Matrix);
+    assert_eq!(VisualTheme::Frost.card_panel_rgb(), None);
+    assert_eq!(VisualTheme::DeepDark.card_panel_rgb(), Some([10, 17, 23]));
+    assert_eq!(VisualTheme::Neon.card_panel_rgb(), Some([24, 20, 40]));
+    assert_eq!(VisualTheme::Matrix.card_panel_rgb(), Some([6, 18, 12]));
+}
+
+#[test]
+fn visual_theme_switches_modal_surfaces_live() {
+    let _guard = crate::tests::env_lock();
+    let prev = visual_theme();
+    let _ = set_visual_theme(VisualTheme::Frost, false);
+    assert_eq!(visual_theme(), VisualTheme::Frost);
+    assert_eq!(modal_bg(), HUD_MODAL_BG);
+    assert_eq!(pick_bg(), HUD_PICK_BG);
+
+    let _ = set_visual_theme(VisualTheme::DeepDark, false);
+    assert_eq!(visual_theme(), VisualTheme::DeepDark);
+    assert_eq!(modal_bg(), Color::Rgb(2, 3, 5));
+    assert_eq!(pick_bg(), Color::Rgb(10, 28, 42));
+
+    let _ = set_visual_theme(VisualTheme::Neon, false);
+    assert_eq!(visual_theme(), VisualTheme::Neon);
+    assert_eq!(modal_bg(), Color::Rgb(22, 18, 38));
+
+    let _ = set_visual_theme(VisualTheme::Matrix, false);
+    assert_eq!(visual_theme(), VisualTheme::Matrix);
+    assert_eq!(modal_bg(), Color::Rgb(5, 16, 10));
+
+    let _ = set_visual_theme(prev, false);
 }

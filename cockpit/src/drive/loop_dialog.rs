@@ -130,8 +130,8 @@ const DURATIONS: &[DurationChoice] = &[
         secs: 4 * 60 * 60,
     },
     DurationChoice {
-        label: "5d",
-        secs: 5 * 24 * 60 * 60,
+        label: "24h",
+        secs: 24 * 60 * 60,
     },
     DurationChoice {
         label: "endless",
@@ -153,6 +153,10 @@ const ITERATIONS: &[IterChoice] = &[
         iters: 100,
     },
     IterChoice {
+        label: "250",
+        iters: 250,
+    },
+    IterChoice {
         label: "endless",
         iters: 0,
     },
@@ -162,16 +166,20 @@ const CUSTOM_SLOT_MARK: &str = "custom";
 
 const BUDGETS: &[BudgetChoice] = &[
     BudgetChoice {
-        label: "250k",
-        tokens: 250_000,
-    },
-    BudgetChoice {
         label: "1m",
         tokens: 1_000_000,
     },
     BudgetChoice {
-        label: "2m",
-        tokens: 2_000_000,
+        label: "10m",
+        tokens: 10_000_000,
+    },
+    BudgetChoice {
+        label: "50m",
+        tokens: 50_000_000,
+    },
+    BudgetChoice {
+        label: "250m",
+        tokens: 250_000_000,
     },
     BudgetChoice {
         label: "endless",
@@ -204,13 +212,10 @@ impl LoopLaunchDialog {
             interval_secs,
             deli: false,
             purpose: LoopLaunchPurpose::AgentLoop,
-            duration_idx: DURATIONS
-                .iter()
-                .position(|choice| choice.secs == 5 * 24 * 60 * 60)
-                .expect("5d duration is built in"),
+            duration_idx: DURATIONS.len(),
             laps: ENDLESS_LAPS,
             budget_idx: BUDGETS.len() - 1,
-            custom_duration: None,
+            custom_duration: Some(5 * 24 * 60 * 60),
             custom_iterations: None,
             custom_budget: None,
             podrace: true,

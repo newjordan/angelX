@@ -148,6 +148,7 @@ impl RedStreak {
 pub(crate) struct Untested {
     last_attempt: Option<u64>,
     edited_since: bool,
+    edited_paths: Vec<String>,
 }
 
 impl Untested {
@@ -155,9 +156,37 @@ impl Untested {
         self.edited_since = true;
     }
 
+    pub(crate) fn note_edit_paths(&mut self, paths: &[String]) {
+        self.edited_since = true;
+        for path in paths {
+            let path = path.trim();
+            if !path.is_empty() && !self.edited_paths.iter().any(|known| known == path) {
+                self.edited_paths.push(path.to_string());
+            }
+        }
+    }
+
     pub(crate) fn note_attempt(&mut self, workspace: Option<u64>) {
         self.last_attempt = workspace;
         self.edited_since = false;
+        self.edited_paths.clear();
+    }
+
+    pub(crate) fn note_deliverable_run(
+        &mut self,
+        call: &ToolCall,
+        succeeded: bool,
+        workspace: impl FnOnce() -> Option<u64>,
+    ) -> bool {
+        if !succeeded {
+            return false;
+        }
+        let ran_explicit = runs_explicit_verification_command(call);
+        if !ran_explicit && (!self.edited_since || !runs_edited_file(call, &self.edited_paths)) {
+            return false;
+        }
+        self.note_attempt(workspace());
+        true
     }
 
     pub(crate) fn fact(
@@ -193,6 +222,238 @@ pub(crate) fn is_test_attempt(
                 .is_some_and(|entry| {
                     entry.outcome.verification != VerificationOutcome::NotApplicable
                 }))
+}
+
+const NON_RUNNING_PROGRAMS: &str = "cat bat less more head tail tac nl wc grep egrep fgrep rg ag \
+    ack find fd ls tree stat file du df echo printf pwd cd pushd popd true false : test [ [[ type \
+    which whereis command hash diff cmp sha1sum sha256sum sha512sum md5sum cksum b3sum xxd hexdump \
+    od strings readlink realpath basename dirname date sleep id whoami uname nproc printenv git \
+    sort uniq cut tr awk gawk sed jq chmod chown chgrp mkdir rmdir touch cp mv rm ln tee mktemp \
+    export set unset exit return trap shift alias ps pgrep kill pkill \
+    rustfmt black ruff flake8 pylint mypy pyright eslint prettier clang-format gofmt shfmt \
+    shellcheck hadolint yamllint clippy-driver \
+    gcc g++ cc c++ clang clang++ rustc javac tsc make gmake cmake ninja meson bazel scons ld ar";
+
+const COMMAND_PREFIXES: &[&str] = &[
+    "time", "nice", "nohup", "exec", "env", "sudo", "stdbuf", "then", "do", "else", "if", "elif",
+    "while", "until", "!",
+];
+
+const CONTROL_WORDS: &[&str] = &["for", "case", "select", "in", "done", "fi", "esac"];
+
+const CHECK_ONLY_ARGS: &[&str] = &[
+    "py_compile",
+    "compileall",
+    "--check",
+    "--syntax-only",
+    "-fsyntax-only",
+    "--noEmit",
+    "-c",
+];
+
+pub(crate) fn runs_explicit_verification_command(call: &ToolCall) -> bool {
+    if call.name != "shell" {
+        return false;
+    }
+    let Some(command) = crate::agent::tools::shell::shell_command_arg(&call.args) else {
+        return false;
+    };
+    command
+        .split([';', '|', '&', '\n'])
+        .any(segment_runs_explicit_verification)
+}
+
+fn segment_runs_explicit_verification(segment: &str) -> bool {
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let Some(at) = program_word(&words) else {
+        return false;
+    };
+    let program = words[at].trim_start_matches(['(', '{', '$']);
+    let name = last_path_component(program);
+    let args = &words[at + 1..];
+    if matches!(name, "make" | "gmake") {
+        let mut idx = 0;
+        let mut in_test_dir = false;
+        let mut has_test_target = false;
+        while idx < args.len() {
+            let arg = args[idx];
+            if matches!(arg, "-C" | "--directory") {
+                if let Some(dir) = args.get(idx + 1) {
+                    in_test_dir |= dir.split(['/', '\\']).any(|part| {
+                        matches!(
+                            part.to_ascii_lowercase().as_str(),
+                            "test" | "tests" | "testsuite" | "spec" | "specs"
+                        )
+                    });
+                }
+                idx += 2;
+                continue;
+            }
+            if let Some(dir) = arg
+                .strip_prefix("--directory=")
+                .or_else(|| arg.strip_prefix("-C"))
+                .filter(|dir| !dir.is_empty())
+            {
+                in_test_dir |= dir.split(['/', '\\']).any(|part| {
+                    matches!(
+                        part.to_ascii_lowercase().as_str(),
+                        "test" | "tests" | "testsuite" | "spec" | "specs"
+                    )
+                });
+                idx += 1;
+                continue;
+            }
+            if !arg.starts_with('-') && !arg.contains('=') {
+                let target = arg.to_ascii_lowercase();
+                if matches!(target.as_str(), "test" | "tests" | "check" | "testsuite") {
+                    has_test_target = true;
+                }
+            }
+            idx += 1;
+        }
+        return in_test_dir || has_test_target;
+    }
+    let is_script_interp = matches!(
+        name,
+        "python" | "python3" | "sh" | "bash" | "zsh" | "dash" | "node" | "ruby" | "perl" | "Rscript" | "julia"
+    );
+    if !is_script_interp {
+        return false;
+    }
+    if args.iter().any(|arg| CHECK_ONLY_ARGS.contains(arg))
+        || (matches!(name, "sh" | "bash" | "zsh" | "dash") && args.contains(&"-n"))
+        || args.contains(&"-e")
+    {
+        return false;
+    }
+    for arg in args {
+        if arg.starts_with('-') {
+            if matches!(*arg, "-c" | "-m") {
+                return false;
+            }
+            continue;
+        }
+        let clean = arg.trim_matches(|ch| matches!(ch, '"' | '\'' | ')' | ';'));
+        let base = last_path_component(clean).to_ascii_lowercase();
+        let stem = base.split('.').next().unwrap_or(&base);
+        return stem == "verify"
+            || stem.starts_with("verify_")
+            || stem.starts_with("verify-")
+            || stem.ends_with("_verify")
+            || stem == "tests"
+            || stem.starts_with("test_")
+            || stem.ends_with("_test")
+            || stem.starts_with("check_");
+    }
+    false
+}
+
+pub(crate) fn runs_edited_file(call: &ToolCall, edited: &[String]) -> bool {
+    if call.name != "shell" {
+        return false;
+    }
+    let Some(command) = crate::agent::tools::shell::shell_command_arg(&call.args) else {
+        return false;
+    };
+    command
+        .split([';', '|', '&', '\n'])
+        .any(|segment| segment_runs_edited_file(segment, edited))
+}
+
+fn last_path_component(token: &str) -> &str {
+    token.rsplit(['/', '\\']).next().unwrap_or(token)
+}
+
+fn is_env_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.chars()
+            .next()
+            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    })
+}
+
+fn program_word(words: &[&str]) -> Option<usize> {
+    let mut at = 0;
+    while at < words.len() {
+        let word = words[at].trim_start_matches(['(', '{', '$']);
+        if word.is_empty() || COMMAND_PREFIXES.contains(&word) || is_env_assignment(word) {
+            at += 1;
+        } else if word == "timeout" {
+            at += 1;
+            while words.get(at).is_some_and(|arg| {
+                arg.starts_with(['-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+            }) {
+                at += 1;
+            }
+        } else {
+            return (!CONTROL_WORDS.contains(&word)).then_some(at);
+        }
+    }
+    None
+}
+
+fn runs_project_entry_point(name: &str, args: &[&str]) -> bool {
+    let subcommand = args.iter().find(|arg| !arg.starts_with('-')).copied();
+    match name {
+        "cargo" | "go" | "dotnet" | "uv" | "poetry" => subcommand == Some("run"),
+        "npm" | "pnpm" | "yarn" | "bun" => matches!(subcommand, Some("run" | "start")),
+        _ => false,
+    }
+}
+
+fn segment_runs_edited_file(segment: &str, edited: &[String]) -> bool {
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let Some(at) = program_word(&words) else {
+        return false;
+    };
+    let program = words[at].trim_start_matches(['(', '{', '$']);
+    let name = last_path_component(program);
+    let args = &words[at + 1..];
+    let is_script_interp = matches!(
+        name,
+        "python" | "python3" | "sh" | "bash" | "zsh" | "dash" | "node" | "ruby" | "perl"
+    );
+    if NON_RUNNING_PROGRAMS
+        .split_whitespace()
+        .any(|known| known == name)
+        || args.iter().any(|arg| {
+            CHECK_ONLY_ARGS.contains(arg) && !(*arg == "-c" && is_script_interp)
+        })
+        || (matches!(name, "sh" | "bash" | "zsh" | "dash") && args.contains(&"-n"))
+    {
+        return false;
+    }
+    if runs_project_entry_point(name, args) {
+        return true;
+    }
+    let files: Vec<&str> = edited
+        .iter()
+        .map(|path| last_path_component(path))
+        .filter(|file| !file.is_empty())
+        .collect();
+    let stems: Vec<&str> = files
+        .iter()
+        .filter_map(|file| file.rsplit_once('.'))
+        .map(|(stem, _)| stem)
+        .filter(|stem| stem.len() >= 2)
+        .collect();
+    let tokens: Vec<&str> = segment
+        .split(|ch: char| ch.is_whitespace() || "\"'`()<>=,:{}[]".contains(ch))
+        .filter(|token| !token.is_empty())
+        .collect();
+    tokens
+        .iter()
+        .any(|token| files.contains(&last_path_component(token)))
+        || (program.contains('/') && stems.contains(&name))
+        || tokens.windows(2).any(|pair| {
+            matches!(pair[0], "import" | "from" | "require" | "-m")
+                && last_path_component(pair[1])
+                    .split('.')
+                    .any(|part| stems.contains(&part))
+        })
 }
 
 pub(crate) struct GreenRun {
@@ -632,3 +893,7 @@ fn task_accept_result(
 #[cfg(test)]
 #[path = "../../../../../tests/cockpit/harness/book__accept_capture_tests.rs"]
 mod capture_tests;
+
+#[cfg(test)]
+#[path = "../../../../../tests/cockpit/harness/book__verification_run_tests.rs"]
+mod run_tests;

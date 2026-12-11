@@ -496,19 +496,25 @@ pub(crate) struct TaskPaceResolution {
 
 pub(crate) const ENGINEERING_CONTRACT_ENV: &str = "ANGEL_TASK_ENGINEERING_CONTRACT";
 const CLOCK_CHECKPOINT_SECS: &[u64] = &[420, 780, 1200, 1680, 2400];
+const COMP_CLOCK_CHECKPOINT_SECS: &[u64] = &[900, 1800, 2700, 3600, 5400];
 
 pub(crate) fn elapsed_clock_checkpoint_note(
     elapsed_secs: u64,
     deliverable_mutated: bool,
     next_idx: &mut usize,
 ) -> Option<String> {
-    if !super::env_flag(ENGINEERING_CONTRACT_ENV, false) {
+    let task_contract = super::env_flag(ENGINEERING_CONTRACT_ENV, false);
+    let comp_mode = !task_contract && crate::drive::comp_mode::enabled();
+    if !task_contract && !comp_mode {
         return None;
     }
+    let checkpoints = if task_contract {
+        CLOCK_CHECKPOINT_SECS
+    } else {
+        COMP_CLOCK_CHECKPOINT_SECS
+    };
     let mut crossed = false;
-    while *next_idx < CLOCK_CHECKPOINT_SECS.len()
-        && elapsed_secs >= CLOCK_CHECKPOINT_SECS[*next_idx]
-    {
+    while *next_idx < checkpoints.len() && elapsed_secs >= checkpoints[*next_idx] {
         crossed = true;
         *next_idx += 1;
     }
@@ -516,6 +522,16 @@ pub(crate) fn elapsed_clock_checkpoint_note(
         return None;
     }
     let mins = elapsed_secs / 60;
+    if comp_mode {
+        let guidance = if deliverable_mutated {
+            "mid-turn competition checkpoint: verify your edited candidate against the exact local/board gate, NEVER overwrite a verified winner before a replacement passes, and submit any verified strict frontier improvement promptly rather than repeating --dry-run"
+        } else if elapsed_secs >= 1800 {
+            "URGENT mid-turn competition checkpoint: no workspace edit yet — prototype and verify a structural candidate NOW before further passive analysis"
+        } else {
+            "mid-turn competition checkpoint: move from exploration into a concrete structural prototype and fast verification gate early"
+        };
+        return Some(format!("[clock: {mins}m elapsed — {guidance}]"));
+    }
     let guidance = if deliverable_mutated {
         "verify your current target deliverable on disk; NEVER delete/overwrite a valid passing deliverable before a replacement run completes, do not kill/restart a healthy long compute job late, avoid speculative sweeps, and finish as soon as all explicit requirements pass"
     } else if elapsed_secs >= 780 {
@@ -524,6 +540,15 @@ pub(crate) fn elapsed_clock_checkpoint_note(
         "no target deliverable edited yet; write a working end-to-end deliverable to its exact required target path early before further exploration or benchmarking"
     };
     Some(format!("[clock: {mins}m elapsed — {guidance}]"))
+}
+
+/// Long-horizon competition engineering discipline distilled from the OpenRSI
+/// & v29 harness benchmarks, active automatically in podrace / `--comp` mode.
+pub(crate) fn competition_engineering_contract() -> &'static str {
+    "## Competition engineering contract\n\
+     - Verifier-contract fidelity: audit the actual verifier and scoring code; use every operation permitted by the contract without self-imposed restrictions, and never submit unverified or approximate hacks that fail exactness/edge gates.\n\
+     - Frontier-win & Pareto discipline: bank and submit ANY verified strict improvement over the live leaderboard frontier immediately (including 0.01-unit / <0.1% wins on precision or proof-bound boards — never discard or delay a real win chasing an arbitrary percentage leap); attack the dominant structural bottleneck for new prototypes, and fuse unfused Pareto component wins before redundant exploration.\n\
+     - Deliver-first & atomic replacement: check CPU/RAM limits before heavy runs, run a fast smoke/component gate (seconds) before multi-minute builds or full replays, NEVER overwrite or discard a verified winner before a replacement passes, and ship verified wins promptly instead of repeating --dry-run."
 }
 
 pub(crate) fn task_engineering_contract() -> Option<String> {

@@ -212,6 +212,7 @@ pub fn missing(line: &str) {
 
 fn roots() -> Vec<PathBuf> {
     [
+        crate::delve_root(),
         std::env::var_os("ANGEL_RESOURCE_DIR")
             .filter(|d| !d.is_empty())
             .map(PathBuf::from),

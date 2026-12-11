@@ -50,9 +50,11 @@ const LEGACY_ENTRY_SHA256: &str =
 impl ScienceSnapshot {
     fn load() -> Result<std::sync::Arc<Self>, String> {
         const FILES: &[&str] = &["scripts/runtime/science-brief.mjs", "lib/science/brief.mjs"];
-        let generation = crate::platform::worker_snapshot::Snapshot::capture(
+        const EMBEDDED_ENTRY: &[u8] = include_bytes!("../../../scripts/runtime/science-brief.mjs");
+        const EMBEDDED_LIB: &[u8] = include_bytes!("../../../lib/science/brief.mjs");
+        let generation = crate::platform::worker_snapshot::Snapshot::capture_or_embedded(
             &crate::platform::runtime_paths::root(),
-            FILES,
+            &[(FILES[0], EMBEDDED_ENTRY), (FILES[1], EMBEDDED_LIB)],
             "science",
         )?;
         let entry =

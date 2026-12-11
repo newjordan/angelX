@@ -1,0 +1,20 @@
+# The Delve (co-op dungeon, kingdom overworld, and Knights Wish) as a separate
+# cartridge for angelX. Core angelX ships only Glass and the coding CLI; plug
+# this cartridge in to install the Delve binaries and game assets into
+# ~/.angelX/cartridges/delve. Remove that folder to unplug it.
+id = "delve"
+label = "The Delve"
+
+[plugin]
+version = "0.2.10"
+description = "The co-op dungeon, kingdom overworld, and Knights Wish game cartridge for angelX."
+authors = ["angelX contributors"]
+license = "MIT"
+repository = "https://github.com/newjordan/angelX"
+keywords = ["game", "dungeon", "delve", "kingdom", "co-op"]
+setup = "setup.sh"
+
+[[commands]]
+name = "delve"
+usage = "[status | help]"
+skills = ["delve"]

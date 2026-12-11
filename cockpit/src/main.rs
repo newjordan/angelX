@@ -354,6 +354,7 @@ where
     // first frame so a restarted self continues the same conversation. One
     // SessionStart follows — `resume` when that load landed, otherwise
     // `startup` for the fresh session.
+    app.start_control_socket();
     app.announce_startup_session(launch.resume);
     eprintln!("RUN: entering event loop");
     let mut applied_title: Option<String> = None;
@@ -604,9 +605,9 @@ mod rollout_export_output_tests;
 const CLI_HELP: &str = r#"angelX — terminal cockpit and competition/RL task runner
 
 USAGE
-  angel [--yolo] [--turbo|--comp]                     Open the terminal cockpit
-  angel [--yolo] [--turbo|--comp] --task-json [OPTIONS] [PROMPT|-]
-  angel [--yolo] [--turbo|--comp] --task [OPTIONS] [PROMPT|-]
+  angel [--yolo] [--daybreak] [--turbo|--comp]        Open the terminal cockpit
+  angel [--yolo] [--daybreak] [--turbo|--comp] --task-json [OPTIONS] [PROMPT|-]
+  angel [--yolo] [--daybreak] [--turbo|--comp] --task [OPTIONS] [PROMPT|-]
   angel --export-harness-rollout [--workspace DIR] <ID|--all> <PATH|->
   angel --audit-harness-rollout [--workspace DIR] <ID> <PATH|->
   angel --bind-graph-reward [--workspace DIR] <EPISODE_ID> <TRACE_ID> <REWARD_JSON>
@@ -928,6 +929,7 @@ fn main() -> std::io::Result<()> {
     for arg in &entry_args[..entry_args.len() - mode_args.len()] {
         match arg.to_str() {
             Some("--yolo") => yolo::set(true),
+            Some("--daybreak") => unsafe { std::env::set_var("ANGEL_DAYBREAK", "1") },
             Some("--comp" | "--lean" | "--turbo" | "--angelturbo") => comp_mode::set(true),
             _ => unreachable!("checked global option"),
         }
@@ -1047,6 +1049,7 @@ fn main() -> std::io::Result<()> {
     while let Some(arg) = raw_args.first() {
         match arg.as_str() {
             "--yolo" => yolo::set(true),
+            "--daybreak" => unsafe { std::env::set_var("ANGEL_DAYBREAK", "1") },
             "--comp" | "--lean" | "--turbo" | "--angelturbo" => comp_mode::set(true),
             _ => break,
         }
@@ -1055,6 +1058,11 @@ fn main() -> std::io::Result<()> {
 
     if yolo::enabled() {
         eprintln!("[angel] {}", yolo::status_text());
+    }
+    if harness::env_flag("ANGEL_DAYBREAK", false)
+        && !matches!(raw_args.first().map(String::as_str), Some("--build-info" | "--jev-json"))
+    {
+        eprintln!("[angel] daybreak blue enabled (ANGEL_DAYBREAK=1)");
     }
     if comp_mode::enabled() {
         eprintln!("[angel] {}", comp_mode::status_text());

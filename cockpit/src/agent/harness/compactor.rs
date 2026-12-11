@@ -133,6 +133,12 @@ fn spawn(
                 None,
                 &AtomicBool::new(false),
             );
+            if super::compact::is_compact_url_label(helper.label()) {
+                match &answer {
+                    Ok(_) => super::compact::note_compact_url_success(),
+                    Err(_) => super::compact::note_compact_url_failure(),
+                }
+            }
             let _ = send.send(answer);
         });
     Digesting {

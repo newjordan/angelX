@@ -219,6 +219,121 @@ fn loop_initial_tier_honors_selected_oauth_model_and_explicit_override() {
 }
 
 #[test]
+fn loop_club_preserves_selected_model_slot_and_cli_effort_when_labels_collide() {
+    let _lock = crate::tests::env_lock();
+    let _local_pin = crate::tests::TestEnvGuard::unset("ANGEL_LOOP_LOCAL_CLUB");
+    let _sota_pin = crate::tests::TestEnvGuard::unset("ANGEL_LOOP_SOTA_CLUB");
+    let _sota_on = crate::tests::TestEnvGuard::unset("ANGEL_LOOP_SOTA");
+    let _allow_oai = crate::tests::TestEnvGuard::unset("ANGEL_LOOP_SOTA_ALLOW_OPENAI");
+
+    struct SharedDriverSlot {
+        model: String,
+        levels: Vec<String>,
+        effort: std::sync::Mutex<String>,
+    }
+    impl Club for SharedDriverSlot {
+        fn respond(&self, _: &str) -> Result<String, String> {
+            Ok(self.model.clone())
+        }
+        fn label(&self) -> &str {
+            "openai"
+        }
+        fn live_model_name(&self) -> Option<String> {
+            Some(self.model.clone())
+        }
+        fn supports_exact_launch_model(&self, model: &str) -> bool {
+            self.model == model
+        }
+        fn reasoning_effort(&self) -> Option<String> {
+            self.effort.lock().ok().map(|e| e.clone())
+        }
+        fn reasoning_levels(&self) -> &[String] {
+            &self.levels
+        }
+        fn set_reasoning_effort(&self, requested: &str) -> Option<String> {
+            let found = self
+                .levels
+                .iter()
+                .find(|l| l.eq_ignore_ascii_case(requested))?
+                .clone();
+            *self.effort.lock().ok()? = found.clone();
+            Some(found)
+        }
+    }
+
+    let levels: Vec<String> = ["low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let sol: Arc<dyn Club> = Arc::new(SharedDriverSlot {
+        model: "gpt-6.2-sol".into(),
+        levels: levels.clone(),
+        effort: std::sync::Mutex::new("low".into()),
+    });
+    let astra: Arc<dyn Club> = Arc::new(SharedDriverSlot {
+        model: "gpt-6.2-astra".into(),
+        levels,
+        effort: std::sync::Mutex::new("low".into()),
+    });
+
+    let mut bag = crate::agent::club::Bag::for_render_test(&[(
+        "openai",
+        &[("gpt-6.2-sol", true), ("gpt-6.2-astra", true)],
+    )]);
+    assert!(bag.select_route(0, 0));
+    bag.replace_in_hand_club_for_test(Arc::clone(&sol));
+    assert!(bag.select_route(0, 1));
+    bag.replace_in_hand_club_for_test(Arc::clone(&astra));
+    assert_eq!(bag.set_reasoning_effort("max").as_deref(), Some("max"));
+
+    let local = select_loop_local_club(&bag).expect("local loop club");
+    assert_eq!(local.live_model_name().as_deref(), Some("gpt-6.2-astra"));
+    assert_eq!(local.reasoning_effort().as_deref(), Some("max"));
+
+    let sota = select_loop_sota_club(&bag).expect("sota loop club");
+    assert_eq!(sota.live_model_name().as_deref(), Some("gpt-6.2-astra"));
+    assert_eq!(sota.reasoning_effort().as_deref(), Some("max"));
+
+    let bound_club =
+        crate::agent::club::launch_effort(Arc::clone(&astra), "max", "cli").expect("cli effort");
+    let binding = crate::app::launch::BoundRoute {
+        club: bound_club,
+        route: bag.in_hand_route_identity(),
+        indices: bag.selected_route_indices(),
+        workspace: std::env::temp_dir(),
+        cli_effort: true,
+    };
+
+    let mut app = crate::seed_preview_app();
+    app.bag = bag;
+    app.launch_route = Some(binding);
+
+    app.loop_ctl.tier = EscalationTier::Local;
+    let club_local = app.loop_club();
+    assert_eq!(
+        club_local.live_model_name().as_deref(),
+        Some("gpt-6.2-astra")
+    );
+    assert_eq!(club_local.reasoning_effort().as_deref(), Some("max"));
+    assert_eq!(
+        club_local.resolved_model_defaults()["reasoning_effort_source"],
+        serde_json::json!("cli")
+    );
+
+    app.loop_ctl.tier = EscalationTier::Sota;
+    let club_sota = app.loop_club();
+    assert_eq!(
+        club_sota.live_model_name().as_deref(),
+        Some("gpt-6.2-astra")
+    );
+    assert_eq!(club_sota.reasoning_effort().as_deref(), Some("max"));
+    assert_eq!(
+        club_sota.resolved_model_defaults()["reasoning_effort_source"],
+        serde_json::json!("cli")
+    );
+}
+
+#[test]
 fn provider_account_error_delays_retry_without_stall_or_swarm_escalation() {
     let _lock = crate::tests::env_lock();
     let root = std::env::temp_dir().join(format!(

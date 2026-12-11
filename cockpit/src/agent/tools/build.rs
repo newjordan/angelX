@@ -1716,6 +1716,17 @@ pub(crate) struct RunTestsTool {
     cargo: PinnedCargo,
     native: PinnedNativeRuntimes,
 }
+/// Cheap pre-check used by auto-test hooks so we never inject a synthetic
+/// `run_tests` call into workspaces that have no detectable test runner
+/// (for example standalone scripts or data directories).
+pub(crate) fn has_detectable_test_runner(workspace: &Path) -> bool {
+    if cargo_workspace_root(workspace).is_some() {
+        return true;
+    }
+    let hits = crate::platform::workspace_lang::detect(workspace);
+    crate::platform::workspace_lang::plan_tests_for(workspace, &hits, None, None).is_some()
+}
+
 impl RunTestsTool {
     #[cfg(test)]
     pub(crate) fn in_dir(dir: PathBuf) -> Self {

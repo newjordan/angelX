@@ -269,6 +269,13 @@ pub trait Club: Send + Sync {
         None
     }
 
+    /// Whether this seat's own standing profile tells the model to omit prose
+    /// between tool calls (e.g. `Emit no prose between tool calls`), so the
+    /// silence guard does not scold compliant quiet tool hops.
+    fn expects_quiet_tool_calls(&self) -> bool {
+        false
+    }
+
     fn checked_launch_effort(&self, requested: &str) -> Result<String, String> {
         self.reasoning_levels()
             .iter()
@@ -653,6 +660,10 @@ impl Club for EffortScopedClub {
                 .map_or(&self.effort, |(wire, _)| wire)
                 .clone(),
         )
+    }
+
+    fn expects_quiet_tool_calls(&self) -> bool {
+        self.inner.expects_quiet_tool_calls()
     }
 
     fn resolved_model_defaults(&self) -> serde_json::Value {

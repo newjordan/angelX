@@ -33,11 +33,27 @@ pub(super) struct SilenceGuard {
 }
 
 impl SilenceGuard {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn observe(
         &mut self,
         text: Option<&str>,
         calls: &[ToolCall],
         reasoned: bool,
+    ) -> Option<String> {
+        self.observe_for_seat(text, calls, reasoned, false)
+    }
+
+    /// Observe one tool-calling hop. When `quiet_tools_expected` is true (e.g.
+    /// the active driver explicitly instructs "Emit no prose between tool calls"
+    /// or runs with active native reasoning), distinct textless tool hops are
+    /// normal and do not earn a `SILENT_HOP_LIMIT` scold, while repeated
+    /// identical tool batches (`SAME_CALL_LIMIT`) are still interrupted.
+    pub(super) fn observe_for_seat(
+        &mut self,
+        text: Option<&str>,
+        calls: &[ToolCall],
+        reasoned: bool,
+        quiet_tools_expected: bool,
     ) -> Option<String> {
         if calls.is_empty() {
             return None;
@@ -67,7 +83,11 @@ impl SilenceGuard {
         } else {
             1
         };
-        self.silent = if text.is_empty() { self.silent + 1 } else { 0 };
+        self.silent = if text.is_empty() && !quiet_tools_expected {
+            self.silent + 1
+        } else {
+            0
+        };
         self.last_text = Some(text.to_string());
         self.last_batch = Some(batch);
         let note = if self.same >= SAME_CALL_LIMIT {
@@ -85,7 +105,7 @@ impl SilenceGuard {
                 book::l_loops::WARNING,
                 self.same,
             )
-        } else if self.silent >= SILENT_HOP_LIMIT {
+        } else if !quiet_tools_expected && self.silent >= SILENT_HOP_LIMIT {
             format!(
                 "{} Your last {} tool calls came with no text. Before your next tool call, write \
                  one or two lines: what the latest result shows, and what you will change.",

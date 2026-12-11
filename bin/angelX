@@ -99,6 +99,10 @@ while [ $# -gt 0 ]; do
       export ANGEL_GLASS=1; shift ;;
     --term)
       export ANGEL_GLASS=0; shift ;;
+    --delve)
+      export ANGEL_DELVE=1; shift ;;
+    --no-delve)
+      export ANGEL_DELVE=0; shift ;;
     *) break ;;
   esac
 done
@@ -163,6 +167,9 @@ if [ -z "${ANGEL_GLASS:-}" ] && [ "$HEADLESS_MODE" = 0 ] \
   export ANGEL_GLASS=1
 fi
 DRAFT_SEEN=0
+GOAL_SEEN=0
+LOOP_SEEN=0
+UNATTENDED_SEEN=0
 RESUME_SEEN=0
 DRIVER_SEEN=0
 MODEL_SEEN=0
@@ -178,6 +185,17 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || _launch_invalid 'initial input requires text'
       _launch_text initial "$2" || _launch_invalid 'initial text must be nonblank UTF-8 within 256 KiB'
       DRAFT_SEEN=1; FORWARD_ARGS+=("$1" "$2"); shift 2 ;;
+    --goal | --loop)
+      case "$1" in
+        --goal) [ "$GOAL_SEEN" = 0 ] || _launch_invalid 'duplicate --goal or --loop'; GOAL_SEEN=1 ;;
+        --loop) [ "$LOOP_SEEN" = 0 ] || _launch_invalid 'duplicate --goal or --loop'; LOOP_SEEN=1 ;;
+      esac
+      [ $# -ge 2 ] || _launch_invalid '--goal and --loop require text'
+      _launch_text initial "$2" || _launch_invalid '--goal and --loop text must be nonblank UTF-8 within 256 KiB'
+      FORWARD_ARGS+=("$1" "$2"); shift 2 ;;
+    --unattended)
+      [ "$UNATTENDED_SEEN" = 0 ] || _launch_invalid 'duplicate --unattended'
+      UNATTENDED_SEEN=1; FORWARD_ARGS+=("$1"); shift ;;
     --resume)
       [ "$RESUME_SEEN" = 0 ] || _launch_invalid 'duplicate --resume'
       RESUME_SEEN=1; FORWARD_ARGS+=("$1"); shift
@@ -203,11 +221,17 @@ while [ $# -gt 0 ]; do
         export ANGEL_GLASS=1
       fi
       shift ;;
+    --delve)
+      export ANGEL_DELVE=1; shift ;;
+    --no-delve)
+      export ANGEL_DELVE=0; shift ;;
     *) _launch_invalid 'unknown or trailing interactive argument' ;;
   esac
 done
 [ "$MODEL_SEEN$DRIVER_SEEN" != 10 ] || _launch_invalid '--model requires an explicit concrete --driver'
 [ "$DRAFT_SEEN$RESUME_SEEN" != 11 ] || _launch_invalid 'initial text cannot be combined with --resume'
+[ "$DRAFT_SEEN$GOAL_SEEN" != 11 ] && [ "$DRAFT_SEEN$LOOP_SEEN" != 11 ] || _launch_invalid 'initial text cannot be combined with --goal or --loop'
+[ "$UNATTENDED_SEEN$LOOP_SEEN" != 10 ] || _launch_invalid '--unattended requires --loop'
 set -- ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
 if [ "$HEADLESS_MODE" = 0 ] && [ "${1:-}" = setup ] && [ "${2:-}" != --text ] && [ -t 0 ] && [ -t 1 ]; then
   [ "$#" -eq 1 ] || _launch_invalid 'usage: angelX setup [--text]'
@@ -270,7 +294,9 @@ _on_exit() {
   echo "$_ANGEL_LOG_STAMP   EXITED rc=$rc" >&9
 }
 trap _on_exit EXIT
-trap 'exit 129' HUP
+if [ "${UNATTENDED_SEEN:-0}" != 1 ] && [ "${HEADLESS_MODE:-0}" != 1 ]; then
+  trap 'exit 129' HUP
+fi
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -440,11 +466,9 @@ fi
 if [ "$(uname -s)" = "Darwin" ] && ! pkg-config --exists libavcodec libavformat libswscale 2>/dev/null; then
   SKIP_DEFAULT_FEATURES=1
 fi
-CARGO_FEATURES=glass,delve
-if [ "${ANGEL_DELVE:-1}" = "0" ]; then
-  CARGO_FEATURES=glass
-  [ "$SKIP_DEFAULT_FEATURES" = "1" ] || CARGO_FEATURES=glass,scryglass-video
-  SKIP_DEFAULT_FEATURES=1
+CARGO_FEATURES=glass
+if [ "${ANGEL_DELVE:-0}" = "1" ]; then
+  CARGO_FEATURES=glass,delve
 fi
 if [ "$SKIP_DEFAULT_FEATURES" = "1" ]; then
   CARGO_BUILD_ARGS+=(--no-default-features)
@@ -458,6 +482,34 @@ if [ "$PROFILE" = fast ] && [ -z "${ANGEL_FAST:-}" ] && [ "$BUILD_ONLY" = 0 ] \
   && { [ ! -x "$BIN" ] || [ "$COCKPIT_DIR/target/release/angel" -nt "$BIN" ]; }; then
   BIN="$COCKPIT_DIR/target/release/angel"
   RUN_PROFILE=release
+fi
+_angel_delve_cartridge() {
+  local dir
+  for dir in "${ANGEL_DELVE_DIR:-}" "${ANGELX_HOME:-$HOME/.angelX}/cartridges/delve" "$HOME/.angelX/cartridges/delve"; do
+    [ -n "$dir" ] && [ -x "$dir/bin/angel-delve" ] && { printf '%s\n' "$dir"; return 0; }
+  done
+  return 1
+}
+if [ "$ANGEL_PREBUILT" = "1" ] && [ "$BUILD_ONLY" = "0" ] && [ -z "${ANGEL_LAUNCH_BINARY:-}" ]; then
+  delve_cart=""
+  delve_cart=$(_angel_delve_cartridge || true)
+  if [ "${ANGEL_DELVE:-}" = "1" ]; then
+    if [ -n "$delve_cart" ]; then
+      BIN="$delve_cart/bin/angel-delve"
+      export ANGEL_DELVE_DIR="$delve_cart"
+      if [ -z "${ANGEL_DELVE_SYSTEM:-}" ] && [ -x "$delve_cart/cockpit/systems/delve/engine" ]; then
+        export ANGEL_DELVE_SYSTEM="$delve_cart/cockpit/systems/delve/engine"
+      fi
+    elif ! grep -qE '"delve": *true' "$ANGEL_DIR/PREBUILT.json"; then
+      _die "Delve cartridge is not installed. Install it with: angelX plugin install delve"
+    fi
+  elif [ -z "${ANGEL_DELVE:-}" ] && [ "$HEADLESS_MODE" = "0" ] && [ "$SESSION_MODE" = "0" ] && [ -n "$delve_cart" ]; then
+    BIN="$delve_cart/bin/angel-delve"
+    export ANGEL_DELVE_DIR="$delve_cart"
+    if [ -z "${ANGEL_DELVE_SYSTEM:-}" ] && [ -x "$delve_cart/cockpit/systems/delve/engine" ]; then
+      export ANGEL_DELVE_SYSTEM="$delve_cart/cockpit/systems/delve/engine"
+    fi
+  fi
 fi
 if [ -n "${ANGEL_LAUNCH_BINARY:-}" ]; then
   [ "${ANGEL_NO_BUILD:-}" = "1" ] || _die "ANGEL_LAUNCH_BINARY requires ANGEL_NO_BUILD=1"
@@ -661,7 +713,7 @@ if [ "${ANGEL_NO_BUILD:-}" != "1" ]; then
   echo "$_ANGEL_LOG_STAMP   $BUILD_BACKEND ${BUILD_COMMAND[*]}  git=$(git -C "$ANGEL_DIR" rev-parse --short HEAD 2>/dev/null || echo '?')  source=$SOURCE_BIND" >&9
   mkdir -p "$HOME/.angelX"
   cargo_log="$HOME/.angelX/cargo.log"
-  if [ "${ANGEL_DELVE:-1}" != "0" ] && [ "${ANGEL_HOT_SYSTEMS:-1}" != "0" ]; then
+  if [ "${ANGEL_DELVE:-0}" = "1" ] && [ "${ANGEL_HOT_SYSTEMS:-1}" != "0" ]; then
     node "$ANGEL_DIR/scripts/dev/systems.mjs" delve || _die "Delve system build failed"
   fi
   _angel_log_datetime

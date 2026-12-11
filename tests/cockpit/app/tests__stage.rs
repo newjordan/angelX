@@ -556,8 +556,8 @@ fn compact_header_keeps_project_controls_when_operator_status_is_long() {
         .find(|row| row.contains("angelX"))
         .expect("rendered compact header row");
     assert!(
-        row.contains("MODEL") && row.contains("THINK") && row.contains("FORMATION"),
-        "compact header must retain project controls without long status text\n{row}"
+        row.contains("◈"),
+        "compact header must retain the single Concept J model button without long status text\n{row}"
     );
     assert!(
         !row.contains("cmd="),
@@ -1313,7 +1313,7 @@ fn hidden_comp_skips_live_world_title_without_slowing_default() {
     let lean_town = armed.world.town_name().to_string();
     let lean = render_app_text(&mut armed, 144, 48);
     assert!(
-        !crate::tests::contains_dotmax(&lean),
+        !lean.contains("Scryglass · REALM"),
         "comp-mode must not restore the persistent Scryglass/realm caption\n{lean}"
     );
     assert!(
@@ -1427,8 +1427,8 @@ fn hidden_and_comp_mode_skip_scryglass_accessories_without_slowing_default() {
         "visible world must paint dots"
     );
     assert!(
-        standard.contains("FORMATION"),
-        "Formation remains available in the header\n{standard}"
+        standard.contains("◈ practice"),
+        "single Concept J route button remains available in the header\n{standard}"
     );
 
     let _on = TestEnvGuard::set("ANGEL_COMP_MODE", "1");

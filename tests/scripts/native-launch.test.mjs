@@ -712,17 +712,18 @@ for (const [name, env, profile, flags] of [
     const result = fixture.launch(env)
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), { profile })
-    assert.deepEqual(fixture.builds(), [{ args: ['build', '--locked', ...flags, '--no-default-features', '--features', 'glass,delve'], profile }])
+    assert.deepEqual(fixture.builds(), [{ args: ['build', '--locked', ...flags, '--no-default-features', '--features', 'glass'], profile }])
   })
 }
 
-test('hot-system build honors Delve opt-out and still gates enabled launches', (t) => {
+test('hot-system build stays off by default and gates explicit Delve launches', (t) => {
   for (const [name, env, buildsWorker, expectedStatus] of [
-    ['Delve disabled', { ANGEL_DELVE: '0', ANGEL_HOT_SYSTEMS: '1' }, false, 0],
-    ['Delve enabled', { ANGEL_HOT_SYSTEMS: '1' }, true, 0],
-    ['worker explicitly disabled', { ANGEL_HOT_SYSTEMS: '0' }, false, 0],
-    ['no-build launch', { ANGEL_HOT_SYSTEMS: '1', ANGEL_NO_BUILD: '1' }, false, 0],
-    ['worker failure', { ANGEL_HOT_SYSTEMS: '1', FIXTURE_WORKER_FAIL: '1' }, true, 1],
+    ['default console (no Delve)', { ANGEL_HOT_SYSTEMS: '1' }, false, 0],
+    ['Delve explicitly disabled', { ANGEL_DELVE: '0', ANGEL_HOT_SYSTEMS: '1' }, false, 0],
+    ['Delve opted in', { ANGEL_DELVE: '1', ANGEL_HOT_SYSTEMS: '1' }, true, 0],
+    ['worker explicitly disabled', { ANGEL_DELVE: '1', ANGEL_HOT_SYSTEMS: '0' }, false, 0],
+    ['no-build launch', { ANGEL_DELVE: '1', ANGEL_HOT_SYSTEMS: '1', ANGEL_NO_BUILD: '1' }, false, 0],
+    ['worker failure', { ANGEL_DELVE: '1', ANGEL_HOT_SYSTEMS: '1', FIXTURE_WORKER_FAIL: '1' }, true, 1],
   ]) {
     const fixture = launchFixture(t)
     writeFileSync(join(fixture.home, '.local/bin/node'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/worker-builds"\n[ "${FIXTURE_WORKER_FAIL:-0}" != 1 ]\n', { mode: 0o755 })
@@ -777,11 +778,11 @@ test('systems watcher rebuilds when its protocol dependency changes', async (t) 
   assert.equal(readFileSync(join(root, 'worker'), 'utf8'), 'worker')
 })
 
-test('ANGEL_DELVE=0 builds the console without the Delve', (t) => {
+test('ANGEL_DELVE=1 builds the cockpit with the Delve cartridge', (t) => {
   const fixture = buildFixture(t)
-  const result = fixture.launch({ ANGEL_DELVE: '0' })
+  const result = fixture.launch({ ANGEL_DELVE: '1' })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(fixture.builds(), [{ args: ['build', '--locked', '--profile', 'fast', '--no-default-features', '--features', 'glass'], profile: 'fast' }])
+  assert.deepEqual(fixture.builds(), [{ args: ['build', '--locked', '--profile', 'fast', '--no-default-features', '--features', 'glass,delve'], profile: 'fast' }])
 })
 
 test('machine source launches also use fast and build the same features as the window', (t) => {
@@ -789,7 +790,7 @@ test('machine source launches also use fast and build the same features as the w
   const result = fixture.launch({}, ['--build-info', '--json'])
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), { profile: 'fast' })
-  assert.deepEqual(fixture.builds(), [{ args: ['build', '--locked', '--profile', 'fast', '--no-default-features', '--features', 'glass,delve'], profile: 'fast' }])
+  assert.deepEqual(fixture.builds(), [{ args: ['build', '--locked', '--profile', 'fast', '--no-default-features', '--features', 'glass'], profile: 'fast' }])
 })
 
 for (const [name, prebuilt, env, profile] of [

@@ -517,3 +517,69 @@ fn an_in_flight_slot_weaves_a_constellation_and_a_verdict_clears_it() {
         submission_slot_line(&in_flight, 30)
     );
 }
+
+#[test]
+fn momentum_afterburner_scales_trench_rays_and_shows_heat_brackets_on_break() {
+    use crate::agent::harness::{MomentumSnapshot, MomentumTier};
+
+    let base = LoopState {
+        status: LoopStatus::Running,
+        iteration: 4,
+        max_iters: 25,
+        ..Default::default()
+    };
+    let overdrive = LoopState {
+        status: LoopStatus::Running,
+        iteration: 4,
+        max_iters: 25,
+        momentum: MomentumSnapshot {
+            xp: 720,
+            streak: 11,
+            best_streak: 11,
+            tier: MomentumTier::Overdrive,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let heat = LoopState {
+        status: LoopStatus::Running,
+        iteration: 4,
+        max_iters: 25,
+        momentum: MomentumSnapshot {
+            xp: 180,
+            streak: 0,
+            best_streak: 4,
+            tier: MomentumTier::Cold,
+            consecutive_failures: 3,
+            combo_broken: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let cold_frame = render(&base, &SubmissionSlotTelemetry::default(), &FleetState::default(), 1.75, 48, 16);
+    let ovr_frame = render(&overdrive, &SubmissionSlotTelemetry::default(), &FleetState::default(), 1.75, 48, 16);
+    let heat_frame = render(&heat, &SubmissionSlotTelemetry::default(), &FleetState::default(), 1.75, 48, 16);
+
+    assert_ne!(
+        flatten(&cold_frame),
+        flatten(&ovr_frame),
+        "Overdrive momentum must paint radial hyperdrive streaks on the trench canvas"
+    );
+    assert_ne!(
+        flatten(&cold_frame),
+        flatten(&heat_frame),
+        "Combo-broken heat state must paint corner warning brackets"
+    );
+    assert!(
+        heat_frame.lines.iter().any(|line| {
+            line.spans
+                .iter()
+                .any(|span| matches!(span.style.fg, Some(TUI_ALERT_RED) | Some(TUI_WARNING_AMBER)))
+        }),
+        "Heat brackets must use warning/alert phosphor tones"
+    );
+    let title_ovr = title(&overdrive);
+    assert!(title_ovr.contains("OVRDRV 11"), "{title_ovr}");
+    assert!(title_ovr.contains("720 XP"), "{title_ovr}");
+}

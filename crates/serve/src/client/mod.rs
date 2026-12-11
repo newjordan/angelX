@@ -15,13 +15,13 @@ pub use native::{LinkOptions, LinkStatus, NativeLink};
 
 use crate::hash::base64;
 use crate::limits::WRITE_TIMEOUT;
-use crate::ws::{self, BINARY, CLOSE, Message, PONG, Parser, Role, close_payload};
+use crate::ws::{self, BINARY, CLOSE, Message, PONG, Parser, Role, TEXT, close_payload};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
 const MAX_MESSAGE: usize = angel_net::proto::MAX_SERVER_MESSAGE;
-const MAX_HEAD: usize = 4096;
+const MAX_HEAD: usize = 32 * 1024;
 const MIN_WAIT: Duration = Duration::from_micros(100);
 const CHUNK: usize = 16 * 1024;
 
@@ -119,6 +119,16 @@ fn dial(t: &Target, deadline: Instant) -> io::Result<TcpStream> {
         }
         match TcpStream::connect_timeout(&addr, left) {
             Ok(stream) => return Ok(stream),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::Error::new(ErrorKind::TimedOut, "no answer in time"));
+                }
+                match TcpStream::connect_timeout(&addr, left) {
+                    Ok(stream) => return Ok(stream),
+                    Err(e2) => last = e2,
+                }
+            }
             Err(e) => last = e,
         }
     }
@@ -137,14 +147,17 @@ impl ReadWire {
             ReadWire::Plain(stream, chunk) => {
                 stream.set_read_timeout(Some(wait.max(MIN_WAIT)))?;
                 let n = max.min(chunk.len());
-                match stream.read(&mut chunk[..n]) {
-                    Ok(0) => Err(io::Error::new(ErrorKind::UnexpectedEof, "the server closed the socket")),
-                    Ok(n) => {
-                        sink(&chunk[..n]);
-                        Ok(n)
+                loop {
+                    match stream.read(&mut chunk[..n]) {
+                        Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "the server closed the socket")),
+                        Ok(n) => {
+                            sink(&chunk[..n]);
+                            return Ok(n);
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) if timed_out(&e) => return Ok(0),
+                        Err(e) => return Err(e),
                     }
-                    Err(e) if timed_out(&e) => Ok(0),
-                    Err(e) => Err(e),
                 }
             }
             #[cfg(feature = "tls")]
@@ -254,11 +267,24 @@ impl WsClient {
     }
 
     pub fn connect_trusting(url: &str, timeout: Duration, trust: &Trust) -> io::Result<WsClient> {
+        let (client, _) =
+            WsClient::connect_with_headers(url, timeout, trust, &[], MAX_MESSAGE, false)?;
+        Ok(client)
+    }
+
+    pub fn connect_with_headers(
+        url: &str,
+        timeout: Duration,
+        trust: &Trust,
+        headers: &[(&str, &str)],
+        max_message: usize,
+        allow_text: bool,
+    ) -> io::Result<(WsClient, Vec<(String, String)>)> {
         let t = target(url)?;
         let deadline = Instant::now() + timeout;
         let stream = dial(&t, deadline)?;
         stream.set_nodelay(true)?;
-        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        stream.set_write_timeout(Some(timeout.max(WRITE_TIMEOUT)))?;
         let (read, write) = if t.secure {
             secure(stream, t.host, trust, deadline)?
         } else {
@@ -266,15 +292,30 @@ impl WsClient {
         };
         let mut seed = [0u8; 16];
         getrandom::fill(&mut seed).map_err(|_| bad("no random bytes"))?;
-        let mut reader = WsReader { wire: read, parser: Parser::new(Role::Client, MAX_MESSAGE) };
+        let parser = if allow_text {
+            Parser::new_with_text(Role::Client, max_message)
+        } else {
+            Parser::new(Role::Client, max_message)
+        };
+        let mut reader = WsReader { wire: read, parser };
         let mut writer =
             WsWriter { wire: write, rng: u64::from_le_bytes(seed[..8].try_into().expect("8 bytes")) | 1, frame: Vec::new() };
         let key = base64(&seed);
         let (authority, path) = (t.authority, t.path);
-        let request = format!(
+        let mut request = format!(
             "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+             Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
         );
+        for (name, value) in headers {
+            if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+                return Err(bad("invalid websocket handshake header"));
+            }
+            request.push_str(name);
+            request.push_str(": ");
+            request.push_str(value);
+            request.push_str("\r\n");
+        }
+        request.push_str("\r\n");
         writer.wire.write_all(request.as_bytes())?;
         let mut head = Vec::new();
         let end = loop {
@@ -289,17 +330,22 @@ impl WsClient {
         };
         let answer = String::from_utf8_lossy(&head[..end]);
         let accept = ws::accept_key(&key);
+        let mut resp_headers = Vec::new();
+        for line in answer.lines().skip(1) {
+            if let Some((n, v)) = line.split_once(':') {
+                resp_headers.push((n.trim().to_string(), v.trim().to_string()));
+            }
+        }
         let ok = answer.starts_with("HTTP/1.1 101")
-            && answer.lines().any(|l| {
-                l.split_once(':')
-                    .is_some_and(|(n, v)| n.eq_ignore_ascii_case("sec-websocket-accept") && v.trim() == accept)
-            });
+            && resp_headers
+                .iter()
+                .any(|(n, v)| n.eq_ignore_ascii_case("sec-websocket-accept") && v == &accept);
         if !ok {
             let status = answer.lines().next().unwrap_or("").to_string();
             return Err(bad(&format!("the server did not accept the upgrade ({status})")));
         }
         reader.parser.feed(&head[end..]);
-        Ok(WsClient { reader, writer, read_bytes: 0 })
+        Ok((WsClient { reader, writer, read_bytes: 0 }, resp_headers))
     }
 
     pub fn send_frame(&mut self, opcode: u8, payload: &[u8]) -> io::Result<()> {
@@ -308,6 +354,10 @@ impl WsClient {
 
     pub fn send(&mut self, payload: &[u8]) -> io::Result<()> {
         self.send_frame(BINARY, payload)
+    }
+
+    pub fn send_text(&mut self, text: &str) -> io::Result<()> {
+        self.send_frame(TEXT, text.as_bytes())
     }
 
     pub fn message(&mut self) -> io::Result<Option<Message>> {

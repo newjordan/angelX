@@ -2133,7 +2133,11 @@ impl Scryglass {
                 if let Some(target) = buffer.cell_mut((ox + x as u16, oy + y as u16)) {
                     target.set_char(cell.glyph);
                     target.set_fg(Color::Rgb(fg[0], fg[1], fg[2]));
-                    target.set_bg(Color::Rgb(5, 8, 12));
+                    target.set_bg(if crate::ui::hud::visual_theme().is_deep_dark() {
+                        Color::Rgb(0, 0, 0)
+                    } else {
+                        Color::Rgb(5, 8, 12)
+                    });
                 }
             }
         }

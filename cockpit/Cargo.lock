@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "angelX-cockpit"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "angel-code-mode",
  "angel-delve",
@@ -354,7 +354,6 @@ dependencies = [
  "serde",
  "serde_json",
  "syntect",
- "terrain-forge",
  "toml",
  "tracing",
  "tui-term",

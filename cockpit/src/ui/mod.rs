@@ -1,6 +1,7 @@
 //! Terminal rendering and input: layout, widgets, panes, and live visualizations.
 
 pub(crate) mod agent_panel;
+pub(crate) mod behavior_state;
 pub(crate) mod chart;
 pub(crate) mod clipboard;
 pub(crate) mod dots;

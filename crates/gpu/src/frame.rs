@@ -27,6 +27,15 @@ pub const MESH_TRIANGLE: u32 = 12;
 pub const PRIMITIVE: u32 = 16;
 pub const RING: u32 = 23;
 pub const LINE: u32 = 24;
+pub const FROST_SLAB: u32 = 25;
+pub const GLASS_BAR: u32 = 26;
+pub const FANTASIA_LINE: u32 = 27;
+pub const GLASS_TRACE: u32 = 33;
+pub const DOTMAX_RAIL: u32 = 34;
+pub const LOOP_BLOOM: u32 = 42;
+pub const SACRED_LATTICE: u32 = 43;
+pub const CHRONO_ARC: u32 = 44;
+pub const NOTCHED_FRAME: u32 = 45;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Draw {

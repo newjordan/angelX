@@ -184,7 +184,15 @@ pub(crate) fn build_task_history(
         history.push(ChatMsg::system(map.trim_start().to_string()));
     }
     let skills_text = if compact {
-        harness::skills_referral_card(skills)
+        // `skill` is already advertised on Hop 0 with all available names in its tool description;
+        // only list workspace-local skills explicitly so the model does not waste hops calling
+        // `tool_search("skill")` (which expands the toolset and invalidates the prompt cache).
+        let local_skills: Vec<harness::Skill> = skills
+            .iter()
+            .filter(|skill| skill.project_scoped)
+            .cloned()
+            .collect();
+        harness::skills_catalog(&local_skills)
     } else {
         harness::skills_catalog(skills)
     };

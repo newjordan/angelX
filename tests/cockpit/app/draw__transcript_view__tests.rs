@@ -633,7 +633,22 @@ fn ambient_bar_survives_empty_idle_and_completed_turns() {
         .unwrap();
     assert_eq!(off, row_text(&terminal, 1));
     crate::drive::comp_mode::set(true);
-    assert_eq!(tool_strip_height(&app, 10), 0);
+    assert_eq!(
+        tool_strip_height(&app, 10),
+        1,
+        "comp mode keeps the lightweight dotmax/braille feedback bar visible"
+    );
+    app.thinking = Some(Thinking::pending_for_test("practice"));
+    terminal
+        .draw(|frame| render_tool_strip_at(frame, &app, Rect::new(1, 8, 78, 1), now))
+        .unwrap();
+    assert!(
+        row_text(&terminal, 8)
+            .chars()
+            .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+        "comp mode must still render the live dotmax/braille thinking indicator"
+    );
+    app.thinking = None;
     crate::drive::comp_mode::set(false);
     app.transcript_mode = crate::app::TranscriptMode::Trace;
     assert_eq!(tool_strip_height(&app, 10), 0);

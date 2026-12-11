@@ -259,6 +259,7 @@ fn startup_intro_actual_clip_is_braille_fitted_and_fades_without_dot_shimmer() {
         flow: None,
         water: 0,
         opacity,
+        theme: crate::ui::hud::VisualTheme::Frost,
         size: Size::new(0, 0),
         geometry: None,
     };
@@ -707,6 +708,7 @@ fn startup_intro_export_dotmax_proof() {
             flow: None,
             water: 0,
             opacity,
+            theme: crate::ui::hud::VisualTheme::Frost,
             size: Size::new(0, 0),
             geometry: None,
         };
@@ -738,6 +740,7 @@ fn startup_intro_export_dotmax_proof() {
         flow: None,
         water: 0,
         opacity: 255,
+        theme: crate::ui::hud::VisualTheme::Frost,
         size: Size::new(0, 0),
         geometry: None,
     };
@@ -802,6 +805,7 @@ fn startup_intro_export_dotmax_proof() {
             flow: None,
             water: 0,
             opacity: 255,
+            theme: crate::ui::hud::VisualTheme::Frost,
             size: Size::new(0, 0),
             geometry: None,
         };
@@ -850,6 +854,7 @@ fn startup_intro_export_water_flow_proof() {
             flow: Some(Flow::at(tick)),
             water: 255,
             opacity: 255,
+            theme: crate::ui::hud::VisualTheme::Frost,
             size: Size::new(geometry.width as u16, geometry.height as u16),
             geometry: None,
         };
@@ -987,4 +992,94 @@ fn startup_intro_sword_draws_only_inside_its_band() {
     assert!(!intro.finished);
     intro.dismiss(Instant::now(), MotionMode::Off);
     assert!(intro.finished && intro.surfaces[0].current.is_none());
+}
+
+#[test]
+fn startup_intro_glass_hires_bayer_renders_excalibur_and_mountain() {
+    let atlas = decode_atlas(ATLAS).unwrap();
+    let sword_geom = DotGeometry::new_for_glass(64, 28, (10, 22), 1).expect("glass pitch 1");
+    assert_eq!(sword_geom.width, 640);
+    assert_eq!(sword_geom.height, 616);
+    let sword_key = Key {
+        scene: Scene::Sword,
+        frame: HOLD,
+        flow: Some(Flow::at(3)),
+        water: 255,
+        opacity: 255,
+        theme: crate::ui::hud::VisualTheme::Frost,
+        size: Size::new(64, 28),
+        geometry: Some(sword_geom),
+    };
+    let sword = compose_glass_rgba(&atlas, &mut Cache::default(), &sword_key, sword_geom).unwrap();
+    assert_eq!(sword.dimensions(), (640, 616));
+    assert_eq!(sword.get_pixel(0, 0).0[3], 0, "empty sky stays transparent");
+    let lit_sword = sword.pixels().filter(|p| p.0[3] > 0).count();
+    assert!(lit_sword > 12_000, "hires Excalibur must render dense micro-dots: {lit_sword}");
+
+    let mtn_geom = DotGeometry::new_for_glass(40, 18, (10, 22), 1).expect("glass pitch 1");
+    let mtn_key = Key {
+        scene: Scene::Mountain { tick: WIZARD_SETTLE },
+        frame: 0,
+        flow: None,
+        water: 0,
+        opacity: 255,
+        theme: crate::ui::hud::VisualTheme::Frost,
+        size: Size::new(40, 18),
+        geometry: Some(mtn_geom),
+    };
+    let mtn = compose_glass_rgba(&atlas, &mut Cache::default(), &mtn_key, mtn_geom).unwrap();
+    assert_eq!(mtn.dimensions(), (400, 396));
+    assert_eq!(mtn.get_pixel(0, 0).0[3], 0, "empty sky stays transparent");
+    let lit_mtn = mtn.pixels().filter(|p| p.0[3] > 0).count();
+    assert!(lit_mtn > 2_000, "hires Mountain/Wizard must render crisp micro-dots: {lit_mtn}");
+
+    if let Ok(dir) = std::env::var("ANGEL_DUMP_CAMELOT_PREVIEW") {
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = sword.save(dir.join("excalibur-hires-bayer.png"));
+        let _ = mtn.save(dir.join("mountain-hires-bayer.png"));
+    }
+}
+
+#[test]
+fn startup_intro_glass_filters_excalibur_across_all_four_themes() {
+    use crate::ui::hud::VisualTheme;
+    let atlas = decode_atlas(ATLAS).unwrap();
+    let geom = DotGeometry::new_for_glass(48, 22, (10, 22), 1).expect("glass pitch 1");
+    let mut cache = Cache::default();
+    let mut avg_rgb = |theme: VisualTheme| -> (f64, f64, f64) {
+        let key = Key {
+            scene: Scene::Sword,
+            frame: HOLD,
+            flow: Some(Flow::at(3)),
+            water: 255,
+            opacity: 255,
+            theme,
+            size: Size::new(48, 22),
+            geometry: Some(geom),
+        };
+        let img = compose_glass_rgba(&atlas, &mut cache, &key, geom).unwrap();
+        assert_eq!(img.get_pixel(0, 0).0[3], 0, "sky stays transparent for {theme:?}");
+        let mut r = 0u64;
+        let mut g = 0u64;
+        let mut b = 0u64;
+        let mut n = 0u64;
+        for px in img.pixels() {
+            if px.0[3] > 0 {
+                r += u64::from(px.0[0]);
+                g += u64::from(px.0[1]);
+                b += u64::from(px.0[2]);
+                n += 1;
+            }
+        }
+        assert!(n > 6_000, "expected dense Excalibur dots for {theme:?}, got {n}");
+        (r as f64 / n as f64, g as f64 / n as f64, b as f64 / n as f64)
+    };
+    let frost = avg_rgb(VisualTheme::Frost);
+    let dark = avg_rgb(VisualTheme::DeepDark);
+    let neon = avg_rgb(VisualTheme::Neon);
+    let matrix = avg_rgb(VisualTheme::Matrix);
+    assert!(matrix.1 > matrix.2 * 1.25 && matrix.1 > matrix.0 * 1.5, "Matrix must be emerald-dominant: {matrix:?}");
+    assert!(neon.2 > neon.1 * 1.15 && neon.2 > frost.2, "Neon must carry electric violet-cyan refraction: neon={neon:?} frost={frost:?}");
+    assert!(dark.0 < frost.0 && dark.1 < frost.1, "DeepDark must sit deeper than Frost: dark={dark:?} frost={frost:?}");
 }

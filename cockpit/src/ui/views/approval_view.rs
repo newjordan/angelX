@@ -25,6 +25,7 @@ const MAX_COLS: u16 = 76;
 const MIN_COLS: u16 = 28;
 const MOST_PROMPT_ROWS: usize = 12;
 const BOX_TOP_ROWS: u16 = 3;
+#[cfg(test)]
 const PICK_BG: Color = crate::ui::hud::HUD_PICK_BG;
 const ANSWER_GAP: u16 = 4;
 
@@ -105,6 +106,8 @@ pub(crate) struct Composed {
     pub(crate) cursor: Option<u16>,
     pub(crate) cursor_cols: Option<(u16, u16)>,
     pub(crate) hits: Vec<(Rect, Decision)>,
+    pub(crate) scope_strip: Option<Rect>,
+    pub(crate) button_rects: Vec<(Rect, Decision, bool)>,
 }
 
 pub(crate) fn compose(
@@ -159,20 +162,24 @@ pub(crate) fn compose(
             }
         }
     };
-    let show_keys = keys_cols <= room && spare >= 2;
+    let glass_pad: u16 = if glass && side_by_side { 1 } else { 0 };
+    let show_keys = keys_cols <= room && spare >= 2 + glass_pad;
     let fixed = top
+        + if glass { 1 } else { 0 }
         + if scope_rows.is_empty() { 0 } else { 1 + scope_rows.len() as u16 }
         + 1
+        + glass_pad
         + answer_rows
         + if show_keys { 2 } else { 0 }
         + 1;
     let prompt_room = usize::from(most_rows.saturating_sub(fixed)).clamp(1, MOST_PROMPT_ROWS);
     let prompt_rows = prompt_rows(prompt, room, prompt_room);
 
+    let accent = crate::ui::hud::theme_accent_fg();
     let height = (fixed + prompt_rows.len() as u16).min(most_rows.max(top + 2));
     let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
     let fits = |y: u16| y + 1 < height;
-    let mut y = top;
+    let mut y = top + if glass { 1 } else { 0 };
     for (row, ink) in &prompt_rows {
         if !fits(y) {
             break;
@@ -180,23 +187,42 @@ pub(crate) fn compose(
         buffer.set_stringn(INSET, y, row, room, *ink);
         y += 1;
     }
+    let mut scope_strip = None;
     if !scope_rows.is_empty() {
         y += 1;
-        let x = INSET + SCOPE_LABEL.len() as u16 + 2;
+        let scope_y = y;
+        let label_x = if glass { INSET + 2 } else { INSET };
+        let x = label_x + SCOPE_LABEL.len() as u16 + 2;
         if fits(y) {
-            buffer.set_stringn(INSET, y, SCOPE_LABEL, room, Style::new().fg(SOFT));
+            let label_style = if glass {
+                Style::new().fg(accent).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(SOFT)
+            };
+            buffer.set_stringn(label_x, y, SCOPE_LABEL, room.saturating_sub(2), label_style);
         }
+        let mut drawn_scope_rows = 0u16;
         for row in &scope_rows {
             if !fits(y) {
                 break;
             }
-            buffer.set_stringn(x, y, row, usize::from(right.saturating_sub(x)), Style::new().fg(TEXT));
+            let text_style = if glass {
+                Style::new().fg(BRIGHT)
+            } else {
+                Style::new().fg(TEXT)
+            };
+            buffer.set_stringn(x, y, row, usize::from(right.saturating_sub(x).saturating_sub(u16::from(glass))), text_style);
             y += 1;
+            drawn_scope_rows += 1;
+        }
+        if glass && drawn_scope_rows > 0 {
+            scope_strip = Some(Rect::new(INSET, scope_y, right.saturating_sub(INSET), drawn_scope_rows));
         }
     }
-    y += 1;
+    y += 1 + glass_pad;
 
     let mut hits = Vec::new();
+    let mut button_rects = Vec::new();
     let mut cursor = None;
     let mut cursor_cols = None;
     let mut x = if side_by_side { INSET + (room as u16).saturating_sub(side_by_side_cols) / 2 } else { INSET };
@@ -207,15 +233,16 @@ pub(crate) fn compose(
         let (key, words, decision) = *answer;
         let chosen = i == focus;
         let cols = answer_cols(answer);
+        let pick_bg = crate::ui::hud::pick_bg();
         if chosen && !glass {
             let (from, span) = if side_by_side { (x.saturating_sub(1), cols + 2) } else { (INSET - 1, room as u16 + 2) };
             for cx in from..(from + span).min(width) {
                 if let Some(cell) = buffer.cell_mut((cx, y)) {
-                    cell.set_bg(PICK_BG);
+                    cell.set_bg(pick_bg);
                 }
             }
         }
-        let shade = |style: Style| if chosen && !glass { style.bg(PICK_BG) } else { style };
+        let shade = |style: Style| if chosen && !glass { style.bg(pick_bg) } else { style };
         let key_color = decision_color(decision);
         let after_key = buffer
             .set_stringn(
@@ -238,6 +265,9 @@ pub(crate) fn compose(
             Rect::new(INSET - 1, y, width.saturating_sub(2 * INSET) + 2, 1)
         };
         hits.push((hit, decision));
+        if glass {
+            button_rects.push((hit, decision, chosen));
+        }
         if chosen {
             cursor = Some(y);
             cursor_cols = side_by_side.then_some((x.saturating_sub(1), cols + 2));
@@ -259,13 +289,13 @@ pub(crate) fn compose(
         let spread = words_cols + gap * (keys.len() - 1);
         let mut x = INSET + (room.saturating_sub(spread) / 2) as u16;
         for (key, word) in keys {
-            x = buffer.set_stringn(x, y, key, usize::from(right.saturating_sub(x)), Style::new().fg(ACCENT)).0;
+            x = buffer.set_stringn(x, y, key, usize::from(right.saturating_sub(x)), Style::new().fg(accent)).0;
             x = buffer
                 .set_stringn(x, y, format!(" {word}{}", " ".repeat(gap)), usize::from(right.saturating_sub(x)), Style::new().fg(SOFT))
                 .0;
         }
     }
-    Composed { buffer, cursor, cursor_cols, hits }
+    Composed { buffer, cursor, cursor_cols, hits, scope_strip, button_rects }
 }
 
 fn prompt_rows(prompt: &str, room: usize, most: usize) -> Vec<(String, Style)> {
@@ -450,6 +480,29 @@ pub(crate) fn card(
     card.cursor_cols = composed.cursor_cols;
     card.knight = Knight::Guard;
     card.entrance = Entrance::Pop;
+    // Full-card Whisper `sacred-grid.art` full-coverage hexagonal Flower-of-Life backdrop
+    // centered cleanly across the entire approval card background edge-to-edge.
+    card.sacred_backdrop = Some(angel_glass::card::CardSacredBackdrop {
+        rect: Rect::new(0, 0, area.width, area.height),
+        color: [0.24, 0.68, 0.80, 0.72],
+        accent: [0.36, 0.82, 0.92, 1.0],
+        intensity: 0.36,
+        scale: 0.48,
+        center: [0.5, 0.5],
+        notch_clip: 3, // Clip cleanly to Concept B top-right & bottom-left stepped notches
+    });
+    card.objective_strip = composed.scope_strip;
+    card.buttons = composed
+        .button_rects
+        .into_iter()
+        .map(|(rect, decision, focused)| angel_glass::card::CardButton {
+            rect,
+            primary: decision == Decision::Approve,
+            focused,
+            gold: decision == Decision::ApproveAll,
+            danger: decision == Decision::Deny,
+        })
+        .collect();
     Some((card, super::setup_view::offset(composed.hits, area)))
 }
 

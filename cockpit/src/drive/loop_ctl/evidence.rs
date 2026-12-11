@@ -102,10 +102,29 @@ pub(crate) fn apply_reply_with_tools(
     // These execution receipts advance activity clocks, not objective progress.
     let (measured_before, submitted_before) =
         (st.measured_candidates_log.len(), st.submissions_log.len());
-    register_verified_outcome_actions(st, &tools.verified_outcome_actions);
+    let (_, novel_submissions) =
+        register_verified_outcome_actions(st, &tools.verified_outcome_actions);
+    if novel_submissions > 0 {
+        st.dry_runs_since_submission = 0;
+        st.last_submission_ms = now_ms();
+    } else if tools.dry_run_submissions > 0 {
+        st.dry_runs_since_submission = st
+            .dry_runs_since_submission
+            .saturating_add(tools.dry_run_submissions);
+    }
     attach_measurement_results(st, tools);
     drain_submission_journal(st);
     let official_progress = reconcile_submission_results(st);
+    if official_progress > 0 || novel_submissions > 0 {
+        let mut eng = crate::agent::harness::MomentumEngine::from_snapshot(st.momentum.clone());
+        let label = if official_progress > 0 {
+            "official promoted frontier gain"
+        } else {
+            "novel live submission dispatched"
+        };
+        let _ = eng.observe_breakthrough(label);
+        st.momentum = eng.snapshot();
+    }
     // Blocker-first (podrace): a failed benchmark/verify/validate/submit
     // action or a `VERIFY/DECISION … blocked` checkpoint arms the diagnostic;
     // only a verified receipt clears it — research novelty never does.
@@ -388,6 +407,13 @@ pub(crate) fn attach_measurement_results(st: &mut LoopState, tools: &ToolStripSn
             .rev()
             .find(|row| row.result.is_none() && row.verifier.command == command)
         {
+            if row.local_score.is_none() {
+                let (score, _) =
+                    crate::drive::labyrinth::search_wheel::parse_score_and_components(
+                        &measured.excerpt,
+                    );
+                row.local_score = score;
+            }
             row.result = Some(measured.excerpt.clone());
             row.elapsed_ms = measured.elapsed_ms;
         }
@@ -402,6 +428,16 @@ pub(crate) fn loop_binary_identity() -> LoopBinaryIdentity {
             build_info: Some(format!(
                 "{} {}",
                 id.build.toolchain.rustc, id.build.toolchain.profile
+            )),
+        };
+    }
+    if let Ok(build) = crate::agent::harness::run_identity::static_identity() {
+        return LoopBinaryIdentity {
+            sha256: build.executable_sha256.clone(),
+            source_digest: build.cockpit_source_sha256.clone(),
+            build_info: Some(format!(
+                "{} {}",
+                build.toolchain.rustc, build.toolchain.profile
             )),
         };
     }
@@ -585,15 +621,14 @@ fn checkpoint_blocked_diagnostic(reply: &str) -> Option<String> {
     })
 }
 
-/// Compare the actual Git-backed workspace state with the preceding iteration.
-/// A model need not restate a source edit as a prose finding for the loop to
-/// recognize that it changed the candidate. `None` is deliberately neutral for
-/// non-Git workspaces, where typed outcome receipts remain the fallback.
+/// Compare the actual workspace state (Git repo, nested child Git repo, or
+/// non-Git filesystem snapshot) with the preceding iteration so loop progress
+/// and no-edit detection still work in wrapper workspaces like `comps/snarks/`.
 pub(crate) fn observe_workspace_change(st: &mut LoopState) -> bool {
     let current = st
         .workspace
         .as_deref()
-        .and_then(crate::agent::harness::workspace_fingerprint);
+        .and_then(crate::agent::harness::workspace_activity_fingerprint);
     let changed = matches!(
         (st.last_workspace_fingerprint, current),
         (Some(before), Some(after)) if before != after

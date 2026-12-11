@@ -776,6 +776,7 @@ fn task_shell_detach_redirect(command: &str) -> Option<String> {
 }
 
 const BASH_ARGV: &[&str] = &["--noprofile", "--norc", "-o", "pipefail", "-c"];
+const BASH_PLAIN_ARGV: &[&str] = &["--noprofile", "--norc", "-c"];
 const PIPEFAIL_ARGV: &[&str] = &["-o", "pipefail", "-c"];
 const POSIX_ARGV: &[&str] = &["-c"];
 
@@ -829,6 +830,32 @@ fn shell_invocation() -> &'static ShellInvocation {
             pipefail: false,
         }
     })
+}
+
+pub(crate) fn proc_shell() -> (&'static str, &'static [&'static str]) {
+    static PROC_SHELL: OnceLock<ShellInvocation> = OnceLock::new();
+    let shell = PROC_SHELL.get_or_init(|| {
+        let program = std::env::var("ANGEL_SHELL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "bash".to_string());
+        for argv in [BASH_PLAIN_ARGV, POSIX_ARGV] {
+            if probe(&program, argv) {
+                return ShellInvocation {
+                    program,
+                    argv,
+                    pipefail: false,
+                };
+            }
+        }
+        ShellInvocation {
+            program: "sh".to_string(),
+            argv: POSIX_ARGV,
+            pipefail: false,
+        }
+    });
+    (shell.program.as_str(), shell.argv)
 }
 
 pub(crate) struct ShellTool {
@@ -1105,8 +1132,7 @@ impl Tool for ShellTool {
         }
         let stamped = crate::agent::tools::submit_identity::stamp(command, self.cwd.as_deref())?;
         let command = stamped.as_ref().map_or(command, |s| s.command.as_str());
-        let handoff = crate::agent::harness::exec::tool_handoff_after()
-            .filter(|_| !task_shell_active() || std::env::var_os("ANGEL_TOOL_HANDOFF_SECS").is_some())
+        let handoff = crate::agent::harness::exec::tool_handoff_after(task_shell_active())
             .map(|after| crate::agent::harness::exec::Handoff {
                 after,
                 workspace: self

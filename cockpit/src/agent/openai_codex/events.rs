@@ -35,6 +35,7 @@ pub(super) struct ParsedResponsesLine<'a> {
     pub(super) payload: &'a str,
     pub(super) value: Option<serde_json::Value>,
     done: bool,
+    raw_json: bool,
 }
 
 impl<'a> ParsedResponsesLine<'a> {
@@ -57,7 +58,14 @@ impl<'a> ParsedResponsesLine<'a> {
             payload,
             value,
             done,
+            raw_json: false,
         }
+    }
+
+    pub(super) fn new_ws(frame: &'a str) -> Self {
+        let mut parsed = Self::new(frame);
+        parsed.raw_json = true;
+        parsed
     }
 
     pub(super) fn event(&self) -> ResponseEvent {
@@ -71,6 +79,9 @@ impl<'a> ParsedResponsesLine<'a> {
     }
 
     pub(super) fn wire_payload(&self) -> Option<&str> {
+        if self.raw_json {
+            return (!self.done && !self.payload.is_empty()).then_some(self.payload);
+        }
         let data = self.line.strip_prefix("data:")?.trim();
         (!data.is_empty() && data != "[DONE]").then_some(data)
     }

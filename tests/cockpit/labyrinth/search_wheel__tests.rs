@@ -41,8 +41,23 @@ fn wheel_transitions_across_clock_budget_requests_plateau_and_cycles() {
     )];
     let refs: Vec<&EvalPoint> = baseline.iter().collect();
 
-    // Opening with no best stays in Stance 1 even late in the clock.
-    let no_best = decide_wheel(
+    // Even without a recorded local best yet, elapsed clock still rotates off Stance 1
+    // instead of trapping remote-scored or proof-bound runs in BIG_LEAP_ARCHITECT forever.
+    let no_best_early = decide_wheel(
+        false,
+        &[],
+        &[],
+        Direction::Lower,
+        &WheelQuery {
+            elapsed_secs: Some(900.0),
+            ..Default::default()
+        },
+        cfg,
+    );
+    assert_eq!(no_best_early.stance, 1);
+    assert_eq!(no_best_early.stance_name, "BIG_LEAP_ARCHITECT");
+
+    let no_best_late = decide_wheel(
         false,
         &[],
         &[],
@@ -53,8 +68,37 @@ fn wheel_transitions_across_clock_budget_requests_plateau_and_cycles() {
         },
         cfg,
     );
-    assert_eq!(no_best.stance, 1);
-    assert_eq!(no_best.stance_name, "BIG_LEAP_ARCHITECT");
+    assert_eq!(no_best_late.stance, 2);
+    assert_eq!(no_best_late.stance_name, "PARETO_COMPOUNDER");
+    assert!(no_best_late.secs_to_next > 0.0);
+
+    let no_best_finisher = decide_wheel(
+        false,
+        &[],
+        &[],
+        Direction::Lower,
+        &WheelQuery {
+            elapsed_secs: Some(8000.0),
+            ..Default::default()
+        },
+        cfg,
+    );
+    assert_eq!(no_best_finisher.stance, 3);
+    assert_eq!(no_best_finisher.stance_name, "SOLO_REPLAY_FINISHER");
+
+    let rendered = render_podrace_directive(&analyze_series(
+        &[],
+        Direction::Lower,
+        &WheelQuery {
+            elapsed_secs: Some(900.0),
+            ..Default::default()
+        },
+        cfg,
+    ));
+    assert!(
+        !rendered.contains("1.5%"),
+        "rendered podrace directive must never inject a hardcoded 1.5% gain floor: {rendered}"
+    );
 
     // Leg 1 (< 3600s, ample budget & requests) -> Stance 1.
     let leg1 = decide_wheel(

@@ -388,8 +388,8 @@ fn cockpit_header_renders_active_box_mode_without_composer_roster() {
         "header names the product and version\n{text}"
     );
     assert!(
-        text.contains("[MODEL:swarm ▾]"),
-        "header exposes the active mode as a dropdown\n{text}"
+        text.contains("◈ swarm ▾"),
+        "header exposes the active mode as a single Concept J dropdown button\n{text}"
     );
     assert!(
         !text.contains("Enter sends"),
@@ -651,11 +651,18 @@ fn moa_roster_can_be_staged_during_an_active_run_without_changing_current_route(
         "the MoA button must reopen the staged roster for live reconfiguration"
     );
 
+    // Concept J + I2: single top button displays the active/staged formation
+    // and remains clickable (`AgentButton::MoaDeck`) while a run is active.
     let rendered = render_app_text(&mut app, 144, 48);
     assert!(
-        rendered.contains(":EDIT ▾]")
-            && (rendered.contains("[FORMATION:EDIT") || rendered.contains("Outriders/next:EDIT")),
-        "busy formation chip must stay editable while a run is active\n{rendered}"
+        rendered.contains("◈ Outriders") && rendered.contains("Agent Formation · Outriders · next"),
+        "busy formation control and open deck must stay editable while a run is active\n{rendered}"
+    );
+    app.moa_deck = None;
+    let closed_busy = render_app_text(&mut app, 144, 48);
+    assert!(
+        closed_busy.contains("◈ Outriders ▾"),
+        "closed busy top button must expose live formation dropdown\n{closed_busy}"
     );
     assert!(
         app.agent_buttons
@@ -3126,7 +3133,11 @@ fn quick_lookup_opens_a_world_lesson_without_displacing_agent_reasoning() {
         rendered.contains("private reasoning remains in the Agent pane"),
         "{rendered}"
     );
-    assert!(rendered.contains("Previous turn"), "{rendered}");
+    // Concept E + J: frameless Fantasia gutter replaces boxed "Previous turn" title chrome.
+    assert!(
+        app.fantasia_gutter_area.is_some(),
+        "frameless Fantasia gutter should remain active alongside the world lesson\n{rendered}"
+    );
 }
 
 #[test]
@@ -13091,7 +13102,7 @@ fn reasoning_canvas_survives_resize_sweep_while_thinking() {
     app.reasoning_shown = app.reasoning.len();
     let text = render_state(&mut app, 120, 40).unwrap();
     assert!(
-        text.contains("Thinking") && text.contains("reasoning step 39"),
+        app.fantasia_gutter_area.is_some() && text.contains("reasoning step 39"),
         "reasoning canvas not visible:\n{text}"
     );
 }

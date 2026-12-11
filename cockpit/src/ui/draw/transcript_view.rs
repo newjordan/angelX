@@ -24,6 +24,7 @@ pub(crate) fn transcript_text_and_rail(body: Rect) -> (Rect, Option<Rect>) {
 }
 
 pub(crate) fn tool_strip_height(app: &App, inner_height: u16) -> u16 {
+    let glass = crate::ui::glass::active();
     let strip_on = app.thinking.is_some()
         && app.transcript_mode == crate::app::TranscriptMode::Conversation
         && !app.tool_strip.is_empty();
@@ -32,16 +33,54 @@ pub(crate) fn tool_strip_height(app: &App, inner_height: u16) -> u16 {
     }
     if strip_on {
         let ledger = (app.tool_strip.ledger_height() as u16).min(inner_height / 2);
-        (2 + u16::from(app.tool_strip.note().is_some()) + ledger).min(inner_height)
+        // In Glass mode, `LoopBloom` renders directly along the composer top hairline
+        // rather than consuming a blank text row below the docked tool action tab.
+        let base: u16 = if glass { 1 } else { 2 };
+        (base + u16::from(app.tool_strip.note().is_some()) + ledger).min(inner_height)
+    } else if glass
+        && app.transcript_mode == crate::app::TranscriptMode::Conversation
+        && app.tool_strip.has_completed_pill()
+    {
+        let ledger = (app.tool_strip.completed_ledger_height() as u16).min(inner_height / 2);
+        (1 + ledger).min(inner_height)
     } else {
-        u16::from(
-            app.transcript_mode == crate::app::TranscriptMode::Conversation
-                && crate::drive::comp_mode::ambient_stage_sim_allowed(),
-        )
+        u16::from(app.transcript_mode == crate::app::TranscriptMode::Conversation)
+    }
+}
+
+/// Compute the tool-strip target rect. In Glass mode, anchor the bottom row flush
+/// onto `area.bottom() - 1` (directly adjoining the chat box top border `composer.y`)
+/// while keeping 1 clean breathing row between transcript body and the tab/drawer.
+fn tool_strip_rect(area: Rect, inner: Rect, strip_h: u16) -> Rect {
+    if crate::ui::glass::active() {
+        let y = area.bottom().saturating_sub(strip_h).max(inner.y);
+        let height = area.bottom().saturating_sub(y);
+        Rect {
+            x: inner.x,
+            y,
+            width: inner.width,
+            height,
+        }
+    } else {
+        Rect {
+            y: inner.y + inner.height.saturating_sub(strip_h),
+            height: strip_h,
+            ..inner
+        }
     }
 }
 
 fn transcript_block(app: &App) -> Block<'static> {
+    if crate::ui::glass::active() {
+        // In Optical Glass mode, the transcript floats cleanly on the obsidian slab
+        // with zero outer perimeter cage (eliminating double borders under the top bar
+        // and beside the single center vertical divider) while keeping inner geometry
+        // identical to `mouse::inner_border(area)` for exact copy-selection alignment.
+        return Block::default()
+            .borders(Borders::NONE)
+            .padding(ratatui::widgets::Padding::uniform(1))
+            .style(panel_style());
+    }
     let block = hud_block(crate::ui::views::status_view::agent_shell_title());
     if app
         .module_host
@@ -79,15 +118,7 @@ pub(crate) fn render_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         app.startup_intro
             .render(frame, intro_area, geometry, app.visual_motion);
         if strip_h > 0 {
-            place_tool_strip(
-                frame,
-                app,
-                Rect {
-                    y: inner.bottom() - strip_h,
-                    height: strip_h,
-                    ..inner
-                },
-            );
+            place_tool_strip(frame, app, tool_strip_rect(area, inner, strip_h));
         }
         return;
     }
@@ -107,12 +138,7 @@ pub(crate) fn render_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
     if body.width == 0 || body.height == 0 {
         app.transcript_rolling = false;
         if strip_h > 0 {
-            let strip_area = Rect {
-                y: inner.y + inner.height - strip_h,
-                height: strip_h,
-                ..inner
-            };
-            place_tool_strip(frame, app, strip_area);
+            place_tool_strip(frame, app, tool_strip_rect(area, inner, strip_h));
         }
         return;
     }
@@ -143,15 +169,7 @@ pub(crate) fn render_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         app.transcript_rolling = false;
         if strip_h > 0 {
-            place_tool_strip(
-                frame,
-                app,
-                Rect {
-                    y: inner.y + inner.height - strip_h,
-                    height: strip_h,
-                    ..inner
-                },
-            );
+            place_tool_strip(frame, app, tool_strip_rect(area, inner, strip_h));
         }
         return;
     }
@@ -330,12 +348,7 @@ pub(crate) fn render_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         );
     }
     if strip_h > 0 {
-        let strip_area = Rect {
-            y: inner.y + inner.height - strip_h,
-            height: strip_h,
-            ..inner
-        };
-        place_tool_strip(frame, app, strip_area);
+        place_tool_strip(frame, app, tool_strip_rect(area, inner, strip_h));
     }
 }
 
@@ -520,18 +533,193 @@ fn push_space_pad(spans: &mut Vec<Span<'_>>, n: usize, style: Style) {
 }
 
 fn render_tool_strip(frame: &mut Frame, app: &App, area: Rect) {
-    render_tool_strip_at(frame, app, area, std::time::Instant::now());
+    let _ = render_tool_strip_impl(frame, app, area, std::time::Instant::now());
+}
+
+#[derive(Default)]
+struct ToolStripPlacement {
+    rail: Option<(Rect, u8, u8, u8)>,
+    pill: Option<Rect>,
+    ledger: Option<Rect>,
 }
 
 fn place_tool_strip(frame: &mut Frame, app: &mut App, area: Rect) {
-    render_tool_strip(frame, app, area);
-    app.tool_herald_area =
+    if crate::ui::glass::active()
+        && app.thinking.is_none()
+        && app.tool_strip.has_completed_pill()
+    {
+        render_completed_tool_pill(frame, app, area);
+        return;
+    }
+    let placed = render_tool_strip_impl(frame, app, area, std::time::Instant::now());
+    if let Some((rail_rect, mode, intensity, progress)) = placed.rail {
+        app.dotmax_rail_area = Some(rail_rect);
+        app.dotmax_rail_mode = mode;
+        app.dotmax_rail_intensity = intensity;
+        app.dotmax_rail_progress = progress;
+    }
+    if crate::ui::glass::active() {
+        if let Some(pill_rect) = placed.pill {
+            let hit_w = pill_rect
+                .width
+                .saturating_add(2)
+                .min(area.right().saturating_sub(pill_rect.x));
+            app.tool_herald_area = Some(Rect {
+                width: hit_w,
+                ..pill_rect
+            });
+            app.tool_pill_area = Some(pill_rect);
+            app.tool_pill_tone = toolstrip::ToolStrip::pill_tone(app.tool_strip.live_state());
+            app.tool_pill_ledger_area = placed.ledger;
+        }
+        return;
+    }
+    let herald =
         (area.height >= 2 && app.tool_strip.count() > 0).then_some(Rect { height: 1, ..area });
+    app.tool_herald_area = herald;
 }
 
-fn render_tool_strip_at(frame: &mut Frame, app: &App, area: Rect, now: std::time::Instant) {
-    if area.width == 0 || area.height == 0 {
+fn render_completed_tool_pill(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.width < 6 || area.height == 0 {
         return;
+    }
+    let Some((headline, state, _count)) = app.tool_strip.completed_pill() else {
+        return;
+    };
+    let (mark, mark_style) = match state {
+        toolstrip::ToolState::Passed => (
+            "\u{2713}",
+            Style::new()
+                .fg(hud::HUD_VERIFIED)
+                .add_modifier(Modifier::BOLD),
+        ),
+        toolstrip::ToolState::Failed => (
+            "\u{2717}",
+            Style::new()
+                .fg(hud::HUD_DANGER)
+                .add_modifier(Modifier::BOLD),
+        ),
+        toolstrip::ToolState::Running => (
+            "\u{25b8}",
+            PHOSPHOR_STYLE.add_modifier(Modifier::BOLD),
+        ),
+        toolstrip::ToolState::NotStarted | toolstrip::ToolState::Inconclusive => (
+            "\u{25cc}",
+            Style::new()
+                .fg(hud::HUD_GOLD)
+                .add_modifier(Modifier::BOLD),
+        ),
+    };
+    // Chevron signals upward expansion out of the chat-box-adjoining top-left dock tab.
+    let chevron = if app.tool_strip.ledger_open() {
+        "\u{25be}"
+    } else {
+        "\u{25b4}"
+    };
+    let max_body = usize::from(area.width).saturating_sub(9);
+    let label: String = if headline.chars().count() > max_body && max_body > 1 {
+        let mut s: String = headline.chars().take(max_body - 1).collect();
+        s.push('\u{2026}');
+        s
+    } else {
+        headline.to_string()
+    };
+    let tab_y = area.bottom().saturating_sub(1);
+    let pill_text_w = (6 + label.chars().count()).min(usize::from(area.width)) as u16;
+    let pill_rect = Rect {
+        x: area.x,
+        y: tab_y,
+        width: pill_text_w,
+        height: 1,
+    };
+
+    let ledger_budget = usize::from(area.height.saturating_sub(1));
+    let drawer_w = area
+        .width
+        .min(72)
+        .max(pill_text_w.saturating_add(6))
+        .min(area.width);
+    let ledger_inner_w = usize::from(drawer_w.saturating_sub(4)).max(12);
+    let ledger_rows = app
+        .tool_strip
+        .completed_ledger_rows(ledger_inner_w, ledger_budget);
+    let ledger_drawn = ledger_rows.len() as u16;
+
+    // Expand UPWARD directly above the stationary docked tab at `tab_y`.
+    let mut lines = Vec::with_capacity(usize::from(ledger_drawn) + 1);
+    for row in ledger_rows {
+        let mut spans = Vec::with_capacity(9);
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(row.branch, dim_panel_style()));
+        if let Some(st) = row.state {
+            spans.push(Span::styled(row.mark, ledger_mark_style(st)));
+            spans.push(Span::styled(" ", dim_panel_style()));
+            spans.push(Span::styled(row.call, panel_style()));
+        } else {
+            spans.push(Span::styled(row.call, dim_panel_style()));
+        }
+        spans.push(Span::styled(row.args, dim_panel_style()));
+        push_space_pad(&mut spans, row.padding, dim_panel_style());
+        if let Some(st) = row.state.filter(|_| !row.note.is_empty()) {
+            spans.push(Span::styled(row.note, ledger_mark_style(st)));
+        }
+        spans.push(Span::styled(row.age, dim_panel_style()));
+        lines.push(Line::from(spans));
+    }
+
+    let label_fg = match hud::visual_theme() {
+        hud::VisualTheme::Matrix => ratatui::style::Color::Rgb(196, 240, 212),
+        _ => ratatui::style::Color::Rgb(210, 226, 236),
+    };
+    let chev_fg = match hud::visual_theme() {
+        hud::VisualTheme::Matrix => ratatui::style::Color::Rgb(92, 186, 132),
+        _ => ratatui::style::Color::Rgb(124, 162, 184),
+    };
+    lines.push(Line::from(vec![
+        Span::raw(" "),
+        Span::styled(mark, mark_style),
+        Span::raw(" "),
+        Span::styled(label, Style::new().fg(label_fg)),
+        Span::raw(" "),
+        Span::styled(chevron, Style::new().fg(chev_fg)),
+        Span::raw(" "),
+    ]));
+
+    let render_rect = Rect {
+        x: area.x,
+        y: tab_y.saturating_sub(ledger_drawn),
+        width: area.width,
+        height: ledger_drawn.saturating_add(1),
+    };
+    frame.render_widget(Paragraph::new(lines), render_rect);
+    let hit_w = pill_text_w.saturating_add(2).min(area.width);
+    app.tool_herald_area = Some(Rect {
+        width: hit_w,
+        ..pill_rect
+    });
+    app.tool_pill_area = Some(pill_rect);
+    app.tool_pill_tone = toolstrip::ToolStrip::pill_tone(state);
+    app.tool_pill_ledger_area = (ledger_drawn > 0).then_some(Rect {
+        x: area.x,
+        y: tab_y.saturating_sub(ledger_drawn),
+        width: drawer_w,
+        height: ledger_drawn,
+    });
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn render_tool_strip_at(frame: &mut Frame, app: &App, area: Rect, now: std::time::Instant) {
+    let _ = render_tool_strip_impl(frame, app, area, now);
+}
+
+fn render_tool_strip_impl(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    now: std::time::Instant,
+) -> ToolStripPlacement {
+    if area.width == 0 || area.height == 0 {
+        return ToolStripPlacement::default();
     }
     let w = area.width as usize;
     let paused = app.scroll > 0
@@ -607,6 +795,203 @@ fn render_tool_strip_at(frame: &mut Frame, app: &App, area: Rect, now: std::time
         Some(toolstrip::ToolState::Inconclusive) => Style::new().fg(hud::HUD_GOLD),
         None => dim_panel_style(),
     };
+    let idle = app.thinking.is_none();
+    let quiet = idle
+        || (!app.tool_strip.is_empty() && app.tool_strip.bar_is_quiet(stall_severity.is_some()));
+    let glass_rail = crate::ui::glass::active();
+    if glass_rail {
+        let tab_y = area.bottom().saturating_sub(1);
+        let rail_placement = if quiet {
+            if area.width >= 4 {
+                let (mode, intensity) = if idle {
+                    (0u8, 128u8)
+                } else if stall_severity.is_some() {
+                    (6u8, 216u8)
+                } else {
+                    (7u8, 168u8)
+                };
+                Some((Rect::new(area.x, tab_y, area.width, 1), mode, intensity, 0))
+            } else {
+                None
+            }
+        } else {
+            app.tool_strip
+                .ambient_row(0, now, app.visual_motion, paused);
+            let burst_progress = app.momentum_burst_started.and_then(|started| {
+                let secs = now.saturating_duration_since(started).as_secs_f32();
+                (secs < 1.8).then_some((secs / 1.8).clamp(0.0, 1.0))
+            });
+            let (mode, intensity, progress, _tone) = toolstrip::glass_rail_spec(
+                &app.tool_strip,
+                stall_severity.is_some(),
+                &app.momentum,
+                burst_progress,
+            );
+            (w >= 4).then_some((
+                Rect::new(area.x, tab_y, w as u16, 1),
+                mode,
+                (intensity * 255.0).round().clamp(0.0, 255.0) as u8,
+                (progress * 255.0).round().clamp(0.0, 255.0) as u8,
+            ))
+        };
+        if app.tool_strip.count() == 0 {
+            return ToolStripPlacement {
+                rail: rail_placement,
+                pill: None,
+                ledger: None,
+            };
+        }
+        let Some(row) = status.as_ref() else {
+            return ToolStripPlacement {
+                rail: rail_placement,
+                pill: None,
+                ledger: None,
+            };
+        };
+
+        // Compact docked live sci-fi tab seated directly adjoining the top-left of the chat box.
+        let marker_len = row.left.chars().next().map(char::len_utf8).unwrap_or(0);
+        let (marker, body) = row.left.split_at(marker_len);
+        let mut lead = row.lead.saturating_sub(marker_len).min(body.len());
+        while !body.is_char_boundary(lead) {
+            lead -= 1;
+        }
+        let (verb, object) = body.split_at(lead);
+        let verdict_style = if row.verifier {
+            state_style
+        } else {
+            dim_panel_style()
+        };
+        let chevron = if app.tool_strip.ledger_open() {
+            "\u{25be}"
+        } else {
+            "\u{25b4}"
+        };
+        let chev_fg = match hud::visual_theme() {
+            hud::VisualTheme::Matrix => ratatui::style::Color::Rgb(92, 186, 132),
+            _ => ratatui::style::Color::Rgb(124, 162, 184),
+        };
+        let right_text = row.right.trim();
+        let stall_text = row.stall.as_ref().map(|s| s.text.as_str()).unwrap_or("");
+        let suffix_len = (if right_text.is_empty() { 0 } else { 3 + right_text.chars().count() })
+            + (if stall_text.is_empty() { 0 } else { 1 + stall_text.chars().count() });
+        // Leave 2 cells for the 45° right shoulder plus leading/trailing spaces & chevron.
+        let max_tab_chars = usize::from(area.width).saturating_sub(3).max(8);
+        let max_left_chars = max_tab_chars
+            .saturating_sub(4 + suffix_len)
+            .min(50)
+            .max(6);
+        let verb_chars = verb.chars().count();
+        let obj_budget = max_left_chars.saturating_sub(marker.chars().count() + verb_chars);
+        let object_clipped: String = if object.chars().count() > obj_budget {
+            if obj_budget > 1 {
+                let mut s: String = object.chars().take(obj_budget - 1).collect();
+                s.push('\u{2026}');
+                s
+            } else {
+                String::new()
+            }
+        } else {
+            object.to_string()
+        };
+        let mut tab_spans = Vec::with_capacity(9);
+        tab_spans.push(Span::raw(" "));
+        tab_spans.push(Span::styled(marker, state_style));
+        tab_spans.push(Span::styled(verb, panel_style()));
+        if !object_clipped.is_empty() {
+            tab_spans.push(Span::styled(object_clipped.clone(), dim_panel_style()));
+        }
+        if !right_text.is_empty() {
+            tab_spans.push(Span::styled(" · ", dim_panel_style()));
+            tab_spans.push(Span::styled(right_text, verdict_style));
+        }
+        if let Some(stall) = row.stall.as_ref() {
+            let style = stall_style(stall.severity);
+            tab_spans.push(Span::styled(" ", style));
+            tab_spans.push(Span::styled(stall.text.as_str(), style));
+        }
+        tab_spans.push(Span::raw(" "));
+        tab_spans.push(Span::styled(chevron, Style::new().fg(chev_fg)));
+        tab_spans.push(Span::raw(" "));
+        let pill_text_w = tab_spans
+            .iter()
+            .map(|s| s.content.chars().count())
+            .sum::<usize>()
+            .min(usize::from(area.width)) as u16;
+        let pill_rect = Rect {
+            x: area.x,
+            y: tab_y,
+            width: pill_text_w,
+            height: 1,
+        };
+
+        let note_row = area.height >= 2 && app.tool_strip.note().is_some();
+        let ledger_budget = usize::from(area.height.saturating_sub(1 + u16::from(note_row)));
+        let drawer_w = area
+            .width
+            .min(72)
+            .max(pill_text_w.saturating_add(6))
+            .min(area.width);
+        let ledger_inner_w = usize::from(drawer_w.saturating_sub(4)).max(12);
+        let ledger_rows = app.tool_strip.ledger_rows(ledger_inner_w, ledger_budget);
+
+        // Expand UPWARD directly above the stationary docked tab at `tab_y`.
+        let mut lines = Vec::with_capacity(ledger_rows.len() + usize::from(note_row) + 1);
+        for lrow in ledger_rows {
+            let mut spans = Vec::with_capacity(9);
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(lrow.branch, dim_panel_style()));
+            if let Some(state) = lrow.state {
+                spans.push(Span::styled(lrow.mark, ledger_mark_style(state)));
+                spans.push(Span::styled(" ", dim_panel_style()));
+                spans.push(Span::styled(lrow.call, panel_style()));
+            } else {
+                spans.push(Span::styled(lrow.call, dim_panel_style()));
+            }
+            spans.push(Span::styled(lrow.args, dim_panel_style()));
+            push_space_pad(&mut spans, lrow.padding, dim_panel_style());
+            if let Some(state) = lrow.state.filter(|_| !lrow.note.is_empty()) {
+                spans.push(Span::styled(lrow.note, ledger_mark_style(state)));
+            }
+            spans.push(Span::styled(lrow.age, dim_panel_style()));
+            lines.push(Line::from(spans));
+        }
+        if note_row {
+            lines.push(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    app.tool_strip.rolling_note(
+                        ledger_inner_w,
+                        now,
+                        matches!(app.visual_motion, MotionMode::Full),
+                        paused,
+                    ),
+                    dim_panel_style(),
+                ),
+            ]));
+        }
+        let above_rows = lines.len() as u16;
+        lines.push(Line::from(tab_spans));
+
+        let render_rect = Rect {
+            x: area.x,
+            y: tab_y.saturating_sub(above_rows),
+            width: area.width,
+            height: above_rows.saturating_add(1),
+        };
+        frame.render_widget(Paragraph::new(lines), render_rect);
+        return ToolStripPlacement {
+            rail: rail_placement,
+            pill: Some(pill_rect),
+            ledger: (above_rows > 0).then_some(Rect {
+                x: area.x,
+                y: tab_y.saturating_sub(above_rows),
+                width: drawer_w,
+                height: above_rows,
+            }),
+        };
+    }
+
     let mut lines = Vec::with_capacity(3);
     if area.height >= 2 {
         let status_line = status.as_ref().map_or_else(Line::default, |row| {
@@ -708,9 +1093,8 @@ fn render_tool_strip_at(frame: &mut Frame, app: &App, area: Rect, now: std::time
             Some(toolstrip::ToolState::Running) | None => PHOSPHOR_STYLE,
         },
     };
-    let idle = app.thinking.is_none() || app.tool_strip.is_empty();
-    let quiet = idle || app.tool_strip.bar_is_quiet(stall_severity.is_some());
-    if crate::drive::comp_mode::ambient_stage_sim_allowed() && quiet {
+    let _ = area.y.saturating_add(lines.len() as u16);
+    if quiet {
         let marker = if idle {
             String::new()
         } else if stall_severity.is_some() {
@@ -736,16 +1120,70 @@ fn render_tool_strip_at(frame: &mut Frame, app: &App, area: Rect, now: std::time
             ),
         ]));
     } else {
-        if crate::drive::comp_mode::ambient_stage_sim_allowed() {
-            app.tool_strip
-                .ambient_row(0, now, app.visual_motion, paused);
+        app.tool_strip
+            .ambient_row(0, now, app.visual_motion, paused);
+        let burst_progress = app.momentum_burst_started.and_then(|started| {
+            let secs = now.saturating_duration_since(started).as_secs_f32();
+            (secs < 1.8).then_some((secs / 1.8).clamp(0.0, 1.0))
+        });
+        let badge = app.momentum.hud_tag();
+        let badge_w = if !badge.is_empty() && w >= badge.chars().count() + 10 {
+            badge.chars().count() + 2
+        } else {
+            0
+        };
+        let bar_w = w.saturating_sub(badge_w);
+        let (bar_text, tone) = toolstrip::bar_row_with_momentum(
+            &app.tool_strip,
+            bar_w,
+            time,
+            stall_severity.is_some(),
+            &app.momentum,
+            burst_progress,
+        );
+        let active_bar_style = match tone {
+            toolstrip::BarTone::Breakthrough => Style::new()
+                .fg(hud::HUD_VERIFIED)
+                .add_modifier(Modifier::BOLD),
+            toolstrip::BarTone::Heat => Style::new()
+                .fg(hud::HUD_DANGER)
+                .add_modifier(Modifier::BOLD),
+            toolstrip::BarTone::Momentum(tier) => match tier {
+                crate::agent::harness::MomentumTier::Overdrive => Style::new()
+                    .fg(hud::HUD_GOLD)
+                    .add_modifier(Modifier::BOLD),
+                crate::agent::harness::MomentumTier::OnFire => Style::new().fg(hud::HUD_GOLD),
+                crate::agent::harness::MomentumTier::LockedIn => Style::new().fg(hud::HUD_BLUE),
+                _ => bar_style,
+            },
+            toolstrip::BarTone::Thinking => PHOSPHOR_STYLE,
+            toolstrip::BarTone::Default => bar_style,
+        };
+        if badge_w > 0 {
+            let badge_style = match tone {
+                toolstrip::BarTone::Breakthrough => Style::new()
+                    .fg(hud::HUD_VERIFIED)
+                    .add_modifier(Modifier::BOLD),
+                toolstrip::BarTone::Heat => Style::new()
+                    .fg(hud::HUD_DANGER)
+                    .add_modifier(Modifier::BOLD),
+                toolstrip::BarTone::Momentum(crate::agent::harness::MomentumTier::Overdrive)
+                | toolstrip::BarTone::Momentum(crate::agent::harness::MomentumTier::OnFire) => {
+                    Style::new().fg(hud::HUD_GOLD).add_modifier(Modifier::BOLD)
+                }
+                _ => Style::new().fg(hud::HUD_PHOSPHOR),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(bar_text, active_bar_style),
+                Span::styled("  ", dim_panel_style()),
+                Span::styled(badge, badge_style),
+            ]));
+        } else {
+            lines.push(Line::from(Span::styled(bar_text, active_bar_style)));
         }
-        lines.push(Line::from(Span::styled(
-            toolstrip::bar_row_with_silence(&app.tool_strip, w, time, stall_severity.is_some()),
-            bar_style,
-        )));
     }
     frame.render_widget(Paragraph::new(lines), area);
+    ToolStripPlacement::default()
 }
 
 #[cfg(test)]

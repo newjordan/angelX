@@ -71,7 +71,11 @@ pub(super) fn handshake(stream: TcpStream, host: &str, trust: &Trust, deadline: 
             return Err(io::Error::new(ErrorKind::TimedOut, "the TLS handshake took too long"));
         }
         stream.set_read_timeout(Some(left))?;
-        conn.complete_io(&mut io)?;
+        match conn.complete_io(&mut io) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
     }
     let session = Arc::new(Mutex::new(conn));
     let read = ReadHalf { stream: stream.try_clone()?, session: session.clone(), raw: vec![0; RAW], plain: vec![0; RAW], ended: false };
@@ -93,11 +97,14 @@ impl ReadHalf {
         }
         self.stream.set_read_timeout(Some(wait))?;
         let n = max.min(self.raw.len());
-        let got = match self.stream.read(&mut self.raw[..n]) {
-            Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "the server closed the socket")),
-            Ok(got) => got,
-            Err(e) if timed_out(&e) => return Ok(0),
-            Err(e) => return Err(e),
+        let got = loop {
+            match self.stream.read(&mut self.raw[..n]) {
+                Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "the server closed the socket")),
+                Ok(got) => break got,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if timed_out(&e) => return Ok(0),
+                Err(e) => return Err(e),
+            }
         };
         let mut conn = lock(&self.session);
         let mut rd = &self.raw[..got];
@@ -123,7 +130,11 @@ impl ReadHalf {
             }
         }
         while conn.wants_write() {
-            conn.write_tls(&mut &self.stream)?;
+            match conn.write_tls(&mut &self.stream) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
         }
         Ok(handed)
     }
@@ -139,11 +150,22 @@ pub(super) struct WriteHalf {
 }
 
 impl WriteHalf {
-    pub(super) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub(super) fn write_all(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         let mut conn = lock(&self.session);
-        conn.writer().write_all(bytes)?;
-        while conn.wants_write() {
-            conn.write_tls(&mut &self.stream)?;
+        while !bytes.is_empty() {
+            let chunk = &bytes[..bytes.len().min(16 * 1024)];
+            let written = conn.writer().write(chunk)?;
+            if written == 0 {
+                return Err(io::Error::new(ErrorKind::WriteZero, "TLS writer accepted 0 bytes"));
+            }
+            bytes = &bytes[written..];
+            while conn.wants_write() {
+                match conn.write_tls(&mut &self.stream) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
         }
         Ok(())
     }

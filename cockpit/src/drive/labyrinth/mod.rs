@@ -23,6 +23,10 @@ use std::path::Path;
 pub(crate) use store::{
     initialize, load, observe_iteration, observe_measurement, observe_submission,
 };
+
+pub(crate) fn task_root(task: &str) -> String {
+    store::task_id(task)
+}
 pub(crate) const CONTEXT_MARK: &str = "[labyrinth-context]";
 
 pub(super) const MAX_NODES: usize = 4096;

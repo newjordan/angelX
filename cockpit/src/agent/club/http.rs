@@ -1839,7 +1839,7 @@ fn qwen4_low_effort_think_abort_secs(is_hop1: bool, body: &serde_json::Value) ->
     {
         return secs;
     }
-    if is_hop1 { 120 } else { 150 }
+    if is_hop1 { 75 } else { 90 }
 }
 
 /// Maximum `reasoning_content` bytes replayed into subsequent turns for Qwen4.

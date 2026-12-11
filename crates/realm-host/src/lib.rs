@@ -80,13 +80,29 @@ pub use angel_live::telemetry;
 pub use angel_delve::realm::forge as together_forge;
 pub use angel_delve::rules as together_shooter;
 
+pub(crate) fn delve_root() -> Option<std::path::PathBuf> {
+    std::env::var_os("ANGEL_DELVE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 pub(crate) fn cockpit_dir() -> std::path::PathBuf {
     lend_source_tree();
+    if let Some(dir) = delve_root() {
+        let nested = dir.join("cockpit");
+        if nested.is_dir() {
+            return nested;
+        }
+        return dir;
+    }
     angel_live::host::runtime_paths::cockpit_dir()
 }
 
 pub(crate) fn root() -> std::path::PathBuf {
     lend_source_tree();
+    if let Some(dir) = delve_root() {
+        return dir;
+    }
     angel_live::host::runtime_paths::root()
 }
 
