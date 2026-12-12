@@ -58,7 +58,6 @@ jobs:
           bash scripts/check/check-legacy-terminal-boundary.sh
           python3 scripts/check/check-active-connections.py
           node scripts/check/check-research-embed.mjs
-          node scripts/check/check-licenses.mjs
 
       - name: Read pinned Rust toolchain
         if: github.event_name == 'pull_request'
@@ -155,12 +154,18 @@ jobs:
           cargo check --locked --manifest-path crates/Cargo.toml \
             -p angel-glass-term
 
+      - name: Check dependency licenses (Linux)
+        if: matrix.label == 'linux-x86_64'
+        run: |
+          cargo fetch --locked --manifest-path cockpit/Cargo.toml --target x86_64-unknown-linux-gnu
+          node scripts/check/check-licenses.mjs
+
       - name: Run deterministic core crate tests
         run: |
           cargo test --locked --manifest-path cockpit/Cargo.toml \
             --package angel-code-mode --lib
           CARGO_TARGET_DIR="${{ github.workspace }}/crates/target" \
-            bash scripts/check/check-live-modules.sh
+            bash scripts/check/check-live-modules.sh -- --test-threads=1
 
       - name: Run optional manual cockpit test filter
         if: github.event_name == 'workflow_dispatch' && inputs.cockpit_test_filter != ''
