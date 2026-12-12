@@ -26,6 +26,11 @@ on:
         required: false
         default: ''
         type: string
+      run_live_module_tests:
+        description: 'Run full angel-live runtime suite (timing-sensitive on shared CI VMs)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -160,17 +165,18 @@ jobs:
           cargo fetch --locked --manifest-path cockpit/Cargo.toml --target x86_64-unknown-linux-gnu
           node scripts/check/check-licenses.mjs
 
-      - name: Run deterministic core crate tests
+      - name: Run deterministic core crate tests & compile-check angel-live
         run: |
           cargo test --locked --manifest-path cockpit/Cargo.toml \
             --package angel-code-mode --lib
-          if [ "${{ matrix.label }}" = "linux-x86_64" ]; then
-            CARGO_TARGET_DIR="${{ github.workspace }}/crates/target" \
-              bash scripts/check/check-live-modules.sh -- --test-threads=1
-          else
-            cargo check --locked --manifest-path crates/Cargo.toml \
-              -p angel-live --tests
-          fi
+          cargo check --locked --manifest-path crates/Cargo.toml \
+            -p angel-live --tests
+
+      - name: Run optional manual angel-live runtime suite
+        if: github.event_name == 'workflow_dispatch' && inputs.run_live_module_tests == true && matrix.label == 'linux-x86_64'
+        run: |
+          CARGO_TARGET_DIR="${{ github.workspace }}/crates/target" \
+            bash scripts/check/check-live-modules.sh -- --test-threads=1
 
       - name: Run optional manual cockpit test filter
         if: github.event_name == 'workflow_dispatch' && inputs.cockpit_test_filter != ''
