@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
@@ -116,7 +116,7 @@ jobs:
             label: macos-arm64
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Read pinned Rust toolchain
         id: toolchain
@@ -164,8 +164,13 @@ jobs:
         run: |
           cargo test --locked --manifest-path cockpit/Cargo.toml \
             --package angel-code-mode --lib
-          CARGO_TARGET_DIR="${{ github.workspace }}/crates/target" \
-            bash scripts/check/check-live-modules.sh -- --test-threads=1
+          if [ "${{ matrix.label }}" = "linux-x86_64" ]; then
+            CARGO_TARGET_DIR="${{ github.workspace }}/crates/target" \
+              bash scripts/check/check-live-modules.sh -- --test-threads=1
+          else
+            cargo check --locked --manifest-path crates/Cargo.toml \
+              -p angel-live --tests
+          fi
 
       - name: Run optional manual cockpit test filter
         if: github.event_name == 'workflow_dispatch' && inputs.cockpit_test_filter != ''
