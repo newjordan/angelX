@@ -3186,7 +3186,7 @@ pub(crate) fn backdrop_layers_with_visual(
                 .min(win.width_px - 4.0)
                 .round();
             let rail_b_y = ((comp_bot + win.height_px) * 0.5)
-                .clamp(comp_bot + 12.0, (win.height_px - 8.0).max(comp_bot + 10.0))
+                .clamp(comp_bot + 12.0, (win.height_px - 8.0).max(comp_bot + 12.0))
                 .round();
             let corner_c = 16.0f32.min((rail_b_y - mem[1]).max(8.0) * 0.45);
             let step_h = (rail_b_y - comp_bot).max(6.0);
