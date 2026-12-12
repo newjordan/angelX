@@ -238,6 +238,7 @@ export const DEFAULT_RULES = [
     exact_paths: [
       [
         'LICENSE',
+        'docs/examples/cartridges/delve/LICENSE',
         'docs/examples/cartridges/dig/LICENSE',
         'docs/examples/cartridges/lean-kernel/LICENSE',
         'docs/examples/cartridges/rea/LICENSE',

@@ -62,6 +62,7 @@ jobs:
           bash scripts/check/check-plug-boundary.sh
           bash scripts/check/check-legacy-terminal-boundary.sh
           python3 scripts/check/check-active-connections.py
+          node scripts/check/check-duplicate-content.mjs
           node scripts/check/check-research-embed.mjs
 
       - name: Read pinned Rust toolchain

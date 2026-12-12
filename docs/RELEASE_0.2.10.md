@@ -70,7 +70,7 @@ Both suites ran end-to-end on the exact same portable `0.2.10` release binary wi
 </p>
 
 ### Community Contributions (thanks `@tryingET`!)
-- **Local `0600` control socket & `SessionStart` announcement (#32 / #35, `cockpit/src/app/control_socket.rs`):** Live cockpit sessions expose a per-PID Unix domain socket (`0600`) for external `state`, `submit` (with idempotency key deduplication), and `subscribe` live state streaming, announced through the `SessionStart` hook (`ANGELX_CONTROL_SOCKET`). Includes cross-platform POSIX `libc::kill(pid, 0)` liveness probing for macOS & Linux and byte-bounded UTF-8 line framing across buffer boundaries.
+- **Local `0600` control socket & `SessionStart` announcement (#32 / #35, `cockpit/src/app/control_socket.rs`):** Live cockpit sessions expose a per-PID Unix domain socket (`0600`) for external `state`, `submit_turn` (with idempotency key deduplication), and `subscribe` live state streaming, announced through the `SessionStart` hook (`ANGEL_CONTROL_SOCKET`). Includes cross-platform POSIX `libc::kill(pid, 0)` liveness probing for macOS & Linux and byte-bounded UTF-8 line framing across buffer boundaries.
 - **Single-hop symlinked skill directories in user skill roots (#36):** Absolute user-owned skill roots (`~/.claude/skills`, `~/.config/opencode/skills`, `~/.agents/skills`, `ANGEL_SKILLS_DIR` / `~/.angelX/skills`) now resolve single-hop top-level symlinked skill directories (supporting dotfile managers like `stow` / Nix / chezmoi), while strictly confining `SKILL.md` and supporting files inside the canonicalized target directory and keeping `RESOLVE_BENEATH` intact on workspace/untrusted roots and nested symlinks.
 
 ### Prebuilt Release Polish

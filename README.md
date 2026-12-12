@@ -154,7 +154,11 @@ Configuration and custom local TOML routes: [docs/MODELS.md](docs/MODELS.md).
 ## Cockpit
 
 <p align="center">
-  <img alt="angelX 0.2.10 cockpit — verified Hashline patch and test receipt" src="docs/images/ui/conversation.png" width="100%">
+  <img alt="angelX 0.2.10 Optical Glass cockpit — live verified patch, docked tool tab, and Core circuit Orrery" src="docs/images/ui/conversation.png" width="100%">
+</p>
+
+<p align="center">
+  <img alt="angelX 0.2.10 Optical Glass themes — Frost, Dark, Neon, and Matrix (switch live in /settings)" src="docs/images/ui/themes-0210.png" width="100%">
 </p>
 
 <details>
