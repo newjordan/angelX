@@ -24,7 +24,8 @@
 **/*.key
 notes/first-run-playground/
 off-limits/
-.github/workflows/
+.github/workflows/*
+!.github/workflows/pr-check.yml
 angel_test_output/
 .astra-tmp/
 .refactor-notes/

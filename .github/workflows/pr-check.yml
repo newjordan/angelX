@@ -1,0 +1,172 @@
+name: PR Check
+
+# Quiet, zero-spam CI:
+# - Runs only on pull requests (never on direct pushes to main, never on cron).
+# - Auto-cancels superseded runs on rapid follow-up commits.
+# - Checks only deterministic repo boundaries, PR-touched rustfmt, lean Linux &
+#   macOS builds (--no-default-features --features glass), and fast core tests.
+on:
+  pull_request:
+    paths:
+      - 'cockpit/**'
+      - 'crates/**'
+      - 'lib/**'
+      - 'bin/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'locks/**'
+      - 'vendor/**'
+      - 'rust-toolchain.toml'
+      - 'package.json'
+      - '.github/workflows/pr-check.yml'
+  workflow_dispatch:
+    inputs:
+      cockpit_test_filter:
+        description: 'Optional cockpit unit test filter (leave empty for fast compile + core tests only)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  ANGEL_DELVE_WEB: '0'
+  ANGEL_YOLO: '0'
+  ANGEL_YOLO_SMART: '0'
+
+jobs:
+  boundaries-and-hygiene:
+    name: Boundaries & PR Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check operator locks & repo boundaries
+        run: |
+          bash scripts/check/check-locks.sh
+          bash scripts/check/check-plug-boundary.sh
+          bash scripts/check/check-legacy-terminal-boundary.sh
+          python3 scripts/check/check-active-connections.py
+          node scripts/check/check-research-embed.mjs
+          node scripts/check/check-licenses.mjs
+
+      - name: Read pinned Rust toolchain
+        if: github.event_name == 'pull_request'
+        id: toolchain
+        run: |
+          channel="$(awk -F'"' '/^channel[[:space:]]*=/{print $2; exit}' rust-toolchain.toml)"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain (rustfmt)
+        if: github.event_name == 'pull_request'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt
+
+      - name: Check rustfmt on PR-changed Rust files
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "No merge base parent; skipping diff rustfmt check."
+            exit 0
+          fi
+          mapfile -t changed_rs < <(git diff --name-only --diff-filter=ACMR HEAD^1 HEAD -- '*.rs')
+          if [ "${#changed_rs[@]}" -eq 0 ]; then
+            echo "No Rust files changed in this PR."
+            exit 0
+          fi
+          ed2021=()
+          ed2024=()
+          for f in "${changed_rs[@]}"; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              crates/wish-host/*|crates/wish-live/*) ed2021+=("$f") ;;
+              *) ed2024+=("$f") ;;
+            esac
+          done
+          if [ "${#ed2021[@]}" -gt 0 ]; then
+            rustfmt --edition 2021 --check "${ed2021[@]}"
+          fi
+          if [ "${#ed2024[@]}" -gt 0 ]; then
+            rustfmt --edition 2024 --check "${ed2024[@]}"
+          fi
+
+  build-and-core-tests:
+    name: Build & Core Tests (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux-x86_64
+          - os: macos-latest
+            label: macos-arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read pinned Rust toolchain
+        id: toolchain
+        run: |
+          channel="$(awk -F'"' '/^channel[[:space:]]*=/{print $2; exit}' rust-toolchain.toml)"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            cockpit -> target
+            crates -> target
+
+      - name: Prepare isolated empty cartridge directory
+        run: |
+          empty_carts="$(mktemp -d)"
+          echo "ANGEL_CARTRIDGES=$empty_carts" >> "$GITHUB_ENV"
+
+      - name: Check lean cockpit binaries (angel, angel-sandbox)
+        run: |
+          cargo check --locked --manifest-path cockpit/Cargo.toml \
+            --no-default-features --features glass \
+            --bin angel --bin angel-sandbox
+
+      - name: Check Optical Glass terminal (angel-glass-term)
+        run: |
+          cargo check --locked --manifest-path crates/Cargo.toml \
+            -p angel-glass-term
+
+      - name: Run deterministic core crate tests
+        run: |
+          cargo test --locked --manifest-path cockpit/Cargo.toml \
+            --package angel-code-mode --lib
+          CARGO_TARGET_DIR="${{ github.workspace }}/crates/target" \
+            bash scripts/check/check-live-modules.sh
+
+      - name: Run optional manual cockpit test filter
+        if: github.event_name == 'workflow_dispatch' && inputs.cockpit_test_filter != ''
+        env:
+          TEST_FILTER: ${{ inputs.cockpit_test_filter }}
+        run: |
+          cargo test --locked --manifest-path cockpit/Cargo.toml \
+            --no-default-features --features glass \
+            --bin angel -- "$TEST_FILTER" --test-threads=1
