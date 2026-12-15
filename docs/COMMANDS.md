@@ -74,7 +74,7 @@ the refusal is not a successful check.
 | `/graph [list\|run <name> <task>\|status\|stop]` | Inspect or run declared agent graphs. |
 | `/campaign [status\|new <objective>\|import-goal\|criterion …\|start\|advance\|review\|pause\|resume\|abandon]` | Manage a project proof contract and review gate. |
 | `/rl [run [flags]\|status\|stop]`, `/reinforce` | Open reinforcement views or run a measured campaign. `/rl run --help` lists flags. |
-| `/self [goal\|status\|integrate\|discard\|reborn]` | Edit the cockpit in a separate worktree; integration requires approval. |
+| `/self [goal\|status\|integrate\|discard\|reborn]` | Edit in a worktree; approved merges [restart and resume automatically](SELF_MODEL.md#applying-an-update-in-the-cockpit). `reborn` retries manually. |
 | `/solo [on\|off\|status]` | Disable paid consultant/delegate paths for self-managed work. |
 | `/relentless [on\|off\|status]` | Enable execution nudges for stalled turns. |
 | `/research [keep\|table\|smithy\|observatory\|library]` | Navigate the research workspace. |

@@ -150,6 +150,7 @@ impl App {
             .suspend(&crate::platform::runtime::ModuleId::new("shell"));
         if let Some(notice) = notice {
             self.system_msg(notice);
+            self.reborn_shell_exited();
         }
     }
 
@@ -163,6 +164,7 @@ impl App {
         match ShellPane::spawn(area.height.max(1), area.width.max(1)) {
             Ok(s) => {
                 self.shell = Some(s);
+                self.reborn_shell_opened();
             }
             Err(e) => self.messages.push(Message {
                 role: Role::System,

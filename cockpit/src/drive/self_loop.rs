@@ -249,7 +249,7 @@ impl crate::App {
         self.pending_approval = Some(crate::PendingApproval {
             prompt: format!(
                 "self-edit gate GREEN ({gate_summary}) — merge {branch} into the live tree? \
-                 (y merge · n keep the branch unmerged)"
+                 (y merge and apply · n keep the branch unmerged)"
             ),
             scope_label: None,
             reply: tx,
@@ -321,12 +321,15 @@ impl crate::App {
                 self.self_restore_workspace();
                 self.loop_finish(
                     LoopStatus::Done,
-                    &format!(
-                        "self-edit integrated — {branch} merged into the live tree; \
-                         /self reborn rebuilds and restarts into the new self, resuming \
-                         this session"
-                    ),
+                    &format!("self-edit integrated — {branch} merged into the live tree"),
                 );
+                // Loop replies live in the isolated worktree's history, not
+                // the chat we resume. Keep one receipt, not a replayable task.
+                self.history.push(crate::ChatMsg::harness(format!(
+                    "[self-edit] Gate passed and {branch} merged. Completed goal: {}",
+                    truncate(&task, 500)
+                )));
+                self.reborn_after_merge(&live_root);
             }
             Err(e) => {
                 let conflicts = run_git(&git_root, &["diff", "--name-only", "--diff-filter=U"])
@@ -344,55 +347,9 @@ impl crate::App {
         }
     }
 
-    fn self_reborn(&mut self) -> String {
-        if self.flight_owner().is_agent_busy() {
-            return "busy — finish or interrupt the turn before a reborn".to_string();
-        }
-        if self.reborn_rx.is_some() {
-            return "already rebuilding — the cockpit restarts when the build lands".to_string();
-        }
-        if self.loop_active() {
-            return "a loop is live — /loop pause (or /loop stop) before a reborn".to_string();
-        }
-        let Some(crate_root) = self_model::source_root() else {
-            return "cannot locate the cockpit's own source — set ANGEL_SELF_SRC to the crate root"
-                .to_string();
-        };
-        let crate_root = crate_root.canonicalize().unwrap_or(crate_root);
-        let exe = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.canonicalize().ok())
-            .filter(|p| p.starts_with(&crate_root));
-        let Some(exe) = exe else {
-            return "reborn: the running binary was not built from this crate's target dir — \
-                    rebuild and restart manually"
-                .to_string();
-        };
-        let release = exe.components().any(|c| c.as_os_str() == "release");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut cmd = std::process::Command::new("cargo");
-            cmd.arg("build").current_dir(&crate_root);
-            if release {
-                cmd.arg("--release");
-            }
-            let res = reborn_build(cmd, exe);
-            let _ = tx.send(res);
-        });
-        self.reborn_rx = Some(rx);
-        format!(
-            "reborn · rebuilding the live crate ({}) — on a green build the cockpit execs \
-             into the new binary and resumes this session",
-            if release { "release" } else { "debug" }
-        )
-    }
-
-    pub(crate) fn drain_reborn(&mut self) {
-        let Some(rx) = self.reborn_rx.take() else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(Ok(exe)) => {
+    pub(super) fn finish_reborn(&mut self, result: Result<PathBuf, String>) {
+        match result {
+            Ok(exe) => {
                 if self.exit_request.is_some() {
                     self.system_msg(
                         "reborn · build green — an exit was already requested, so closing without restarting"
@@ -412,12 +369,8 @@ impl crate::App {
                     self.request_restart_exit(exe);
                 }
             }
-            Ok(Err(e)) => {
+            Err(e) => {
                 self.system_msg(format!("reborn · build failed — staying in this self: {e}"));
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => self.reborn_rx = Some(rx),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.system_msg("reborn · build worker died — staying in this self".to_string());
             }
         }
     }
@@ -437,7 +390,10 @@ impl crate::App {
     }
 }
 
-fn reborn_build(command: std::process::Command, executable: PathBuf) -> Result<PathBuf, String> {
+pub(super) fn reborn_build(
+    command: std::process::Command,
+    executable: PathBuf,
+) -> Result<PathBuf, String> {
     let capture = crate::agent::harness::output_timed_captured(command, None)
         .map_err(|error| format!("cargo build: {error}"))?;
     if capture.timed_out {

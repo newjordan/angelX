@@ -5760,6 +5760,9 @@ fn self_loop_worktree_lifecycle_and_gated_merge() {
         repo_git(&["log", "--oneline", "-1"]).contains("integrate angel/self-"),
         "the merge commit landed in the live tree"
     );
+    let receipt = app.history.last().expect("durable self-edit handoff");
+    assert_eq!(receipt.role, ChatRole::Harness);
+    assert!(receipt.content.contains(&branch) && receipt.content.contains("Completed goal:"));
     assert!(!ws.exists(), "the worktree is dropped after integration");
     assert_eq!(
         app.tools.current_workspace(),

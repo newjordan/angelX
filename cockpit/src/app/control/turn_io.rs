@@ -1524,6 +1524,9 @@ impl App {
                 );
                 self.last_turn_outcome = Some(outcome);
                 let _ = self.session.save_async(&self.history);
+                if completed && !self.turn_truncated {
+                    self.reborn_after_turn();
+                }
                 let streamed_display = (!self.stream_artifact_notice
                     && self.stream_artifact_detector.covers(&self.partial)
                     && reply == self.partial)
