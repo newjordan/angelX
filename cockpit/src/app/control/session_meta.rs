@@ -242,7 +242,18 @@ impl App {
                 let _ = self.steer_queue.drain();
                 self.rebuild_display();
                 self.session = crate::knowledge::session::Session::with_id_for(&id, &workspace);
+                // Startup built the registry with a temporary fresh id. Keep
+                // subsequent tool receipts on the resumed conversation.
+                if let Some(tools) = Arc::get_mut(&mut self.tools) {
+                    tools.set_session_id(&id);
+                }
                 self.system_msg(format!("resumed session {id} ({turns} turns) — continuing"));
+                if let Some(receipt) = self.history.last()
+                    && receipt.role == ChatRole::Harness
+                    && receipt.content.starts_with("[self-edit] ")
+                {
+                    self.system_msg(Arc::clone(&receipt.content));
+                }
                 true
             }
             crate::app::local_command::ResumeResult::NoSession => {

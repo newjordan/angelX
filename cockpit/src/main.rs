@@ -294,8 +294,7 @@ fn sync_game_keyboard(app: &App, active: &mut bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Drive the TUI until quit. Returns the staged phoenix exec (new binary +
-/// session id) when `/self reborn` ended the loop, `None` on a normal quit.
+/// Drive the TUI until quit. Only a checkpointed restart returns a handoff.
 /// `terminal` is the terminal or the GPU window (`ui::glass`); the caller
 /// starts the sole input reader before app initialization so typed-ahead
 /// bursts are queued in order.
@@ -307,7 +306,7 @@ fn run<B>(
     workspace: PathBuf,
     bag: Bag,
     binding: crate::app::launch::BoundRoute,
-) -> std::io::Result<Option<(std::path::PathBuf, String)>>
+) -> std::io::Result<Option<drive::reborn::Restart>>
 where
     B: ratatui::backend::Backend<Error = std::io::Error>,
 {
@@ -317,6 +316,8 @@ where
     // Bag::standard() assembles the configured clubs and falls back to the
     // practice swing if none are up. Tab switches agents.
     let mut app = App::new_selected_in_workspace(bag, viewer, workspace);
+    app.reborn = drive::reborn::Reborn::interactive();
+    let initial_route = binding.route.clone();
     if launch.driver.is_some() || launch.effort.is_some() {
         app.launch_route = Some(binding.clone());
     }
@@ -547,10 +548,28 @@ where
     app.flush_pending_atlas_harvest();
     finish_exit_results(loop_result, flush_session_for_exit(&app.session))?;
     eprintln!("RUN: loop exited cleanly (should_quit={})", app.should_quit);
-    Ok(app
-        .reborn_exec
-        .take()
-        .map(|exe| (exe, app.session.id.clone())))
+    Ok(app.reborn_exec.take().map(|exe| {
+        // Retain explicit route pins only if still selected. Never replay the
+        // original prompt, draft, goal or autonomous launch arguments.
+        let mut selectors = Vec::new();
+        if app.bag.in_hand_route_identity() == initial_route {
+            for (flag, value) in [
+                ("--driver", launch.driver),
+                ("--model", launch.model),
+                ("--effort", launch.effort),
+            ] {
+                if let Some(value) = value {
+                    selectors.extend([flag.to_owned(), value]);
+                }
+            }
+        }
+        drive::reborn::Restart {
+            exe,
+            session: app.session.id.clone(),
+            workspace: app.tools.current_workspace().to_owned(),
+            selectors,
+        }
+    }))
 }
 
 #[cfg(test)]
@@ -2163,7 +2182,7 @@ fn cockpit_on_host(
     host: angel_glass::Host,
     launch: interactive_launch::InteractiveLaunch,
     workspace: PathBuf,
-) -> std::io::Result<Option<(std::path::PathBuf, String)>> {
+) -> std::io::Result<Option<drive::reborn::Restart>> {
     crate::ui::glass::install(host.clone());
     // The Orrery floats over the terminal on its own thread when the
     // launch asked for it; the cockpit's loop never draws it.
@@ -2192,18 +2211,26 @@ fn cockpit_on_host(
     }
 }
 
-/// The phoenix step: `/self reborn` staged a freshly-built binary — replace
+/// The phoenix step: an update staged a verified binary — replace
 /// this process with the new self, resuming the same session. Must happen
 /// after terminal teardown; the new process sets the terminal up again.
-pub(crate) fn phoenix(result: std::io::Result<Option<(std::path::PathBuf, String)>>) -> std::io::Result<()> {
+pub(crate) fn phoenix(
+    result: std::io::Result<Option<drive::reborn::Restart>>,
+) -> std::io::Result<()> {
     match result {
-        Ok(Some((exe, session_id))) => {
-            eprintln!("PHOENIX: exec {} --resume {session_id}", exe.display());
+        Ok(Some(restart)) => {
+            eprintln!(
+                "PHOENIX: exec {} --resume {}",
+                restart.exe.display(),
+                restart.session
+            );
             use std::os::unix::process::CommandExt;
-            let err = std::process::Command::new(&exe)
-                .arg("--resume")
-                .arg(&session_id)
-                .exec();
+            let mut command = restart.command();
+            // exec skips the atexit handlers installed at startup.
+            tools::proc::stop_all_owned();
+            #[cfg(target_os = "linux")]
+            sandbox::process_owner::cleanup();
+            let err = command.exec();
             // exec only returns on failure.
             eprintln!("PHOENIX: exec failed: {err}");
             Err(err)
