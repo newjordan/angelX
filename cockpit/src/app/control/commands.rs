@@ -2059,6 +2059,7 @@ impl App {
         history: Arc<[ChatMsg]>,
         binding: Option<crate::app::launch::BoundRoute>,
     ) {
+        self.reborn_begin_turn();
         // A draft flushed during a previous turn must never be reused by this
         // turn's reply (a repeated greeting would otherwise rewrite old prose).
         self.flushed_partial_msg = None;
