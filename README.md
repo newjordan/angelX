@@ -20,6 +20,7 @@
 
 <p align="center">
   <a href="https://angelx.dev"><strong>angelx.dev</strong></a> ·
+  <a href="https://discord.gg/eF9hDysJa"><strong>Discord</strong></a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
@@ -187,6 +188,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md#setup).
 
 <p align="center">
   <a href="https://angelx.dev"><strong>angelx.dev</strong></a> ·
+  <a href="https://discord.gg/eF9hDysJa"><strong>Discord</strong></a> ·
   <a href="docs/MODELS.md">Models</a> ·
   <a href="docs/COMMANDS.md">Commands</a> ·
   <a href="docs/GLASS_TERM.md">glass Terminal</a> ·
