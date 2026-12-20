@@ -332,3 +332,21 @@ fn rank_paths_limits_and_tiebreaks_shorter_first() {
     );
     assert_eq!(two.len(), 2, "limit honored");
 }
+
+#[test]
+fn outline_tool_marks_only_omitted_symbols() {
+    let root = scratch("outline_400");
+    let mut source = "fn f() {}\n".repeat(400);
+    source.push_str("// trailing comment\n");
+    std::fs::write(root.join("lib.rs"), &source).unwrap();
+    let tool = OutlineTool { root: root.clone() };
+    let full = tool.call(&serde_json::json!({"path": "lib.rs"})).unwrap();
+    assert!(full.ends_with("400: fn f() {}"), "{full}");
+    assert!(!full.contains("truncated"), "{full}");
+
+    source.push_str("fn extra() {}\n");
+    std::fs::write(root.join("lib.rs"), &source).unwrap();
+    let truncated = tool.call(&serde_json::json!({"path": "lib.rs"})).unwrap();
+    assert_eq!(truncated, format!("{full}\n…[truncated at 400 symbols]"));
+    let _ = std::fs::remove_dir_all(&root);
+}

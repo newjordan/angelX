@@ -186,20 +186,6 @@ fn format_outline(rel: &str, content: &str) -> String {
     out.join("\n") + "\n"
 }
 
-#[test]
-fn outline_marks_only_omitted_symbols() {
-    let mut source = "fn f() {}\n".repeat(400);
-    source.push_str("// trailing comment\n");
-    let full = format_outline("lib.rs", &source);
-    assert!(full.ends_with("400: fn f() {}\n"));
-
-    source.push_str("fn extra() {}\n");
-    assert_eq!(
-        format_outline("lib.rs", &source),
-        format!("{full}…[truncated at 400 symbols]\n")
-    );
-}
-
 fn read_agent_uri(rest: &str) -> Result<String, String> {
     use crate::agent::harness::{HandleStoreLimits, session_disclose, session_list_receipts};
 
