@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "angelX's own window: a GPU compositor where the cockpit's text is one layer (docs/RENDER_FOUNDATION.md)"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [features]

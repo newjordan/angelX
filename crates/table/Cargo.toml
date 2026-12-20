@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "The Round Table: a host-arbitrated work board for multiplayer agent seats"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

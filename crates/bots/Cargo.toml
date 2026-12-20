@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Load generator: N real WebSocket clients that join a muster and play, with measurements"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

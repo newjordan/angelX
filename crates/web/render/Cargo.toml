@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "The browser seat's renderer: angel-gpu, the core the native window draws with, behind a canvas, as a small wasm module beside the game's (docs/GLASS_CORE.md)"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [lib]

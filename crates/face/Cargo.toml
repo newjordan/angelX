@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "angelface: the goddess who watches over the work. A rigged, blendshaped head drawn in glass's chrome, how she behaves, and her speech tracks (docs/ANGELFACE.md)"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

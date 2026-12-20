@@ -199,7 +199,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md#setup).
   <a href="THIRD_PARTY_NOTICES.md">Attributions</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="SECURITY.md">Security</a> ·
-  <a href="LICENSE">MIT License</a>
+  <a href="LICENSE">MITNC-1.0 License</a>
 </p>
 
 <p align="center">

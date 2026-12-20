@@ -5,7 +5,7 @@ members = ["kingdom", "net", "stage", "gpu", "glass", "face", "term", "serve", "
 [workspace.package]
 edition = "2024"
 rust-version = "1.95"
-license = "MIT"
+license-file = "../LICENSE"
 publish = false
 
 [profile.release]

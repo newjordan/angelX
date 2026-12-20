@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Kiln: the Delve's pixel studio's hands, a recipe in and the realm's pixels out at any grain"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [features]

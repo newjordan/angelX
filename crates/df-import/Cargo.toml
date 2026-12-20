@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Turns a Dwarf Fortress fortress export (tools/angelx-kingdom-export.lua) into the Bomrekedan expansion's kingdom data"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [[bin]]

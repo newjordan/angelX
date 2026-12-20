@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Glass as a terminal: any program in angelX's own window, a shell by default"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [[bin]]

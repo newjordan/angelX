@@ -229,12 +229,21 @@ export function cargoRecords(repoRoot) {
     { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },
   )
   const metadata = JSON.parse(text)
-  return metadata.packages.map((pkg) => ({
-    name: pkg.name,
-    version: pkg.version,
-    license: pkg.license ?? '',
-    ecosystem: 'cargo',
-  }))
+  return metadata.packages
+    .filter(
+      (pkg) =>
+        !(
+          pkg.source === null &&
+          pkg.license_file &&
+          !/[\\/]vendor[\\/]/.test(pkg.manifest_path ?? '')
+        ),
+    )
+    .map((pkg) => ({
+      name: pkg.name,
+      version: pkg.version,
+      license: pkg.license ?? '',
+      ecosystem: 'cargo',
+    }))
 }
 
 export function npmRecords(repoRoot) {

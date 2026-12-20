@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "The game slot's loader: any engine game as a cartridge the cockpit hosts, seats and draws"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

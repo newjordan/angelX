@@ -3,7 +3,7 @@ name = "kiln-studio-fx"
 version = "0.1.0"
 edition = "2024"
 publish = false
-license = "MIT"
+license-file = "../../../LICENSE"
 
 [[bin]]
 name = "kiln-fx"
