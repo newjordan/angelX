@@ -56,6 +56,12 @@ fn find_escape(bytes: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     memchr::memmem::find(bytes.get(from..)?, needle).map(|p| from + p)
 }
 
+fn frame_begins(held: usize, piece: &[u8]) -> bool {
+    // Begin and end share every byte except the final h/l. A fresh ESC
+    // can also restart the sequence after an incomplete prefix.
+    piece.starts_with(FRAME_BEGIN) || (held != 0 && piece.starts_with(&FRAME_BEGIN[held..]))
+}
+
 fn frame_ended(held: &mut usize, piece: &[u8]) -> bool {
     let n = FRAME_END.len();
     let take = piece.len().min(n - 1);
@@ -410,7 +416,7 @@ impl Session {
                     for to in starts {
                         let piece = &buf[from..to];
                         from = to;
-                        if piece.starts_with(FRAME_BEGIN) {
+                        if frame_begins(held, piece) {
                             gate.wait(FRAME_WAIT);
                         }
                         let pumped = {
@@ -804,6 +810,29 @@ mod gate_tests {
         assert_eq!(frame_cuts(b"x\x1b[?20"), Vec::<usize>::new());
         assert_eq!(find_escape(b"ab\x1b[?2026l", FRAME_END, 0), Some(2));
         assert_eq!(find_escape(b"\x1b\x1b[?2026l", FRAME_END, 0), Some(1));
+    }
+
+    #[test]
+    fn each_frame_waits_even_when_its_start_spans_reads() {
+        let stream = b"\x1b[?2026l\x1b[?2026hB\x1b[?2026l\x1b[?2026hC";
+        for size in 1..=stream.len() {
+            let mut held = 0;
+            let mut events = Vec::new();
+            for read in stream.chunks(size) {
+                let mut from = 0;
+                for to in frame_cuts(read).into_iter().chain([read.len()]) {
+                    let piece = &read[from..to];
+                    if frame_begins(held, piece) {
+                        events.push("wait");
+                    }
+                    if frame_ended(&mut held, piece) {
+                        events.push("finished");
+                    }
+                    from = to;
+                }
+            }
+            assert_eq!(events, ["finished", "wait", "finished", "wait"], "read size {size}");
+        }
     }
 
     #[test]
