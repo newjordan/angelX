@@ -236,6 +236,20 @@ fn outline_handle_mistake_points_to_handle_disclosure() {
 }
 
 #[test]
+fn outline_marks_only_omitted_symbols() {
+    let mut source = "fn f() {}\n".repeat(400);
+    source.push_str("// trailing comment\n");
+    let full = format_outline("lib.rs", &source);
+    assert!(full.ends_with("400: fn f() {}\n"));
+
+    source.push_str("fn extra() {}\n");
+    assert_eq!(
+        format_outline("lib.rs", &source),
+        format!("{full}…[truncated at 400 symbols]\n")
+    );
+}
+
+#[test]
 fn locate_exact_then_fuzzy_tiers() {
     let content = "fn f() {\n    let x =  1;\n    a();\n    b();\n    c();\n}\n";
 

@@ -132,11 +132,11 @@ impl Tool for OutlineTool {
         let mut out: Vec<String> = Vec::new();
         for (i, raw) in content.lines().enumerate() {
             if is_outline_decl(raw) {
-                out.push(format!("{}: {}", i + 1, raw.trim_end()));
                 if out.len() >= 400 {
                     out.push("…[truncated at 400 symbols]".to_string());
                     break;
                 }
+                out.push(format!("{}: {}", i + 1, raw.trim_end()));
             }
         }
         if out.is_empty() {

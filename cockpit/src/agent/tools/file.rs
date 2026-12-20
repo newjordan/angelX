@@ -153,7 +153,6 @@ fn try_write_virtual(root: &Path, path: &str, content: &str) -> Result<Option<St
 }
 
 fn read_outline_uri(root: &Path, rest: &str) -> Result<String, String> {
-    use crate::agent::tools::nav::is_outline_decl;
     let rel = rest.trim().trim_start_matches('/');
     if rel.is_empty() {
         return Err("outline:// requires a workspace path: outline://src/main.rs".into());
@@ -166,20 +165,25 @@ fn read_outline_uri(root: &Path, rest: &str) -> Result<String, String> {
     }
     let bytes = confined_read(root, Path::new(rel))?;
     let content = String::from_utf8(bytes).map_err(|e| format!("outline://{rel}: {e}"))?;
+    Ok(format_outline(rel, &content))
+}
+
+fn format_outline(rel: &str, content: &str) -> String {
+    use crate::agent::tools::nav::is_outline_decl;
     let mut out: Vec<String> = vec![format!("[outline://{rel}]")];
     for (i, raw) in content.lines().enumerate() {
         if is_outline_decl(raw) {
-            out.push(format!("{}: {}", i + 1, raw.trim_end()));
             if out.len() >= 401 {
                 out.push("…[truncated at 400 symbols]".into());
                 break;
             }
+            out.push(format!("{}: {}", i + 1, raw.trim_end()));
         }
     }
     if out.len() == 1 {
         out.push(format!("no top-level symbols found in {rel}"));
     }
-    Ok(out.join("\n") + "\n")
+    out.join("\n") + "\n"
 }
 
 fn read_agent_uri(rest: &str) -> Result<String, String> {
