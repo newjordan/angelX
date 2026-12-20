@@ -331,6 +331,17 @@ fn response_tag_after_answer_text_stays_verbatim() {
 }
 
 #[test]
+fn literal_response_tags_in_answer_survive_chunk_boundaries() {
+    let mut splitter = MarkerSplitter::default();
+    let mut answer = splitter
+        .feed("<think>a</think>Example: <response>x</res")
+        .content;
+    answer.push_str(&splitter.feed("ponse>").content);
+    answer.push_str(&splitter.finish().content);
+    assert_eq!(answer, "Example: <response>x</response>");
+}
+
+#[test]
 fn whitespace_after_a_chunk_final_response_tag_is_skipped() {
     let (r, c) = split_feed(&["<think>a</think>", "<response>", "\nanswer"]);
     assert_eq!(r, "a");

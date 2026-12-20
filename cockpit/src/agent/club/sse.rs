@@ -309,17 +309,6 @@ impl MarkerSplitter {
     }
 }
 
-#[test]
-fn literal_response_tags_in_answer_survive_chunk_boundaries() {
-    let mut splitter = MarkerSplitter::default();
-    let mut answer = splitter
-        .feed("<think>a</think>Example: <response>x</res")
-        .content;
-    answer.push_str(&splitter.feed("ponse>").content);
-    answer.push_str(&splitter.finish().content);
-    assert_eq!(answer, "Example: <response>x</response>");
-}
-
 pub(crate) fn split_marker_text(text: &str) -> MarkerSplit {
     let mut splitter = MarkerSplitter::default();
     let mut out = splitter.feed(text);
