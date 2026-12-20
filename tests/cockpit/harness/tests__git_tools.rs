@@ -145,6 +145,14 @@ fn git_log_argv_clamps_and_scopes() {
 }
 
 #[test]
+fn git_status_summary_lists_unmerged_paths_only_as_conflicts() {
+    for code in ["UU", "AA", "DD", "AU", "UA", "DU", "UD"] {
+        let summary = summarize_git_status(&format!("{code} foo\n"));
+        assert_eq!(summary, "conflicts (1):\n  foo", "{code}");
+    }
+}
+
+#[test]
 fn git_status_summary_reports_clean_tree() {
     let s = summarize_git_status("## main...origin/main\n");
     assert!(s.contains("working tree clean"), "{s}");
