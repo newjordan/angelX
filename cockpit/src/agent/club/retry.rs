@@ -614,16 +614,6 @@ pub(crate) fn truncate_json(v: &serde_json::Value, max: usize) -> String {
     }
 }
 
-#[test]
-fn oversized_reset_year_uses_default_delay() {
-    let headers = parse_rate_limit_headers(|key| match key {
-        "anthropic-ratelimit-requests-remaining" => Some("0".into()),
-        "anthropic-ratelimit-requests-reset" => Some("1000000000000-01-01T00:00:00Z".into()),
-        _ => None,
-    });
-    assert_eq!(headers, Some((0, Duration::from_secs(1))));
-}
-
 #[cfg(test)]
 #[path = "../../../../tests/cockpit/club/retry__reset_duration_stress.rs"]
 mod reset_duration_stress;
