@@ -116,6 +116,7 @@ fn parse(args: &[String], switches: &[&str], valued: &[&str]) -> Result<Words, F
                     None => {
                         at += 1;
                         args.get(at)
+                            .filter(|value| !value.starts_with("--"))
                             .cloned()
                             .ok_or_else(|| Failure::Usage(format!("--{name} needs a value")))?
                     }
@@ -138,6 +139,18 @@ fn parse(args: &[String], switches: &[&str], valued: &[&str]) -> Result<Words, F
         flags,
         values,
     })
+}
+
+#[test]
+fn submit_option_does_not_consume_the_next_flag() {
+    let args = ["--into".to_owned(), "--print".to_owned()];
+    assert!(matches!(
+        parse(&args, &["print"], &["into"]),
+        Err(Failure::Usage(message)) if message == "--into needs a value"
+    ));
+
+    let words = parse(&["--into=--print".to_owned()], &["print"], &["into"]).unwrap();
+    assert_eq!(words.value("into"), Some("--print"));
 }
 
 impl Words {
