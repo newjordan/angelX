@@ -63,22 +63,22 @@ impl CursorBlink {
         if now < self.steady_until {
             return Some(self.steady_until.saturating_add(ON).saturating_sub(now));
         }
-        let elapsed = now.saturating_sub(self.phase_at).as_millis();
-        let on = u128::from(ON.as_millis() as u64);
-        let cycle = on + u128::from(OFF.as_millis() as u64);
-        let pos = elapsed % cycle.max(1);
+        let elapsed = now.saturating_sub(self.phase_at).as_nanos();
+        let on = ON.as_nanos();
+        let cycle = (ON + OFF).as_nanos().max(1);
+        let pos = elapsed % cycle;
         let edge = if pos < on { on - pos } else { cycle - pos };
-        Some(Duration::from_millis(u64::try_from(edge).unwrap_or(u64::MAX)))
+        Some(Duration::from_nanos(u64::try_from(edge).unwrap_or(u64::MAX)))
     }
 
     fn on_at(&self, now: Duration) -> bool {
         if now < self.phase_at {
             return true;
         }
-        let elapsed = now.saturating_sub(self.phase_at).as_millis();
-        let on = u128::from(ON.as_millis() as u64);
-        let cycle = on + u128::from(OFF.as_millis() as u64);
-        elapsed % cycle.max(1) < on
+        let elapsed = now.saturating_sub(self.phase_at).as_nanos();
+        let on = ON.as_nanos();
+        let cycle = (ON + OFF).as_nanos().max(1);
+        elapsed % cycle < on
     }
 }
 
@@ -88,6 +88,17 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn next_wake_preserves_submillisecond_time_to_each_edge() {
+        let blink = CursorBlink::new();
+        let remaining = Duration::from_micros(500);
+        for (edge, before_on) in [(ON, true), (ON + OFF, false)] {
+            assert_eq!(blink.visible(edge - remaining, true, true, None), before_on);
+            assert_eq!(blink.visible(edge, true, true, None), !before_on);
+            assert_eq!(blink.next_wake(edge - remaining, true, true, None), Some(remaining));
+        }
     }
 
     #[test]
