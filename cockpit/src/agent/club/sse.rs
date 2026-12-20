@@ -166,6 +166,7 @@ pub(crate) struct MarkerSplitter {
     in_think: bool,
     saw_any_marker: bool,
     expect_response_open: bool,
+    in_response_wrapper: bool,
     skip_leading_ws: bool,
     pending: String,
 }
@@ -203,6 +204,7 @@ impl MarkerSplitter {
     fn advance_after_close(&mut self, buf: &str, i: usize) -> usize {
         let j = skip_ascii_ws(buf, i);
         if buf[j..].starts_with(RESPONSE_OPEN) {
+            self.in_response_wrapper = true;
             let k = skip_ascii_ws(buf, j + RESPONSE_OPEN.len());
             self.skip_leading_ws = k == buf.len();
             return k;
@@ -268,7 +270,8 @@ impl MarkerSplitter {
                 }
                 continue;
             }
-            if buf[i..].starts_with(RESPONSE_CLOSE) {
+            if self.in_response_wrapper && buf[i..].starts_with(RESPONSE_CLOSE) {
+                self.in_response_wrapper = false;
                 out.content.push_str(&buf[seg_start..i]);
                 i += RESPONSE_CLOSE.len();
                 seg_start = i;
@@ -304,6 +307,17 @@ impl MarkerSplitter {
     pub(crate) fn saw_markers(&self) -> bool {
         self.saw_any_marker
     }
+}
+
+#[test]
+fn literal_response_tags_in_answer_survive_chunk_boundaries() {
+    let mut splitter = MarkerSplitter::default();
+    let mut answer = splitter
+        .feed("<think>a</think>Example: <response>x</res")
+        .content;
+    answer.push_str(&splitter.feed("ponse>").content);
+    answer.push_str(&splitter.finish().content);
+    assert_eq!(answer, "Example: <response>x</response>");
 }
 
 pub(crate) fn split_marker_text(text: &str) -> MarkerSplit {
