@@ -148,10 +148,14 @@ pub(crate) fn anchor_folders(words: &mut Vec<String>, workspace: &Path) {
     while at < words.len() {
         let word = &words[at];
         if valued.contains(&word.as_str()) {
-            if word == "--into" && at + 1 < words.len() {
-                words[at + 1] = anchor(&words[at + 1]);
+            if at + 1 < words.len() && !words[at + 1].starts_with("--") {
+                if word == "--into" {
+                    words[at + 1] = anchor(&words[at + 1]);
+                }
+                at += 2;
+            } else {
+                at += 1;
             }
-            at += 2;
             continue;
         }
         if !word.starts_with("--") {
