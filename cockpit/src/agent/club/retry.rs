@@ -447,7 +447,11 @@ fn parse_rfc3339_utc_epoch_secs(raw: &str) -> Option<u64> {
     let s = s.strip_suffix('Z').or_else(|| s.strip_suffix('z'))?;
     let (date, time) = s.split_once('T').or_else(|| s.split_once('t'))?;
     let mut dparts = date.split('-');
-    let year: i64 = dparts.next()?.parse().ok()?;
+    let year = dparts.next()?;
+    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: i64 = year.parse().ok()?;
     let month: u32 = dparts.next()?.parse().ok()?;
     let day: u32 = dparts.next()?.parse().ok()?;
     if dparts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
