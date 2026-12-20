@@ -1,5 +1,5 @@
 //! Read-only git tools: `git_diff` (uncommitted or verified-base changes),
-//! `git_status` (branch + staged/modified/untracked), and `git_log` (recent
+//! `git_status` (branch + conflicts/staged/modified/untracked), and `git_log` (recent
 //! commits, path-scopable).
 //! They shell out via the shared `run_git` helper and confine any path argument
 //! to the workspace with `safe_path`.
@@ -120,6 +120,7 @@ impl Tool for GitDiffTool {
 
 pub(crate) fn summarize_git_status(porcelain: &str) -> String {
     let mut branch = String::new();
+    let mut conflicts = Vec::new();
     let (mut staged, mut modified, mut untracked) = (Vec::new(), Vec::new(), Vec::new());
     for line in porcelain.lines() {
         if let Some(b) = line.strip_prefix("## ") {
@@ -132,6 +133,10 @@ pub(crate) fn summarize_git_status(porcelain: &str) -> String {
         let (code, path) = (&line[..2], line[3..].trim());
         if code == "??" {
             untracked.push(path);
+            continue;
+        }
+        if matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU") {
+            conflicts.push(path);
             continue;
         }
         let bytes = code.as_bytes();
@@ -161,10 +166,11 @@ pub(crate) fn summarize_git_status(porcelain: &str) -> String {
     if !branch.is_empty() {
         out.push_str(&format!("branch: {branch}\n"));
     }
-    if staged.is_empty() && modified.is_empty() && untracked.is_empty() {
+    if conflicts.is_empty() && staged.is_empty() && modified.is_empty() && untracked.is_empty() {
         out.push_str("working tree clean");
         return out.trim_end().to_string();
     }
+    out.push_str(&section("conflicts", &conflicts));
     out.push_str(&section("staged", &staged));
     out.push_str(&section("modified", &modified));
     out.push_str(&section("untracked", &untracked));
