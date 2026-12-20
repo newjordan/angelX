@@ -444,6 +444,24 @@ fn grok_harness_surface_denies_nested_agent_tools() {
 }
 
 #[test]
+fn harness_prompt_truncates_unicode_tool_description_safely() {
+    let tools = [ToolDef {
+        name: "shell".into(),
+        description: "界".repeat(54),
+        params: serde_json::json!({}),
+    }];
+    let body = harness_prompt_with_tool_contract("", &tools);
+    assert!(body.contains(&format!("{}… | params:", "界".repeat(53))));
+}
+
+#[test]
+fn params_hint_truncates_unicode_schema_safely() {
+    let params = serde_json::json!({"title": "界".repeat(40)});
+    let hint = compact_tool_params_hint(&params);
+    assert_eq!(hint, format!("{{\"title\":\"{}…", "界".repeat(36)));
+}
+
+#[test]
 fn harness_prompt_contract_lists_host_tools_and_markup() {
     let tools = [ToolDef {
         name: "shell".into(),

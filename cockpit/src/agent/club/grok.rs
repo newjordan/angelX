@@ -1099,7 +1099,7 @@ fn harness_prompt_with_tool_contract(transcript: &str, tools: &[ToolDef]) -> Str
                 out.push_str(&format!("- `{}` params: {}\n", tool.name, params));
             } else {
                 let desc = if desc.len() > 160 {
-                    format!("{}…", &desc[..160])
+                    format!("{}…", &desc[..desc.floor_char_boundary(160)])
                 } else {
                     desc.to_string()
                 };
@@ -1132,7 +1132,7 @@ fn compact_tool_params_hint(params: &serde_json::Value) -> String {
     if raw.len() <= 120 {
         raw
     } else {
-        format!("{}…", &raw[..120])
+        format!("{}…", &raw[..raw.floor_char_boundary(120)])
     }
 }
 
