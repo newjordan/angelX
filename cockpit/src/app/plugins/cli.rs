@@ -141,18 +141,6 @@ fn parse(args: &[String], switches: &[&str], valued: &[&str]) -> Result<Words, F
     })
 }
 
-#[test]
-fn submit_option_does_not_consume_the_next_flag() {
-    let args = ["--into".to_owned(), "--print".to_owned()];
-    assert!(matches!(
-        parse(&args, &["print"], &["into"]),
-        Err(Failure::Usage(message)) if message == "--into needs a value"
-    ));
-
-    let words = parse(&["--into=--print".to_owned()], &["print"], &["into"]).unwrap();
-    assert_eq!(words.value("into"), Some("--print"));
-}
-
 impl Words {
     fn flag(&self, name: &str) -> bool {
         self.flags.iter().any(|flag| flag == name)
@@ -938,5 +926,22 @@ fn update(
         Ok(lines.join("\n"))
     } else {
         Err(lines.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submit_option_does_not_consume_the_next_flag() {
+        let args = ["--into".to_owned(), "--print".to_owned()];
+        assert!(matches!(
+            parse(&args, &["print"], &["into"]),
+            Err(Failure::Usage(message)) if message == "--into needs a value"
+        ));
+
+        let words = parse(&["--into=--print".to_owned()], &["print"], &["into"]).unwrap();
+        assert_eq!(words.value("into"), Some("--print"));
     }
 }

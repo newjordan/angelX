@@ -1188,6 +1188,14 @@ fn the_cockpit_reads_folders_in_the_workspace() {
         anchored("submit --commit abc mine --into reg.toml"),
         "submit --commit abc /work/space/mine --into /work/space/reg.toml"
     );
+    assert_eq!(
+        anchored("submit --into --print"),
+        "submit /work/space --into --print"
+    );
+    assert_eq!(
+        anchored("submit --into=--print"),
+        "submit /work/space --into=--print"
+    );
     assert_eq!(anchored("install vfx"), "install vfx");
 }
 
