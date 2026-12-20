@@ -476,6 +476,16 @@ fn harness_prompt_contract_lists_host_tools_and_markup() {
 }
 
 #[test]
+fn filter_offered_tool_calls_rejects_calls_when_no_tools_are_offered() {
+    let calls = vec![ToolCall {
+        id: "1".into(),
+        name: "shell".into(),
+        args: serde_json::json!({"command": "pwd"}),
+    }];
+    assert!(filter_offered_tool_calls(calls, &[]).is_empty());
+}
+
+#[test]
 fn filter_offered_tool_calls_drops_unknown_names() {
     let tools = [ToolDef {
         name: "shell".into(),

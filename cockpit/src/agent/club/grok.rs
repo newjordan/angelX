@@ -1137,9 +1137,6 @@ fn compact_tool_params_hint(params: &serde_json::Value) -> String {
 }
 
 fn filter_offered_tool_calls(calls: Vec<ToolCall>, tools: &[ToolDef]) -> Vec<ToolCall> {
-    if tools.is_empty() || calls.is_empty() {
-        return calls;
-    }
     calls
         .into_iter()
         .filter(|call| {
