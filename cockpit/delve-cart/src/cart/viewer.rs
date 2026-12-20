@@ -524,7 +524,8 @@ fn read_glass_frame(bytes: &[u8]) -> Option<(u32, u32, &[u8])> {
     let w = u32::from_le_bytes(rest.get(0..4)?.try_into().ok()?);
     let h = u32::from_le_bytes(rest.get(4..8)?.try_into().ok()?);
     let rgba = rest.get(8..)?;
-    (w > 0 && h > 0 && rgba.len() == (w as usize) * (h as usize) * 4).then_some((w, h, rgba))
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    (w > 0 && h > 0 && rgba.len() == expected).then_some((w, h, rgba))
 }
 
 fn nearest_png(img: &crate::world_viz::overworld::Img, w: u32, h: u32) -> Vec<u8> {
@@ -556,6 +557,12 @@ fn nearest_png(img: &crate::world_viz::overworld::Img, w: u32, h: u32) -> Vec<u8
 #[cfg(all(test, feature = "glass"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_frame_rejects_overflowing_payload_size() {
+        let frame = glass_frame(&[], 1 << 31, 1 << 31);
+        assert!(read_glass_frame(&frame).is_none());
+    }
 
     #[test]
     fn every_house_dresses_its_squire() {
