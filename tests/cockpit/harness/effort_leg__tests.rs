@@ -216,7 +216,10 @@ fn without_a_live_module_the_shipped_leg_decides() {
     let club = Seat::new(LADDERS[0], Some("medium"));
     let (effort, source) = turn(&tools, &club, "fix it");
     assert_eq!(effort, None);
-    assert!(matches!(source, Some(LegSource::Shipped { .. })), "{source:?}");
+    assert!(
+        matches!(source, Some(LegSource::Shipped { .. })),
+        "{source:?}"
+    );
 }
 
 #[test]
@@ -499,7 +502,10 @@ fn a_red_or_a_silent_repeat_wakes_a_thinking_off_seat_for_one_hop() {
         );
     }
     let narrow = Seat::new(&["none", "low"], Some("none"));
-    assert_eq!(decide(&tools, &narrow, &task, &hop_with(true, true), None).0, None);
+    assert_eq!(
+        decide(&tools, &narrow, &task, &hop_with(true, true), None).0,
+        None
+    );
     let bare = Seat::new(&[], Some("none"));
     assert_eq!(
         decide(&tools, &bare, &task, &hop_with(true, true), None),
@@ -519,7 +525,10 @@ fn the_shipped_leg_wakes_a_thinking_off_seat_after_a_red() {
         None,
     );
     assert_eq!(effort.as_deref(), Some("high"));
-    assert!(matches!(source, Some(LegSource::Shipped { .. })), "{source:?}");
+    assert!(
+        matches!(source, Some(LegSource::Shipped { .. })),
+        "{source:?}"
+    );
 }
 
 #[test]
@@ -546,7 +555,12 @@ impl Script {
     }
 
     fn efforts(&self) -> Vec<Option<String>> {
-        self.asked.lock().unwrap().iter().map(|(e, _)| e.clone()).collect()
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(e, _)| e.clone())
+            .collect()
     }
 }
 
@@ -676,10 +690,18 @@ fn a_silent_repeat_in_a_real_turn_gets_one_note_and_one_thinking_hop() {
 #[test]
 fn a_red_test_in_a_real_turn_lifts_thinking_for_the_next_request_only() {
     let _guard = crate::tests::env_lock();
-    let club = Script::new(vec![step("probe", 0), step("run_tests", 1), step("probe", 2)]);
+    let club = Script::new(vec![
+        step("probe", 0),
+        step("run_tests", 1),
+        step("probe", 2),
+    ]);
     scripted_turn(&club);
     let efforts = club.efforts();
-    assert_eq!(efforts[..4], [None, None, Some("high".into()), None], "{efforts:?}");
+    assert_eq!(
+        efforts[..4],
+        [None, None, Some("high".into()), None],
+        "{efforts:?}"
+    );
     assert_eq!(efforts.iter().flatten().count(), 1, "{efforts:?}");
 }
 
@@ -691,30 +713,63 @@ fn policy_control_effort_withdrawal_preserves_pinned_bend_and_next_turn_uses_shi
     tools.pin_live_policies();
     let seat = Seat::new(&["low", "high"], Some("low"));
     let before = turn(&tools, &seat, "hello");
-    assert_eq!(before.1, Some(LegSource::Live { digest: first.clone() }));
+    assert_eq!(
+        before.1,
+        Some(LegSource::Live {
+            digest: first.clone()
+        })
+    );
     let snapshot = staged.modules.snapshot();
-    let status = snapshot.statuses.iter().find(|status| status.id == "effort").unwrap();
-    assert!(status.build.is_some(), "fixture did not load the receipt-checked packaged Bend generation");
-    staged.modules.withdraw(vec![("effort".into(),status.generation)]).unwrap();
+    let status = snapshot
+        .statuses
+        .iter()
+        .find(|status| status.id == "effort")
+        .unwrap();
+    assert!(
+        status.build.is_some(),
+        "fixture did not load the receipt-checked packaged Bend generation"
+    );
+    staged
+        .modules
+        .withdraw(vec![("effort".into(), status.generation)])
+        .unwrap();
     drop(snapshot);
     tools.set_live_policies(staged.modules.snapshot().policies);
-    assert_eq!(turn(&tools,&seat,"hello"),before, "withdrawal rewrote a pinned turn");
+    assert_eq!(
+        turn(&tools, &seat, "hello"),
+        before,
+        "withdrawal rewrote a pinned turn"
+    );
     tools.pin_live_policies();
-    let fallback = turn(&tools,&seat,"hello");
-    assert_eq!(fallback.0,before.0);
-    assert!(matches!(fallback.1,Some(LegSource::Shipped { .. })), "withdrawal must retain the packaged fallback: {fallback:?}");
-    staged.edit("index.js", "return { effort: answer.$ === 'Some' ? answer.value : null }", "return { effort: 'high' }");
+    let fallback = turn(&tools, &seat, "hello");
+    assert_eq!(fallback.0, before.0);
+    assert!(
+        matches!(fallback.1, Some(LegSource::Shipped { .. })),
+        "withdrawal must retain the packaged fallback: {fallback:?}"
+    );
+    staged.edit(
+        "index.js",
+        "return { effort: answer.$ === 'Some' ? answer.value : null }",
+        "return { effort: 'high' }",
+    );
     staged.modules.refresh(true);
     assert!(!staged.modules.snapshot().policies.contains_key("effort"));
     staged.modules.enable(vec!["effort".into()]).unwrap();
     let enabled = staged.modules.snapshot();
     let next = enabled.policies["effort"].digest().to_owned();
-    assert_ne!(next,first);
-    assert_eq!(enabled.policy_control.as_ref().unwrap().generations["effort"],3);
+    assert_ne!(next, first);
+    assert_eq!(
+        enabled.policy_control.as_ref().unwrap().generations["effort"],
+        3
+    );
     tools.set_live_policies(enabled.policies);
-    assert_eq!(turn(&tools,&seat,"hello"),fallback,"re-enable rewrote an already pinned fallback turn");
+    assert_eq!(
+        turn(&tools, &seat, "hello"),
+        fallback,
+        "re-enable rewrote an already pinned fallback turn"
+    );
     tools.pin_live_policies();
-    let returned = turn(&tools,&seat,"hello");
-    assert_eq!(returned.0,Some("high".into()));
-    assert_eq!(returned.1,Some(LegSource::Live { digest: next }));
+    let returned = turn(&tools, &seat, "hello");
+    assert_eq!(returned.0, Some("high".into()));
+    assert_eq!(returned.1, Some(LegSource::Live { digest: next }));
 }

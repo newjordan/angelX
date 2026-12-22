@@ -373,9 +373,15 @@ fn three_red_tests_in_a_row_do_not_raise_the_every_call_failed_notice() {
     let mut errors = crate::agent::harness::book::x_execution::ErrorStreak::default();
     for command in debugging_commands() {
         let call = shell(&command);
-        assert!(is_red_test_shell_run(&call, red), "red test not recognised: {command}");
+        assert!(
+            is_red_test_shell_run(&call, red),
+            "red test not recognised: {command}"
+        );
         let counted = is_dispatch_failure(&call, red) && !is_red_test_shell_run(&call, red);
-        assert!(errors.observe(counted).is_none(), "the notice fired on a red test: {command}");
+        assert!(
+            errors.observe(counted).is_none(),
+            "the notice fired on a red test: {command}"
+        );
     }
     assert_eq!(errors.streak(), 0);
 }
@@ -394,8 +400,14 @@ fn only_a_test_that_ran_is_kept_out_of_the_failed_call_streak() {
     assert!(!is_red_test_shell_run(&plain, failed));
     assert!(is_dispatch_failure(&plain, failed));
     let writing = shell("cat > notes.md <<'EOF'\nlater: cargo test t_\nEOF\nfalse");
-    assert!(!is_red_test_shell_run(&writing, "tool error: shell command failed (exit 1)"));
-    assert!(!is_red_test_shell_run(&verifier("run_tests"), "tool error: run_tests failed (exit 101)"));
+    assert!(!is_red_test_shell_run(
+        &writing,
+        "tool error: shell command failed (exit 1)"
+    ));
+    assert!(!is_red_test_shell_run(
+        &verifier("run_tests"),
+        "tool error: run_tests failed (exit 101)"
+    ));
     for command in [
         "CHUNK=2 timeout 600 cargo test --release t_carry_only",
         "(cargo test --release t_)",
@@ -405,7 +417,10 @@ fn only_a_test_that_ran_is_kept_out_of_the_failed_call_streak() {
         "cd /w/repo && timeout 300 go test ./...",
     ] {
         assert!(
-            is_red_test_shell_run(&shell(command), "tool error: shell command failed (exit 1)\nFAILED"),
+            is_red_test_shell_run(
+                &shell(command),
+                "tool error: shell command failed (exit 1)\nFAILED"
+            ),
             "not recognised as a test run: {command}"
         );
     }

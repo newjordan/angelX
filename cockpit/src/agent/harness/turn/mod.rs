@@ -9,9 +9,9 @@ pub(crate) mod dispatch;
 mod effort_leg;
 mod number_sweep;
 mod provider_failure;
-mod silence_guard;
 mod reasoning;
 pub(crate) mod research;
+mod silence_guard;
 mod tools_in_flight;
 mod verify;
 
@@ -21,8 +21,8 @@ pub(crate) use classify::*;
 pub(crate) use competition::*;
 pub(crate) use dispatch::*;
 use provider_failure::{FailureClass, FailureContext, decide_failure, leg_note, leg_parts};
-use tools_in_flight::ToolsInFlight;
 pub(crate) use reasoning::*;
+use tools_in_flight::ToolsInFlight;
 pub(crate) use verify::*;
 
 pub(crate) const UNPRODUCTIVE_REDIRECT_HOPS: usize = 16;
@@ -1259,6 +1259,7 @@ fn run_turn_tiered(
     if !prefix_cached {
         registry.reset_tool_activations();
     }
+    crate::agent::tools::vision::smartcell::reset_session_ledger();
     let bubble = if metered_sota
         && (registry.tool_router_changed() || !(prefix_cached && registry.has_tool_activations()))
     {
@@ -1342,7 +1343,9 @@ fn run_turn_tiered(
         .unwrap_or(0);
     if !map_context.is_empty()
         && !history[turn_start..].iter().any(|message| {
-            message.content.contains(crate::drive::labyrinth::CONTEXT_MARK)
+            message
+                .content
+                .contains(crate::drive::labyrinth::CONTEXT_MARK)
         })
     {
         history.push(ChatMsg::harness(map_context));
@@ -2232,11 +2235,7 @@ fn run_turn_tiered(
             && bg_owner
             && bg_compact_inflight(registry)
             && prompt_tok <= effective_budget.saturating_add(effective_budget / 10);
-        if cache_stable
-            && !bg_defer
-            && effective_budget > 0
-            && prompt_tok > effective_budget
-        {
+        if cache_stable && !bg_defer && effective_budget > 0 && prompt_tok > effective_budget {
             let aged = age_tool_results_at_boundary(history);
             aged_inspection_results.set(aged_inspection_results.get().saturating_add(aged.results));
             aged_inspection_bytes_saved.set(
@@ -2258,8 +2257,7 @@ fn run_turn_tiered(
             }
             _ => hist_tok.saturating_add(cached_tool_schema_tokens),
         };
-        let over_budget_for_compaction =
-            effective_budget > 0 && compaction_used > effective_budget;
+        let over_budget_for_compaction = effective_budget > 0 && compaction_used > effective_budget;
         let model_compaction_requested = crate::agent::compaction::sync_compaction_uses_model();
         if !bg_defer && !over_budget_for_compaction && !model_compaction_requested {
             crate::agent::harness::compact::speak_cache_budget_lift(events);
@@ -2339,8 +2337,7 @@ fn run_turn_tiered(
                         .get()
                         .saturating_add(aged.bytes_saved),
                 );
-                tool_argument_shrinks
-                    .set(tool_argument_shrinks.get().saturating_add(shrunk.calls));
+                tool_argument_shrinks.set(tool_argument_shrinks.get().saturating_add(shrunk.calls));
                 tool_argument_bytes_saved.set(
                     tool_argument_bytes_saved
                         .get()
@@ -2381,7 +2378,9 @@ fn run_turn_tiered(
                 Some((reported, anchor_len)) if anchor_len <= history.len() => {
                     reported.saturating_add(estimate_tokens_without_replay(&history[anchor_len..]))
                 }
-                _ => hist_tokens.observe(history).saturating_add(cached_tool_schema_tokens),
+                _ => hist_tokens
+                    .observe(history)
+                    .saturating_add(cached_tool_schema_tokens),
             } > effective_budget
         {
             infeasible_context_notice_sent = true;
@@ -2390,10 +2389,7 @@ fn run_turn_tiered(
             )));
         }
         let bg_due = bg_owner
-            && crate::agent::harness::compact::bg_compact_due(
-                compaction_used,
-                effective_budget,
-            );
+            && crate::agent::harness::compact::bg_compact_due(compaction_used, effective_budget);
         if bg_owner && bg_defer && !bg_due {
             crate::agent::harness::compact::speak_cache_budget_lift(events);
         }
@@ -2638,70 +2634,73 @@ fn run_turn_tiered(
             let mut provider_not_started = false;
             let _ledger = book::connect::enter(registry.current_workspace());
             let retained_before = club.truncation_usage().retained_partials;
-            let result = with_turn_deadline_cancel(cancel, request_wall_deadline, |effective_cancel| {
-                crate::agent::turn::phase::mark("bind_run_identity");
-                club.bind_run_identity(effective_effort.as_deref())?;
-                if effective_cancel.load(Ordering::Acquire)
-                    || turn_deadline.is_some_and(|deadline| {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        remaining.is_zero()
-                    })
-                {
-                    provider_not_started = true;
-                    return Err("provider request not started: turn deadline reached".into());
-                }
-                crate::agent::club::set_pending_responses_replay(None);
-                crate::agent::turn::phase::mark("request_sent");
-                warm_beside_first_request();
-                match effective_effort.as_deref() {
-                    Some(effort) => club.chat_streaming_with_effort(
-                        history,
-                        &defs,
-                        Some(effort),
-                        effective_cancel,
-                        &mut |delta| match delta {
-                            crate::agent::club::StreamDelta::Content(t) => {
-                                if !t.is_empty() {
-                                    timing.note_answer(turn_start.elapsed().as_millis());
+            let result =
+                with_turn_deadline_cancel(cancel, request_wall_deadline, |effective_cancel| {
+                    crate::agent::turn::phase::mark("bind_run_identity");
+                    club.bind_run_identity(effective_effort.as_deref())?;
+                    if effective_cancel.load(Ordering::Acquire)
+                        || turn_deadline.is_some_and(|deadline| {
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            remaining.is_zero()
+                        })
+                    {
+                        provider_not_started = true;
+                        return Err("provider request not started: turn deadline reached".into());
+                    }
+                    crate::agent::club::set_pending_responses_replay(None);
+                    crate::agent::turn::phase::mark("request_sent");
+                    warm_beside_first_request();
+                    match effective_effort.as_deref() {
+                        Some(effort) => club.chat_streaming_with_effort(
+                            history,
+                            &defs,
+                            Some(effort),
+                            effective_cancel,
+                            &mut |delta| match delta {
+                                crate::agent::club::StreamDelta::Content(t) => {
+                                    if !t.is_empty() {
+                                        timing.note_answer(turn_start.elapsed().as_millis());
+                                    }
+                                    emitted_answer = true;
+                                    let _ = events.send(TurnEvent::Token(t.to_string()));
                                 }
-                                emitted_answer = true;
-                                let _ = events.send(TurnEvent::Token(t.to_string()));
-                            }
-                            crate::agent::club::StreamDelta::Reasoning(r) => {
-                                if !r.is_empty() {
-                                    timing.note_visible(turn_start.elapsed().as_millis());
+                                crate::agent::club::StreamDelta::Reasoning(r) => {
+                                    if !r.is_empty() {
+                                        timing.note_visible(turn_start.elapsed().as_millis());
+                                    }
+                                    emitted_reasoning = true;
+                                    let _ = events.send(TurnEvent::Reasoning(r.to_string()));
                                 }
-                                emitted_reasoning = true;
-                                let _ = events.send(TurnEvent::Reasoning(r.to_string()));
-                            }
-                            crate::agent::club::StreamDelta::Heartbeat => {
-                                let _ = events.send(TurnEvent::Heartbeat);
-                            }
-                        },
-                    ),
-                    None => club.chat_streaming(history, &defs, effective_cancel, &mut |delta| {
-                        match delta {
-                            crate::agent::club::StreamDelta::Content(t) => {
-                                if !t.is_empty() {
-                                    timing.note_answer(turn_start.elapsed().as_millis());
+                                crate::agent::club::StreamDelta::Heartbeat => {
+                                    let _ = events.send(TurnEvent::Heartbeat);
                                 }
-                                emitted_answer = true;
-                                let _ = events.send(TurnEvent::Token(t.to_string()));
-                            }
-                            crate::agent::club::StreamDelta::Reasoning(r) => {
-                                if !r.is_empty() {
-                                    timing.note_visible(turn_start.elapsed().as_millis());
+                            },
+                        ),
+                        None => {
+                            club.chat_streaming(history, &defs, effective_cancel, &mut |delta| {
+                                match delta {
+                                    crate::agent::club::StreamDelta::Content(t) => {
+                                        if !t.is_empty() {
+                                            timing.note_answer(turn_start.elapsed().as_millis());
+                                        }
+                                        emitted_answer = true;
+                                        let _ = events.send(TurnEvent::Token(t.to_string()));
+                                    }
+                                    crate::agent::club::StreamDelta::Reasoning(r) => {
+                                        if !r.is_empty() {
+                                            timing.note_visible(turn_start.elapsed().as_millis());
+                                        }
+                                        emitted_reasoning = true;
+                                        let _ = events.send(TurnEvent::Reasoning(r.to_string()));
+                                    }
+                                    crate::agent::club::StreamDelta::Heartbeat => {
+                                        let _ = events.send(TurnEvent::Heartbeat);
+                                    }
                                 }
-                                emitted_reasoning = true;
-                                let _ = events.send(TurnEvent::Reasoning(r.to_string()));
-                            }
-                            crate::agent::club::StreamDelta::Heartbeat => {
-                                let _ = events.send(TurnEvent::Heartbeat);
-                            }
+                            })
                         }
-                    }),
-                }
-            });
+                    }
+                });
             crate::agent::harness::trajectory::end_model_request();
             crate::agent::turn::phase::mark("stream_done");
             let model_end_ms = turn_start.elapsed().as_millis();
@@ -2729,9 +2728,7 @@ fn run_turn_tiered(
                 let previous = metered_input_accounted;
                 metered_input_accounted = metered_input_accounted
                     .saturating_add(provider_reported.max(estimated_request_input));
-                if let Some(input_tokens) =
-                    input_milestone(previous, metered_input_accounted)
-                {
+                if let Some(input_tokens) = input_milestone(previous, metered_input_accounted) {
                     let _ = events.send(TurnEvent::SpendMilestone { input_tokens });
                 }
             }
@@ -2797,8 +2794,10 @@ fn run_turn_tiered(
                         let hop_in = usage.total_input.saturating_sub(before_in);
                         if hop_in > 0 {
                             let anchored = hop_in.saturating_add(usage.last_reasoning);
-                            last_provider_input =
-                                Some((usize::try_from(anchored).unwrap_or(usize::MAX), history.len()));
+                            last_provider_input = Some((
+                                usize::try_from(anchored).unwrap_or(usize::MAX),
+                                history.len(),
+                            ));
                         }
                     }
                     if let Some((cache_snap, input_snap)) = hop_cache_before {
@@ -3082,12 +3081,11 @@ fn run_turn_tiered(
                         leg_source,
                         leg_digest,
                     );
-                    let stop_reason =
-                        if crate::agent::club::error_indicates_refusal(&err) {
-                            TurnStopReason::Declined
-                        } else {
-                            TurnStopReason::ProviderError
-                        };
+                    let stop_reason = if crate::agent::club::error_indicates_refusal(&err) {
+                        TurnStopReason::Declined
+                    } else {
+                        TurnStopReason::ProviderError
+                    };
                     crate::agent::harness::trajectory::note_stop_reason(stop_reason);
                     log_trajectory(club, history, "", hop, false, None);
                     eprintln!(
@@ -3220,8 +3218,7 @@ fn run_turn_tiered(
                 };
                 let mut stop_facts: Vec<book::Raise> = Vec::new();
                 let mut add_fact = |raise: book::Raise| {
-                    if raise.available()
-                        && !stop_facts.iter().any(|seen| seen.route == raise.route)
+                    if raise.available() && !stop_facts.iter().any(|seen| seen.route == raise.route)
                     {
                         stop_facts.push(raise);
                     }
@@ -3438,10 +3435,7 @@ fn run_turn_tiered(
                         registry.current_workspace(),
                     );
                     let liveness = sentinel_liveness_cmd.as_deref().map(|cmd| {
-                        book::v_verification::run_task_accept(
-                            cmd,
-                            registry.current_workspace(),
-                        )
+                        book::v_verification::run_task_accept(cmd, registry.current_workspace())
                     });
                     let liveness_failed = liveness.as_ref().is_some_and(|proof| !proof.passed);
                     let owned_service_pending = sentinel_liveness_cmd.is_some()
@@ -3494,25 +3488,16 @@ fn run_turn_tiered(
                             );
                         }
                         let evidence = evidence_lines.join("\n");
-                        crate::agent::harness::trajectory::note_escalation(
-                            hop,
-                            "sentinel_gate",
-                        );
+                        crate::agent::harness::trajectory::note_escalation(hop, "sentinel_gate");
                         let _ = events.send(TurnEvent::Notice(format!(
                             "sentinel gate ({sentinel_gate_blocks}/{}): answer withheld — {evidence}",
                             super::sentinel::GATE_MAX_BLOCKS
                         )));
                         let _ = events.send(TurnEvent::SuppressPartial);
-                        history.push(ChatMsg::assistant_with_reasoning(
-                            answer,
-                            answer_reasoning,
-                        ));
+                        history.push(ChatMsg::assistant_with_reasoning(answer, answer_reasoning));
                         history.push(ChatMsg::harness(book::warpath(
                             registry.current_workspace(),
-                            &[book::Raise::new(
-                                book::v_verification::ACCEPTANCE,
-                                evidence,
-                            )],
+                            &[book::Raise::new(book::v_verification::ACCEPTANCE, evidence)],
                         )));
                         continue;
                     }
@@ -3536,10 +3521,7 @@ fn run_turn_tiered(
                         "competition closeout gate ({comp_closeout_blocks}/{COMP_CLOSEOUT_MAX_BLOCKS}): answer withheld — {reason}"
                     )));
                     let _ = events.send(TurnEvent::SuppressPartial);
-                    history.push(ChatMsg::assistant_with_reasoning(
-                        answer,
-                        answer_reasoning,
-                    ));
+                    history.push(ChatMsg::assistant_with_reasoning(answer, answer_reasoning));
                     history.push(ChatMsg::harness(format!(
                         "[competition-closeout-gate ({comp_closeout_blocks}/{COMP_CLOSEOUT_MAX_BLOCKS})] \
                          Answer withheld to preserve your live reasoning chain (do NOT wipe context or hand off mid-candidate): {reason}. \
@@ -3569,10 +3551,7 @@ fn run_turn_tiered(
                             "autonomous task gate (1/1): answer withheld — {defer_reason}"
                         )));
                         let _ = events.send(TurnEvent::SuppressPartial);
-                        history.push(ChatMsg::assistant_with_reasoning(
-                            answer,
-                            answer_reasoning,
-                        ));
+                        history.push(ChatMsg::assistant_with_reasoning(answer, answer_reasoning));
                         history.push(ChatMsg::harness(format!(
                             "[autonomous-task-gate] This is a headless autonomous environment — \
                              no user is available to reply, supply inputs, or confirm steps ({defer_reason}). \
@@ -3589,19 +3568,13 @@ fn run_turn_tiered(
                         && left.is_some()
                     {
                         clean_ship_blocks += 1;
-                        crate::agent::harness::trajectory::note_escalation(
-                            hop,
-                            "clean_ship_gate",
-                        );
+                        crate::agent::harness::trajectory::note_escalation(hop, "clean_ship_gate");
                         let _ = events.send(TurnEvent::Notice(
                             "clean-ship gate (1/1): answer withheld — workspace mutated without final verification"
                                 .to_string(),
                         ));
                         let _ = events.send(TurnEvent::SuppressPartial);
-                        history.push(ChatMsg::assistant_with_reasoning(
-                            answer,
-                            answer_reasoning,
-                        ));
+                        history.push(ChatMsg::assistant_with_reasoning(answer, answer_reasoning));
                         history.push(ChatMsg::harness(momentum.clean_ship_gate_message()));
                         continue;
                     }
@@ -3704,13 +3677,15 @@ fn run_turn_tiered(
                 observed_outcome!(TurnOutcome::answer(answer, hop), "answer");
             }
             crate::agent::club::ClubReply::Calls(mut calls) => {
-                let mut replay_mutated =
-                    infer_missing_str_replace_paths(&mut calls, history, registry.current_workspace());
+                let mut replay_mutated = infer_missing_str_replace_paths(
+                    &mut calls,
+                    history,
+                    registry.current_workspace(),
+                );
                 let autotest_added = if registry.has_tool("run_tests")
                     && crate::agent::tools::build::has_detectable_test_runner(
                         registry.current_workspace(),
-                    )
-                {
+                    ) {
                     super::task_mode::append_test_after_write(&mut calls, hop)
                 } else {
                     false
@@ -3760,20 +3735,20 @@ fn run_turn_tiered(
                     )));
                 }
                 let responses_replay = pending_responses_replay.and_then(|replay| {
-                        if replay_mutated {
-                            None
-                        } else if autotest_added {
-                            let added = calls.last()?;
-                            Some(replay.with_appended_call(
-                                history,
-                                &calls,
-                                tool_content.as_deref().unwrap_or(""),
-                                added,
-                            ))
-                        } else {
-                            Some(replay)
-                        }
-                    });
+                    if replay_mutated {
+                        None
+                    } else if autotest_added {
+                        let added = calls.last()?;
+                        Some(replay.with_appended_call(
+                            history,
+                            &calls,
+                            tool_content.as_deref().unwrap_or(""),
+                            added,
+                        ))
+                    } else {
+                        Some(replay)
+                    }
+                });
                 let hop_path_active = slot_watcher.hop_path_active(competition);
                 let (
                     mutation_this_hop,
@@ -4056,10 +4031,12 @@ fn run_turn_tiered(
                                         action_batch_ref,
                                         &sandbox_receipts,
                                     );
-                                    if seg_calls.iter().zip(seg_results.iter()).any(|(call, out)| {
-                                        is_mutation_call(call)
-                                            && out.2.execution == ExecutionOutcome::Succeeded
-                                    }) {
+                                    if seg_calls.iter().zip(seg_results.iter()).any(
+                                        |(call, out)| {
+                                            is_mutation_call(call)
+                                                && out.2.execution == ExecutionOutcome::Succeeded
+                                        },
+                                    ) {
                                         any_write_succeeded = true;
                                     }
                                     results.extend(seg_results);
@@ -4534,7 +4511,8 @@ fn run_turn_tiered(
                         }
                     }
                     if !verifier_observed_for_momentum
-                        && !(succeeded && (is_mutation_call(call) || is_dependency_mutation_call(call)))
+                        && !(succeeded
+                            && (is_mutation_call(call) || is_dependency_mutation_call(call)))
                         && let Some(cue) = momentum.observe_tool(succeeded)
                     {
                         hop_momentum_cue = Some(cue);
@@ -4561,8 +4539,7 @@ fn run_turn_tiered(
                         && untested.note_deliverable_run(call, succeeded, || call_fingerprint.get())
                     {
                         verification_needed = false;
-                        attempted_opaque_generation =
-                            registry.mutation_targets.opaque_generation();
+                        attempted_opaque_generation = registry.mutation_targets.opaque_generation();
                         verification_attempt_workspace_fingerprint = call_fingerprint.get();
                     }
                     if track_task_facts && succeeded && shell_runs_tests_anywhere(call) {
@@ -4647,10 +4624,14 @@ fn run_turn_tiered(
                         crate::agent::tools::vision::take_native_tool_media(result);
                     let capped = cap_tool_output_owned(result, ctx_window);
                     let identity = inspection_identity_for_offload(call, &capped);
-                    if compactor.as_ref().and_then(|c| c.as_ref()).is_some_and(|c| {
-                        super::compact::is_compact_url_label(c.label())
-                            && super::compact::compact_url_in_cooldown()
-                    }) {
+                    if compactor
+                        .as_ref()
+                        .and_then(|c| c.as_ref())
+                        .is_some_and(|c| {
+                            super::compact::is_compact_url_label(c.label())
+                                && super::compact::compact_url_in_cooldown()
+                        })
+                    {
                         compactor = None;
                     }
                     let digest_body = (digesting.len() < super::compactor::per_hop()
@@ -4704,14 +4685,25 @@ fn run_turn_tiered(
                                 .map(|m| m.attachments.len())
                                 .sum();
                             if total_images > max_images {
-                                for msg in history.iter_mut() {
-                                    if total_images <= max_images {
-                                        break;
-                                    }
-                                    if msg.role == ChatRole::Tool && !msg.attachments.is_empty() {
-                                        total_images =
-                                            total_images.saturating_sub(msg.attachments.len());
-                                        msg.attachments = std::sync::Arc::from([]);
+                                if env_flag(
+                                    "ANGEL_VISION_ROLLING_COMPRESS",
+                                    crate::agent::tools::vision::vision_smartcell_enabled(),
+                                ) {
+                                    crate::agent::tools::vision::smartcell::compact_rolling_tool_images(
+                                        history,
+                                        max_images,
+                                    );
+                                } else {
+                                    for msg in history.iter_mut() {
+                                        if total_images <= max_images {
+                                            break;
+                                        }
+                                        if msg.role == ChatRole::Tool && !msg.attachments.is_empty()
+                                        {
+                                            total_images =
+                                                total_images.saturating_sub(msg.attachments.len());
+                                            msg.attachments = std::sync::Arc::from([]);
+                                        }
                                     }
                                 }
                             }
@@ -5795,7 +5787,9 @@ pub(crate) fn headless_deferral_block_reason(answer: &str) -> Option<&'static st
         "let me know which ",
     ];
     if defer_cues.iter().any(|cue| lower.contains(cue)) {
-        return Some("assistant deferred to an absent user instead of completing the task autonomously");
+        return Some(
+            "assistant deferred to an absent user instead of completing the task autonomously",
+        );
     }
     None
 }

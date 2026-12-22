@@ -357,7 +357,10 @@ fn verify_policy_check(
 fn verify_policy_with(
     call: &ToolCall,
     program: Option<angel_live::Program>,
-) -> (VerifyDecision, crate::agent::harness::live_policy::LegSource) {
+) -> (
+    VerifyDecision,
+    crate::agent::harness::live_policy::LegSource,
+) {
     let features = verify_features(call);
     let input = serde_json::to_value(&features).unwrap_or(Value::Null);
     crate::agent::harness::live_policy::decide_with(
@@ -405,7 +408,10 @@ pub(crate) fn shell_runs_tests_anywhere(call: &ToolCall) -> bool {
 pub(crate) fn verification_decision_with(
     call: &ToolCall,
     program: Option<angel_live::Program>,
-) -> (VerifyDecision, crate::agent::harness::live_policy::LegSource) {
+) -> (
+    VerifyDecision,
+    crate::agent::harness::live_policy::LegSource,
+) {
     verify_policy_with(call, program)
 }
 
@@ -687,16 +693,25 @@ pub(crate) fn mentions_test_run(command: &str) -> bool {
         .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '{' | '}'))
         .filter(|word| !word.is_empty())
         .collect();
-    let program = |word: &'_ str| -> String {
-        word.rsplit('/').next().unwrap_or(word).to_ascii_lowercase()
-    };
+    let program =
+        |word: &'_ str| -> String { word.rsplit('/').next().unwrap_or(word).to_ascii_lowercase() };
     words.windows(2).any(|pair| {
         let name = program(pair[0]);
         if name == "cargo" || name.ends_with("-cargo") {
             matches!(pair[1], "test" | "nextest" | "check" | "clippy")
         } else if matches!(
             name.as_str(),
-            "go" | "npm" | "pnpm" | "yarn" | "bun" | "deno" | "dotnet" | "swift" | "zig" | "mix" | "gradle" | "mvn"
+            "go" | "npm"
+                | "pnpm"
+                | "yarn"
+                | "bun"
+                | "deno"
+                | "dotnet"
+                | "swift"
+                | "zig"
+                | "mix"
+                | "gradle"
+                | "mvn"
         ) {
             pair[1] == "test"
         } else if matches!(name.as_str(), "make" | "ninja") {
@@ -1111,9 +1126,7 @@ pub(crate) fn verification_outcome(call: &ToolCall, result: &str) -> Option<Veri
                 VerificationOutcome::Inconclusive
             }
         }
-        "shell" => {
-            VerificationOutcome::Inconclusive
-        }
+        "shell" => VerificationOutcome::Inconclusive,
         "cargo" => {
             let args = call.args.get("args").and_then(Value::as_str).unwrap_or("");
             let first = args.split_whitespace().next();
