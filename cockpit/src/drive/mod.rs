@@ -23,6 +23,7 @@ pub(crate) mod loop_context;
 pub(crate) mod loop_ctl;
 pub(crate) mod loop_dialog;
 pub(crate) mod realm_support;
+pub(crate) mod reborn;
 #[allow(dead_code)]
 pub(crate) mod reinforce;
 pub(crate) mod research_workspace;

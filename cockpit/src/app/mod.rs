@@ -891,10 +891,8 @@ pub(crate) struct App {
     pub(crate) approval_rx: mpsc::Receiver<approval::Request>,
     pub(crate) active_profile_label: String,
     pub(crate) active_profile_cache: Option<AgentProfile>,
-    /// One-shot context injected on the next turn after `/cd` changes the working
-    /// directory — the new root's project docs (AGENTS.md), prepended to the
-    /// outgoing user message (backend-safe, unlike a second system message) and
-    /// cleared once consumed.
+    /// Only interactive hosts arm automatic updates. Never serialized into a session.
+    pub(crate) reborn: crate::drive::reborn::Reborn,
     /// `/self reborn` — the off-thread `cargo build` of the live crate, drained
     /// in `advance`; on success `reborn_exec` is staged with a graceful exit
     /// request and the run loop exits at the next idle boundary.
@@ -1465,6 +1463,7 @@ impl App {
             approval_rx,
             active_profile_label: String::new(),
             active_profile_cache: None,
+            reborn: Default::default(),
             reborn_rx: None,
             reborn_exec: None,
             module_host,
