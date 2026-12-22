@@ -206,6 +206,13 @@ pub(crate) fn load_workspace_handoff(workspace: &std::path::Path) -> Option<Stri
     })
 }
 
+/// Second persistence trigger: compaction also lands any handoff note it
+/// collected, so a note is never lost to a single-event pipeline (the
+/// opencode ECC "single event whose absence is invisible" failure mode).
+pub(crate) fn persist_handoff_snapshot(workspace: &std::path::Path, note: &str) -> Result<(), String> {
+    HandoffTool::new(workspace).persist(note)
+}
+
 pub(crate) struct HandoffTool {
     state: Arc<Mutex<Option<String>>>,
     path: PathBuf,
@@ -323,12 +330,33 @@ impl Tool for HandoffTool {
 
 const NOTES_SCHEMA: &str = "angel-project-notes/v1";
 
+/// A ledger entry: every note carries a content id; rewrites must name the
+/// id they supersede (opencode ECC ledger contract).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NoteEntry {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) supersedes: Option<String>,
+}
+
+fn note_id(text: &str) -> String {
+    let mut h: u32 = 0x811c9dc5;
+    for b in text.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{:08x}", h)
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct NotesRecord {
     schema: String,
     workspace: PathBuf,
     project_key: String,
     notes: Vec<String>,
+    #[serde(default)]
+    entries: Vec<NoteEntry>,
 }
 
 fn notes_path(workspace: &std::path::Path) -> PathBuf {
@@ -368,22 +396,38 @@ impl NotesTool {
 
     fn load(&self) -> Option<NotesRecord> {
         let raw = std::fs::read_to_string(&self.path).ok()?;
-        let record = serde_json::from_str::<NotesRecord>(&raw).ok()?;
+        let mut record = serde_json::from_str::<NotesRecord>(&raw).ok()?;
         (record.schema == NOTES_SCHEMA
             && record.workspace == self.workspace
             && record.project_key == self.project_key)
-            .then_some(record)
+            .then(|| {
+                // Migrate v1 plain notes into ledger entries.
+                if record.entries.is_empty() && !record.notes.is_empty() {
+                    record.entries = record
+                        .notes
+                        .iter()
+                        .map(|text| NoteEntry {
+                            id: note_id(text),
+                            text: text.clone(),
+                            supersedes: None,
+                        })
+                        .collect();
+                }
+                record
+            })
     }
 
-    fn save(&self, notes: Vec<String>) -> Result<(), String> {
+    fn save(&self, entries: Vec<NoteEntry>) -> Result<(), String> {
         if self.path.exists() && self.load().is_none() {
             return Err("notes file is legacy, malformed, or belongs to another project".into());
         }
+        let notes: Vec<String> = entries.iter().map(|e| e.text.clone()).collect();
         let record = NotesRecord {
             schema: NOTES_SCHEMA.to_string(),
             workspace: self.workspace.clone(),
             project_key: self.project_key.clone(),
             notes,
+            entries,
         };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| format!("encode notes: {e}"))?;
         crate::platform::workspace_store::write_private_atomic(&self.path, &bytes)
@@ -400,13 +444,16 @@ impl Tool for NotesTool {
     fn call(&self, args: &Value) -> Result<String, String> {
         match args["action"].as_str().unwrap_or("list") {
             "list" => {
-                let notes = self.load().map(|record| record.notes).unwrap_or_default();
-                if notes.is_empty() {
+                let entries = self
+                    .load()
+                    .map(|record| record.entries)
+                    .unwrap_or_default();
+                if entries.is_empty() {
                     Ok("(no notes)".to_string())
                 } else {
-                    Ok(notes
+                    Ok(entries
                         .into_iter()
-                        .map(|note| format!("- {note}"))
+                        .map(|entry| format!("- [{}] {}", entry.id, entry.text))
                         .collect::<Vec<_>>()
                         .join("\n"))
                 }
@@ -416,10 +463,39 @@ impl Tool for NotesTool {
                 if text.is_empty() {
                     return Err("'text' must not be empty".to_string());
                 }
-                let mut notes = self.load().map(|record| record.notes).unwrap_or_default();
-                notes.push(text.to_string());
-                self.save(notes)?;
+                let mut entries = self
+                    .load()
+                    .map(|record| record.entries)
+                    .unwrap_or_default();
+                entries.push(NoteEntry {
+                    id: note_id(text),
+                    text: text.to_string(),
+                    supersedes: None,
+                });
+                self.save(entries)?;
                 Ok(format!("noted → {}", self.path.display()))
+            }
+            "replace" => {
+                let supersedes = args["supersedes"].as_str().ok_or("missing 'supersedes'")?.trim();
+                let text = args["text"].as_str().ok_or("missing 'text'")?.trim();
+                if text.is_empty() {
+                    return Err("'text' must not be empty".to_string());
+                }
+                let mut entries = self
+                    .load()
+                    .map(|record| record.entries)
+                    .unwrap_or_default();
+                if !entries.iter().any(|e| e.id == supersedes) {
+                    return Err(format!("no note with id {supersedes:?}"));
+                }
+                entries.retain(|e| e.id != supersedes);
+                entries.push(NoteEntry {
+                    id: note_id(text),
+                    text: text.to_string(),
+                    supersedes: Some(supersedes.to_string()),
+                });
+                self.save(entries)?;
+                Ok(format!("replaced {supersedes} → {}", self.path.display()))
             }
             "clear" if self.path.exists() && self.load().is_none() => {
                 Err("refusing to clear notes owned by another project or legacy state".to_string())

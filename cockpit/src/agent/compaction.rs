@@ -395,6 +395,12 @@ fn finish_compaction(
         append_plan_proof(&mut inline_note, proof);
     }
     let handoff_snapshot = state.handoff.as_ref().map(|note| {
+        // Second trigger: land the note on disk here too, not only when the
+        // agent calls the handoff tool.
+        let _ = crate::agent::tools::plan::persist_handoff_snapshot(
+            &crate::agent::harness::book::connect::workspace(),
+            note,
+        );
         let max_chars = crate::agent::tools::plan::HANDOFF_NOTE_MAX_CHARS
             .min((state_budget / 4).saturating_mul(4).max(512));
         format!(

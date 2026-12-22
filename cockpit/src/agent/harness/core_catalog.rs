@@ -80,6 +80,18 @@ pub(crate) fn baseline_def(name: &str) -> ToolDef {
     }
 }
 
+/// True when `name` has a baseline catalog definition (no panic).
+pub(crate) fn has_baseline(name: &str) -> bool {
+    baseline().tools.contains_key(name)
+}
+
+/// All baseline catalog tool names, sorted.
+pub(crate) fn baseline_names() -> Vec<String> {
+    let mut names: Vec<String> = baseline().tools.keys().cloned().collect();
+    names.sort();
+    names
+}
+
 fn read_override(path: &Path, base: &Generation) -> Result<Generation, String> {
     if !path.is_absolute() {
         return Err("tool catalog override must be an absolute path".into());

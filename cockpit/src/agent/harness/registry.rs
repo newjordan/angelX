@@ -180,6 +180,8 @@ pub struct ToolRegistry {
     backplane: Arc<crate::agent::backplane::BackplaneRegistry>,
     swarm_compiler: Option<Arc<crate::agent::harness::swarm_compile::SwarmCompilerEngine>>,
     rl: Arc<std::sync::Mutex<crate::drive::rl_ctl::RlState>>,
+    loop_guard: std::sync::Mutex<super::loop_guard::LoopGuard>,
+    pattern_capture: std::sync::Mutex<super::pattern_capture::PatternCapture>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +296,8 @@ impl ToolRegistry {
             vision_slot,
             codex_startup: None,
             routed_verifications: Default::default(),
+            loop_guard: Default::default(),
+            pattern_capture: Default::default(),
             seat_grants: Default::default(),
             policy_denials: Default::default(),
             tools: Vec::new(),
@@ -1428,6 +1432,12 @@ impl ToolRegistry {
         })
     }
 
+    /// Mechanical structural sanity findings for the registered tools.
+    pub(crate) fn sanity_findings(&self) -> Vec<String> {
+        let names: Vec<String> = self.tools.iter().map(|t| t.name().to_string()).collect();
+        super::sanity::structural_report(&names)
+    }
+
     fn dispatch_within_budget(
         &self,
         name: &str,
@@ -1444,6 +1454,18 @@ impl ToolRegistry {
         if let Some(denial) = self.invocation_denial(None, name) {
             return Err(denial);
         }
+        if let Some(veto) = self
+            .loop_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evaluate(name, args)
+        {
+            return Err(veto);
+        }
+        self.pattern_capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_call(name, args);
         if matches!(name, "shell" | "proc_run") {
             let key = serde_json::to_string(&(name, args)).map_err(|e| e.to_string())?;
             self.routed_verifications
