@@ -1,0 +1,119 @@
+name: Package angelX 0.2.11
+on:
+  push:
+    branches: [build/angelx-0.2.11]
+permissions:
+  contents: read
+env:
+  SOURCE: 6854136c5e14a2c29e4a7bb65e4a98946ab59a6b
+  ANGEL_DELVE_WEB: '0'
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: |
+          cargo fetch --locked --manifest-path cockpit/Cargo.toml --target x86_64-unknown-linux-gnu
+          node scripts/release/release-evidence.mjs --out "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source-evidence
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 3
+          compression-level: 1
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, platform: linux-x86_64, target: x86_64-unknown-linux-gnu}
+          - {os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-gnu}
+          - {os: macos-latest, platform: macos-arm64, target: aarch64-apple-darwin}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: source-evidence
+          path: ${{ runner.temp }}/evidence
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+          targets: wasm32-unknown-unknown,${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.14.1 cargo-zigbuild==0.25.1
+          ln -sf "$(find "$RUNNER_TEMP/zig/lib" -type f -name zig | head -1)" "$RUNNER_TEMP/zig/bin/zig"
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - if: runner.os == 'macOS'
+        run: |
+          brew list coreutils >/dev/null || brew install coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - run: |
+          bash scripts/release/build-prebuilt.sh "$RUNNER_TEMP"/evidence/*.manifest.json ${{ matrix.platform }} "$RUNNER_TEMP/bins"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bins-${{ matrix.platform }}
+          path: ${{ runner.temp }}/bins/
+          retention-days: 3
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/inputs
+      - run: |
+          for platform in linux-x86_64 linux-arm64 macos-arm64; do
+            bins="$RUNNER_TEMP/inputs/bins-$platform"
+            chmod +x "$bins"/{angel,angel-sandbox,glass}
+            bash scripts/release/package-prebuilt.sh "$RUNNER_TEMP"/inputs/source-evidence/*.manifest.json "$bins" "$RUNNER_TEMP/out"
+          done
+          cd "$RUNNER_TEMP/out"
+          sha256sum -c SHA256SUMS
+          tar -xzf angelX-linux-x86_64.tar.gz
+          ./angelX-0.2.11-linux-x86_64/cockpit/target/release/angel --build-info --json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: |
+            ${{ runner.temp }}/out/*.tar.gz
+            ${{ runner.temp }}/out/install.sh
+            ${{ runner.temp }}/out/SHA256SUMS
+  publish:
+    needs: package
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: newjordan/angelX
+        run: |
+          sha256sum -c SHA256SUMS
+          test "$(gh api repos/newjordan/angelX/commits/main --jq .sha)" = "$SOURCE"
+          gh release create v0.2.11 --target "$SOURCE" --draft --title 'angelX 0.2.11 — Live goal and loop controls' --notes 'Ask your agent to start a loop, update or reload a goal, retarget a run, pause, resume, or stop. Agent starts default to 10 iterations. Retargeting keeps progress, caps, and the pinned verifier. Upgrade with `angelX update`. See PR #53. This release uses the MITNC-1.0 license in LICENSE.' angelX-*.tar.gz install.sh SHA256SUMS
+          gh release edit v0.2.11 --draft=false --latest
