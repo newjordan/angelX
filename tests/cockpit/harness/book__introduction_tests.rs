@@ -386,3 +386,92 @@ fn advertised_tool_schema_stamps_are_introduced_once() {
     );
     assert_eq!(&*out[2].content, "hint ⠣⠃⠁");
 }
+
+#[test]
+fn loop_contracts_worker_pivot_and_checkpoints_introduce_in_full() {
+    use crate::agent::club::ToolDef;
+    use crate::agent::harness::book::{
+        d6_long_run, d45_iteration, er_loop, ou_checkpoints, ow_ledgers, r_relentless, st_connected,
+    };
+    use crate::drive::iterate::{EvidenceRegime, curated_prompt};
+    let _guard = crate::tests::env_lock();
+    let _unset = crate::tests::TestEnvGuard::unset("ANGEL_BOOK_INTRO");
+    let read_file = ToolDef {
+        name: "read_file".into(),
+        description: "read".into(),
+        params: serde_json::json!({"type": "object"}),
+    };
+    let grounded = curated_prompt(
+        "Build the 3D momentum lab.",
+        &[],
+        &[],
+        &[],
+        true,
+        EvidenceRegime::Grounded,
+    );
+    let messages = vec![
+        ChatMsg::system(er_loop::WORKER.cells()),
+        ChatMsg::user(format!(
+            "{grounded}\n\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            er_loop::PODRACE.cells(),
+            ou_checkpoints::BLOCKED.cells(),
+            ou_checkpoints::OVERDUE.cells(),
+            ou_checkpoints::DONE_SELF.cells(),
+            d45_iteration::PODRACE_STALL.cells(),
+            d6_long_run::RECOVERY_CONTRACT.cells(),
+            d6_long_run::HANDOFF.cells(),
+            d6_long_run::SEQUENCE.cells(),
+            ow_ledgers::RL.cells(),
+            ow_ledgers::LOOP_RESEARCH.cells(),
+            r_relentless::SOLO.cells(),
+        )),
+    ];
+    let out = super::introduced(&messages, std::slice::from_ref(&read_file));
+    assert!(
+        out[0]
+            .content
+            .contains("You are a single iteration of a long-horizon autonomous work loop."),
+        "worker missing: {}",
+        out[0].content
+    );
+    for needle in [
+        "DIRECTION: <one short line naming the angle>",
+        "FINDINGS:",
+        "[evidence: file:<path>:<line>]",
+        "Only FINDINGS with a concrete, checkable evidence tag are admitted as progress.",
+        "change a STRUCTURAL constraint",
+        "Use the bundled $competition-loop workflow.",
+        "[VERIFICATION PATH BLOCKED",
+        "[SUBMISSION OVERDUE",
+        "LOOP_DONE",
+        "no comparable objective improvement recorded yet",
+        "Run one discriminating local experiment",
+        "[FORCED HANDOFF",
+        "[forced sequence directive]",
+        "rl_campaign is available throughout this loop",
+        "Sloptomizer suggest",
+        "[solo mode active]",
+    ] {
+        assert!(
+            out[1].content.contains(needle),
+            "missing {needle:?} in:\n{}",
+            out[1].content
+        );
+    }
+    let reasoning = curated_prompt(
+        "Derive energy bounds.",
+        &[],
+        &[],
+        &[],
+        false,
+        EvidenceRegime::Reasoning,
+    );
+    let delis = vec![ChatMsg::user(reasoning)];
+    let deli_out = super::introduced(&delis, std::slice::from_ref(&read_file));
+    assert!(
+        deli_out[0].content.contains("[evidence: premise:")
+            && deli_out[0].content.contains("[evidence: derivation:"),
+        "reasoning contract missing: {}",
+        deli_out[0].content
+    );
+}
