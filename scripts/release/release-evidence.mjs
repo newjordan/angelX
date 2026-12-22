@@ -2366,11 +2366,12 @@ export function inspectCargoGraph(repoRoot, releaseEntries = undefined) {
 
     if (pkg.license_file) {
       const licensePath = resolve(packageRoot, pkg.license_file)
-      assertWithin(packageRoot, licensePath, `license file for ${pkg.name}@${pkg.version}`)
+      const licenseRoot = pkg.source === null && licensePath === join(repoRoot, 'LICENSE') ? repoRoot : packageRoot
+      assertWithin(licenseRoot, licensePath, `license file for ${pkg.name}@${pkg.version}`)
       if (!existsSync(licensePath) || !statSync(licensePath).isFile()) {
         fail(`declared license file is unavailable: ${pkg.name}@${pkg.version}`)
       }
-      const realPackageRoot = realpathSync(packageRoot)
+      const realPackageRoot = realpathSync(licenseRoot)
       const realLicensePath = realpathSync(licensePath)
       assertWithin(realPackageRoot, realLicensePath, `license file for ${pkg.name}@${pkg.version}`)
       licenseFiles.push({
