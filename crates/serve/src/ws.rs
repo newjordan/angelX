@@ -133,6 +133,14 @@ impl Parser {
                 return Err(Violation::Mask);
             }
             let control = opcode & 0x8 != 0;
+            // Only control frames can interrupt a fragmented message.
+            match opcode {
+                CONTINUATION if self.partial.is_none() => return Err(Violation::Continuation),
+                BINARY | TEXT if self.partial.is_some() => return Err(Violation::Continuation),
+                TEXT if !self.allow_text => return Err(Violation::Text),
+                CONTINUATION | BINARY | TEXT | CLOSE | PING | PONG => {}
+                _ => return Err(Violation::Reserved),
+            }
             let (len, mut header) = match b1 & 0x7f {
                 126 => {
                     if rest.len() < 4 {
@@ -156,12 +164,6 @@ impl Parser {
             };
             if control && (!fin || len > MAX_CONTROL as u64) {
                 return Err(Violation::Control);
-            }
-            match opcode {
-                CONTINUATION | BINARY | CLOSE | PING | PONG => {}
-                TEXT if self.allow_text => {}
-                TEXT => return Err(Violation::Text),
-                _ => return Err(Violation::Reserved),
             }
             let so_far = self.partial.as_ref().map_or(0, Partial::len) as u64;
             if !control && so_far + len > self.max as u64 {
@@ -190,18 +192,12 @@ impl Parser {
             self.at += header + len;
             match opcode {
                 BINARY => {
-                    if self.partial.is_some() {
-                        return Err(Violation::Continuation);
-                    }
                     if fin {
                         return Ok(Some(Message::Binary(payload)));
                     }
                     self.partial = Some(Partial::Binary(payload));
                 }
                 TEXT => {
-                    if self.partial.is_some() {
-                        return Err(Violation::Continuation);
-                    }
                     if fin {
                         let text = String::from_utf8(payload).map_err(|_| Violation::Text)?;
                         return Ok(Some(Message::Text(text)));
@@ -358,6 +354,25 @@ mod tests {
         let mut c = Parser::new(Role::Client, 1024);
         c.feed(&client_frame(BINARY, true, b"x"));
         assert_eq!(c.message(), Err(Violation::Mask));
+    }
+
+    #[test]
+    fn an_orphan_continuation_is_rejected_before_its_payload_arrives() {
+        let mut p = server();
+        p.feed(&client_frame(CONTINUATION, true, b"x")[..2]);
+        assert_eq!(p.message(), Err(Violation::Continuation));
+    }
+
+    #[test]
+    fn a_new_message_cannot_interrupt_fragments_even_after_a_ping() {
+        for opcode in [BINARY, TEXT] {
+            let mut p = Parser::new_with_text(Role::Server, 4);
+            p.feed(&client_frame(TEXT, false, b"abc"));
+            p.feed(&client_frame(PING, true, b"?"));
+            assert_eq!(p.message(), Ok(Some(Message::Ping(b"?".to_vec()))));
+            p.feed(&client_frame(opcode, true, b"de")[..2]);
+            assert_eq!(p.message(), Err(Violation::Continuation));
+        }
     }
 
     #[test]
