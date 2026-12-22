@@ -1,15 +1,15 @@
 //! Streaming advance loop and input/key/mouse/paste handling.
 use super::*;
-use crate::{Overlay, WorldButton};
 use crate::agent::harness::cartridges::fleet::SubmissionPhase;
 use crate::agent::harness::cartridges::records::SubmissionStatus;
 use crate::drive::loop_ctl::{EscalationTier, LoopState, LoopStatus};
-use angel_plug::stage::StagePlaces as _;
-use angel_plug::stage::StageWorld as _;
+use crate::{Overlay, WorldButton};
 use angel_plug::feed::{
     Checkpoint, Competition, Feed, FeedRules, FeedWorld, Health, LoopBudget, LoopFacts, LoopPhase,
     LoopTier, Route, Serving,
 };
+use angel_plug::stage::StagePlaces as _;
+use angel_plug::stage::StageWorld as _;
 
 pub(crate) const STREAM_EVENTS_PER_FRAME: usize = 64;
 pub(crate) const STREAM_BYTES_PER_FRAME: usize = 8 * 1024;
@@ -536,7 +536,8 @@ pub(crate) fn route_of_thinking(thinking: &Thinking) -> Route {
 }
 
 fn route_with_key(label: String, driver: String, model: Option<String>) -> Route {
-    let key = crate::ui::agent_panel::profile::profile_for_route(&label, &driver, model.as_deref()).key;
+    let key =
+        crate::ui::agent_panel::profile::profile_for_route(&label, &driver, model.as_deref()).key;
     Route {
         label,
         driver,
@@ -870,7 +871,10 @@ impl App {
                 let scope_label = req.scope.label();
                 self.approval_focus = (0, 0);
                 self.approval_deadline = Some((
-                    crate::ui::views::approval_view::serial(&req.prompt, Some(scope_label.as_str())),
+                    crate::ui::views::approval_view::serial(
+                        &req.prompt,
+                        Some(scope_label.as_str()),
+                    ),
                     req.deadline,
                 ));
                 self.pending_approval = Some(PendingApproval {
@@ -1035,9 +1039,12 @@ impl App {
                     self.scroll = 0;
                     self.request_terminal_attention();
                     if let Some(candidate_summary) = self.pending_handoff_rl_restart.take()
-                        && let Err(error) = self.force_handoff_rl_restart(candidate_summary.as_deref())
+                        && let Err(error) =
+                            self.force_handoff_rl_restart(candidate_summary.as_deref())
                     {
-                        self.system_msg(format!("handoff restart could not resume after drain: {error}"));
+                        self.system_msg(format!(
+                            "handoff restart could not resume after drain: {error}"
+                        ));
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {
@@ -1172,7 +1179,10 @@ impl App {
                 }
                 TurnEvent::GraphCrop { id, event } => {
                     if let crate::knowledge::graph_crop::GraphEvent::Returned(receipt) = &*event
-                        && matches!(receipt.request, crate::knowledge::graph_crop::GraphRequest::Finish { .. })
+                        && matches!(
+                            receipt.request,
+                            crate::knowledge::graph_crop::GraphRequest::Finish { .. }
+                        )
                         && let Some(chart) = receipt.chart.as_ref().filter(|chart| chart.finished)
                     {
                         crate::ui::showcase::open_chart(chart);
@@ -1194,8 +1204,9 @@ impl App {
                     self.research.start(&id, &name, &args_summary);
                     self.note_ops_call(&id.0, &name, &args_summary);
                     self.flush_partial();
-                    let painted =
-                        crate::drive::comp_mode::stage_world_mirrors_allowed(self.world_pane_visible);
+                    let painted = crate::drive::comp_mode::stage_world_mirrors_allowed(
+                        self.world_pane_visible,
+                    );
                     self.realm.feed(Feed::ToolCall {
                         id: &id,
                         name: &name,
@@ -1203,7 +1214,8 @@ impl App {
                         painted,
                     });
                     if painted
-                        && let Some(destination) = realm::GameHost::tool_destination(&name, &args_summary)
+                        && let Some(destination) =
+                            realm::GameHost::tool_destination(&name, &args_summary)
                     {
                         self.reset_world_yaw();
                         self.scryglass.begin_journey(
@@ -1337,7 +1349,10 @@ impl App {
                         let id = slot.id.as_deref().unwrap_or("unknown");
                         let board = crate::agent::harness::cartridges::active()
                             .map_or("Board", |cartridge| cartridge.label());
-                        let label = format!("{board} submission {}", id.chars().take(8).collect::<String>());
+                        let label = format!(
+                            "{board} submission {}",
+                            id.chars().take(8).collect::<String>()
+                        );
                         match slot.phase {
                             SubmissionSlotPhase::InFlight if new_flight => {
                                 self.realm.competition(Competition::Started(&label));
@@ -1736,8 +1751,7 @@ impl App {
 
     pub(crate) fn adventure_mirror_drain(&mut self) {
         let party = self.adventure_party_size();
-        self.realm
-            .adventure(&|| self.loop_ctl.feed_facts(), party);
+        self.realm.adventure(&|| self.loop_ctl.feed_facts(), party);
     }
 
     fn adventure_party_size(&self) -> u8 {
@@ -1839,7 +1853,9 @@ impl App {
             && self.comp_fleet_polled_at.elapsed() >= cartridge.fleet_interval()
         {
             self.comp_fleet.begin_scan();
-            self.comp_fleet_rx = Some(crate::agent::harness::cartridges::fleet::spawn_poll(cartridge));
+            self.comp_fleet_rx = Some(crate::agent::harness::cartridges::fleet::spawn_poll(
+                cartridge,
+            ));
         }
     }
 
@@ -2837,7 +2853,9 @@ impl App {
                         if i != self.approval_choice() {
                             self.set_approval_choice(i);
                             crate::ui::behavior_state::note_panel_pulse(
-                                crate::ui::behavior_state::PanelPulseRoute::FantasiaStem { lane: 0 },
+                                crate::ui::behavior_state::PanelPulseRoute::FantasiaStem {
+                                    lane: 0,
+                                },
                             );
                         }
                     }
@@ -3399,13 +3417,21 @@ impl App {
             return 0;
         };
         let serial = crate::ui::views::approval_view::serial(&pa.prompt, pa.scope_label.as_deref());
-        if self.approval_focus.0 == serial { self.approval_focus.1 } else { 0 }
+        if self.approval_focus.0 == serial {
+            self.approval_focus.1
+        } else {
+            0
+        }
     }
 
     pub(crate) fn set_approval_choice(&mut self, choice: usize) {
         if let Some(pa) = &self.pending_approval {
-            let serial = crate::ui::views::approval_view::serial(&pa.prompt, pa.scope_label.as_deref());
-            self.approval_focus = (serial, choice.min(crate::ui::views::approval_view::ANSWERS.len() - 1));
+            let serial =
+                crate::ui::views::approval_view::serial(&pa.prompt, pa.scope_label.as_deref());
+            self.approval_focus = (
+                serial,
+                choice.min(crate::ui::views::approval_view::ANSWERS.len() - 1),
+            );
         }
     }
 
@@ -3425,7 +3451,8 @@ impl App {
             return;
         };
         if std::time::Instant::now() < deadline
-            || serial != crate::ui::views::approval_view::serial(&pa.prompt, pa.scope_label.as_deref())
+            || serial
+                != crate::ui::views::approval_view::serial(&pa.prompt, pa.scope_label.as_deref())
         {
             return;
         }
@@ -3455,8 +3482,8 @@ impl App {
     }
 
     pub(crate) fn on_mouse(&mut self, ev: event::MouseEvent) {
-        use angel_plug::stage::StageWorld;
         use crate::ui::mouse;
+        use angel_plug::stage::StageWorld;
         use event::{MouseButton, MouseEventKind};
 
         let overlay = self.top_overlay();
@@ -3524,7 +3551,9 @@ impl App {
                     );
                 }
                 (MouseEventKind::Moved, Some(d)) => {
-                    if let Some(i) = crate::ui::views::approval_view::ANSWERS.iter().position(|a| *a == d)
+                    if let Some(i) = crate::ui::views::approval_view::ANSWERS
+                        .iter()
+                        .position(|a| *a == d)
                         && i != self.approval_choice()
                     {
                         self.set_approval_choice(i);
@@ -3546,11 +3575,10 @@ impl App {
         if overlay == Overlay::BrowserPicker {
             self.viewer.inspector.drag = None;
             if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left))
-                && let Some(&(_, WorldButton::BrowserPick(index))) = self
-                    .world_buttons
-                    .iter()
-                    .find(|(rect, button)| {
-                        matches!(button, WorldButton::BrowserPick(_)) && mouse::point_in(*rect, x, y)
+                && let Some(&(_, WorldButton::BrowserPick(index))) =
+                    self.world_buttons.iter().find(|(rect, button)| {
+                        matches!(button, WorldButton::BrowserPick(_))
+                            && mouse::point_in(*rect, x, y)
                     })
             {
                 self.commit_browser_pick(index);
@@ -3758,14 +3786,11 @@ impl App {
                     .find(|(r, _)| mouse::point_in(*r, x, y))
                 {
                     match btn {
-                        AgentButton::Model if !self.flight_owner().is_agent_busy() => {
-                            self.open_agent_menu(
+                        AgentButton::Model if !self.flight_owner().is_agent_busy() => self
+                            .open_agent_menu(
                                 crate::ui::agent_panel::controls::AgentMenuKind::Model,
-                            )
-                        }
-                        AgentButton::ReasoningEffort
-                            if !self.flight_owner().is_agent_busy() =>
-                        {
+                            ),
+                        AgentButton::ReasoningEffort if !self.flight_owner().is_agent_busy() => {
                             self.open_agent_menu(
                                 crate::ui::agent_panel::controls::AgentMenuKind::Thinking,
                             );
@@ -3793,7 +3818,9 @@ impl App {
                     );
                     return;
                 }
-                if let Some(&(_, button)) = self.world_buttons.iter()
+                if let Some(&(_, button)) = self
+                    .world_buttons
+                    .iter()
                     .find(|(rect, _)| mouse::point_in(*rect, x, y))
                 {
                     self.apply_world_button(button);
