@@ -7,15 +7,15 @@ for action=complete
 @@book-page 1@@
 for action=set
 @@book-page 2@@
-This does NOT start an autonomous loop — that is the operator's call.
+Set/update alone do not launch. On operator request use start, status, retarget, reload, pause, resume or stop.
 @@book-page 2@@
 default 'show'
 @@book-page 2@@
-the objective (action=set)
+objective (set/update) or loop task (start/retarget)
 @@book-page 2@@
-optional verifiable command whose success means the goal is met (action=set)
+optional verifiable command whose success means the goal is met (set/update)
 @@book-page 2@@
-optional acceptance criteria (action=set)
+optional acceptance criteria (set/update)
 @@book-page 3@@
 Report how many tokens the conversation holds against its compaction threshold; older turns compact automatically there, so the threshold never ends the work.
 @@book-page 4@@

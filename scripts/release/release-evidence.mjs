@@ -2017,8 +2017,13 @@ export function inspectNodeLock(repoRoot) {
   const packageJson = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
   const lockPath = join(repoRoot, 'package-lock.json')
   const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
-  if (packageJson.private !== true || packageJson.license !== 'MIT') {
-    fail('release policy requires MIT licensing and disabled npm publication (private: true)')
+  if (
+    packageJson.private !== true ||
+    packageJson.license !== 'SEE LICENSE IN LICENSE' ||
+    sha256File(join(repoRoot, 'LICENSE')) !==
+      '9a1baa288d6aa1c047985a8ab6e27d788a7ff8a71c28f4ce861daef1184f0806'
+  ) {
+    fail('release policy requires the approved MITNC-1.0 LICENSE and disabled npm publication (private: true)')
   }
   if (packageJson.engines?.node !== '^20.19.0 || ^22.13.0 || >=24') {
     fail('supported Node policy must match the ESLint 10 runtime floor')
@@ -2058,7 +2063,7 @@ export function inspectNodeLock(repoRoot) {
     registry_package_count: registry.length,
     integrity_policy: 'all registry packages carry sha512 lock integrity',
     license_policy: 'all registry packages carry lockfile license metadata',
-    product_license: 'MIT',
+    product_license: 'LicenseRef-MITNC-1.0',
   }
 }
 
@@ -2337,8 +2342,8 @@ export function inspectCargoGraph(repoRoot, releaseEntries = undefined) {
       pathPackages += 1
       assertWithin(repoRoot, manifestPath, `path dependency ${pkg.name}`)
       if (pkg.id === rootId) {
-        if (pkg.license !== 'MIT') {
-          fail('angelX-cockpit must declare the MIT license')
+        if (!pkg.license_file || realpathSync(resolve(packageRoot, pkg.license_file)) !== realpathSync(join(repoRoot, 'LICENSE'))) {
+          fail('angelX-cockpit must reference the repository LICENSE')
         }
       } else if (!pkg.license && !pkg.license_file) {
         fail(`path dependency lacks license metadata: ${pkg.name}@${pkg.version}`)
@@ -2361,11 +2366,12 @@ export function inspectCargoGraph(repoRoot, releaseEntries = undefined) {
 
     if (pkg.license_file) {
       const licensePath = resolve(packageRoot, pkg.license_file)
-      assertWithin(packageRoot, licensePath, `license file for ${pkg.name}@${pkg.version}`)
+      const licenseRoot = pkg.source === null && licensePath === join(repoRoot, 'LICENSE') ? repoRoot : packageRoot
+      assertWithin(licenseRoot, licensePath, `license file for ${pkg.name}@${pkg.version}`)
       if (!existsSync(licensePath) || !statSync(licensePath).isFile()) {
         fail(`declared license file is unavailable: ${pkg.name}@${pkg.version}`)
       }
-      const realPackageRoot = realpathSync(packageRoot)
+      const realPackageRoot = realpathSync(licenseRoot)
       const realLicensePath = realpathSync(licensePath)
       assertWithin(realPackageRoot, realLicensePath, `license file for ${pkg.name}@${pkg.version}`)
       licenseFiles.push({
@@ -2392,7 +2398,7 @@ export function inspectCargoGraph(repoRoot, releaseEntries = undefined) {
     registry_package_count: registryPackages,
     path_package_count: pathPackages,
     registry_policy: 'registry-only dependencies with Cargo checksums',
-    license_policy: 'SPDX metadata or a present hashed license file; product root is MIT',
+    license_policy: 'SPDX metadata or a present hashed license file; product root is LicenseRef-MITNC-1.0',
     license_files: licenseFiles,
     prebuilt_artifacts: supplyChain.artifacts,
     clean_build_container_images: supplyChain.container_images,

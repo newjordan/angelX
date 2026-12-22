@@ -43,9 +43,7 @@ impl SubmissionSlotTelemetry {
 
 #[derive(Clone, Debug)]
 pub enum TurnEvent {
-    ResearchEvidence(
-        angel_plug::feed::Evidence,
-    ),
+    ResearchEvidence(angel_plug::feed::Evidence),
     Token(String),
     Reasoning(String),
     Heartbeat,
@@ -67,7 +65,9 @@ pub enum TurnEvent {
     },
     Notice(String),
     RolloutCaptureError(String),
-    SpendMilestone { input_tokens: u64 },
+    SpendMilestone {
+        input_tokens: u64,
+    },
     SubmissionSlot(SubmissionSlotTelemetry),
     Momentum(crate::agent::harness::MomentumSnapshot),
     Media {
@@ -144,6 +144,7 @@ pub(crate) struct PreturnCodeModeMetrics {
 }
 
 pub struct ToolRegistry {
+    pub(crate) goal_control: crate::agent::tools::goal::Control,
     pub(crate) vision: crate::agent::tools::vision::VisionBackend,
     vision_slot: crate::agent::tools::vision::VisionSlot,
     codex_startup: Option<Arc<crate::agent::codex_startup::CodexStartup>>,
@@ -301,6 +302,7 @@ impl ToolRegistry {
             inverses: Vec::new(),
             gauge: Arc::new(ContextGauge::default()),
             store: Arc::new(crate::knowledge::memory::store::NullStore),
+            goal_control: Default::default(),
             session_id: String::new(),
             boundary: WorkspaceBoundary::cached(&workspace),
             atlas,
@@ -812,8 +814,9 @@ impl ToolRegistry {
         r.register(Box::new(TodoTool::new()));
         r.register(Box::new(HandoffTool::new(&workspace)));
         r.register(Box::new(NotesTool::new(&workspace)));
-        r.register(Box::new(crate::agent::tools::goal::GoalTool::new(
+        r.register(Box::new(crate::agent::tools::goal::GoalTool::live(
             &workspace,
+            r.goal_control.clone(),
         )));
         r.register(Box::new(
             crate::drive::continual_harness::ContinualHarnessTool::new(&workspace),
@@ -878,10 +881,7 @@ impl ToolRegistry {
         let mut r = Self::new();
         r.set_workspace(workspace.clone());
         r.register_rl_campaign(self_club.clone().or_else(|| roster.first().cloned()));
-        r.vision = crate::agent::tools::vision::VisionBackend::for_driver(
-            run,
-            self_club.as_ref(),
-        );
+        r.vision = crate::agent::tools::vision::VisionBackend::for_driver(run, self_club.as_ref());
         r.vision_slot.set(r.vision.clone());
         r.roster = roster.clone();
         r.register(Box::new(ReverseTool));
@@ -915,8 +915,9 @@ impl ToolRegistry {
         r.register(Box::new(TodoTool::new()));
         r.register(Box::new(HandoffTool::new(&workspace)));
         r.register(Box::new(NotesTool::new(&workspace)));
-        r.register(Box::new(crate::agent::tools::goal::GoalTool::new(
+        r.register(Box::new(crate::agent::tools::goal::GoalTool::live(
             &workspace,
+            r.goal_control.clone(),
         )));
         r.register(Box::new(
             crate::drive::continual_harness::ContinualHarnessTool::new(&workspace),
@@ -1371,8 +1372,7 @@ impl ToolRegistry {
             .iter()
             .any(|definition| definition.name == "campaign_lead");
         let small_ws = coding_hot_path && small_workspace_route();
-        let essential_small_ws =
-            small_ws && tool_schema_profile() == ToolSchemaProfile::Essential;
+        let essential_small_ws = small_ws && tool_schema_profile() == ToolSchemaProfile::Essential;
         self.with_activated_tools(
             full.iter()
                 .filter(|definition| {
@@ -1959,12 +1959,7 @@ fn is_small_workspace_tool(name: &str) -> bool {
     is_essential_small_workspace_tool(name)
         || matches!(
             name,
-            "proc_run"
-                | "proc_status"
-                | "proc_wait"
-                | "proc_stop"
-                | "web_fetch"
-                | "vision_look"
+            "proc_run" | "proc_status" | "proc_wait" | "proc_stop" | "web_fetch" | "vision_look"
         )
 }
 

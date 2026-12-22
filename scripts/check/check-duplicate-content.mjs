@@ -234,10 +234,9 @@ export const DEFAULT_RULES = [
   {
     id: 'cartridge-example-license',
     reason:
-      'Each example cartridge under docs/examples/cartridges is installed on its own, so it carries the repository MIT license text beside its sources.',
+      'Each example cartridge under docs/examples/cartridges is installed on its own, so it carries its own MIT license text beside its sources.',
     exact_paths: [
       [
-        'LICENSE',
         'docs/examples/cartridges/delve/LICENSE',
         'docs/examples/cartridges/dig/LICENSE',
         'docs/examples/cartridges/lean-kernel/LICENSE',
