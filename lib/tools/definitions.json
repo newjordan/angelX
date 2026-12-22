@@ -328,7 +328,7 @@
       }
     },
     "goal": {
-      "description": "Read or set the durable standing objective for this project (the same store the operator's /goal drives). action=show (default) reads it; action=set replaces it with `text`, plus optional `accept_cmd` (a command whose success means the goal is truly met) and optional `criteria` (acceptance criteria); action=clear removes it. A set goal is re-injected into future turns so the session keeps steering toward it. This does NOT start an autonomous loop. ⠯⠃",
+      "description": "Manage /goal and the live cockpit loop. show (default), set (replace), update (patch supplied fields), clear. Only on operator request: start a loop on text or the active goal (max_iters default 10), status, retarget to text, reload the saved goal as loop task, pause, resume or stop. Retarget/reload preserve progress, caps and pinned verifier. Set alone does not start a loop. ⠯⠃",
       "params": {
         "type": "object",
         "properties": {
@@ -337,9 +337,22 @@
             "enum": [
               "show",
               "set",
-              "clear"
+              "update",
+              "clear",
+              "start",
+              "status",
+              "retarget",
+              "reload",
+              "pause",
+              "resume",
+              "stop"
             ],
             "description": "⠯⠃⠃"
+          },
+          "max_iters": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
           },
           "text": {
             "type": "string",

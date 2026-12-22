@@ -144,6 +144,7 @@ pub(crate) struct PreturnCodeModeMetrics {
 }
 
 pub struct ToolRegistry {
+    pub(crate) goal_control: crate::agent::tools::goal::Control,
     pub(crate) vision: crate::agent::tools::vision::VisionBackend,
     vision_slot: crate::agent::tools::vision::VisionSlot,
     codex_startup: Option<Arc<crate::agent::codex_startup::CodexStartup>>,
@@ -301,6 +302,7 @@ impl ToolRegistry {
             inverses: Vec::new(),
             gauge: Arc::new(ContextGauge::default()),
             store: Arc::new(crate::knowledge::memory::store::NullStore),
+            goal_control: Default::default(),
             session_id: String::new(),
             boundary: WorkspaceBoundary::cached(&workspace),
             atlas,
@@ -812,8 +814,8 @@ impl ToolRegistry {
         r.register(Box::new(TodoTool::new()));
         r.register(Box::new(HandoffTool::new(&workspace)));
         r.register(Box::new(NotesTool::new(&workspace)));
-        r.register(Box::new(crate::agent::tools::goal::GoalTool::new(
-            &workspace,
+        r.register(Box::new(crate::agent::tools::goal::GoalTool::live(
+            &workspace, r.goal_control.clone(),
         )));
         r.register(Box::new(
             crate::drive::continual_harness::ContinualHarnessTool::new(&workspace),
@@ -915,8 +917,8 @@ impl ToolRegistry {
         r.register(Box::new(TodoTool::new()));
         r.register(Box::new(HandoffTool::new(&workspace)));
         r.register(Box::new(NotesTool::new(&workspace)));
-        r.register(Box::new(crate::agent::tools::goal::GoalTool::new(
-            &workspace,
+        r.register(Box::new(crate::agent::tools::goal::GoalTool::live(
+            &workspace, r.goal_control.clone(),
         )));
         r.register(Box::new(
             crate::drive::continual_harness::ContinualHarnessTool::new(&workspace),

@@ -733,6 +733,7 @@ impl App {
 
     pub(crate) fn advance(&mut self) {
         self.advance_control_socket();
+        self.advance_goal_control();
         self.tick_approval();
         self.advance_live_modules();
         if let Some(payload) = crate::ui::showcase::poll() {
@@ -1229,6 +1230,9 @@ impl App {
                     summary,
                     outcome,
                 } => {
+                    if name == "goal" && outcome.attributable_success() {
+                        self.refresh_goal_from_disk();
+                    }
                     self.research.result(&id, &name, &summary, outcome);
                     self.note_ops_result(&id.0, outcome.attributable_success());
                     if outcome.attributable_success() {
