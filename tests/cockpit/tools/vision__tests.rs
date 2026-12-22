@@ -377,11 +377,18 @@ fn resumed_image_history_keeps_book_and_recovery_metadata_through_both_rewrites(
         chats: std::sync::atomic::AtomicUsize::new(0),
     });
     let _vision = TestVisionClubGuard::install(Arc::clone(&vision) as Arc<dyn Club>);
-    let driver = HttpClub::new("dsflash", "http://127.0.0.1:18888/v1", "deepseek-v4-flash", None);
+    let driver = HttpClub::new(
+        "dsflash",
+        "http://127.0.0.1:18888/v1",
+        "deepseek-v4-flash",
+        None,
+    );
     let mut history = vec![ChatMsg::user_with_media("read this", vec![png_stub()])];
     let digest = "a".repeat(64);
     crate::agent::harness::book::continuity::bind_generation(&mut history, &digest).unwrap();
-    history[0].recovery_context.push(crate::agent::club::owned_recovery_context_ref());
+    history[0]
+        .recovery_context
+        .push(crate::agent::club::owned_recovery_context_ref());
     let saved = serde_json::to_vec(&history).unwrap();
     let restored: Vec<ChatMsg> = serde_json::from_slice(&saved).unwrap();
     let expected_recovery = restored[0].recovery_context.clone();
@@ -391,13 +398,19 @@ fn resumed_image_history_keeps_book_and_recovery_metadata_through_both_rewrites(
     assert_eq!(notices.len(), 1);
     assert!(success[0].content.contains("a red square"));
     assert!(success[0].attachments.is_empty());
-    assert_eq!(crate::agent::harness::book::continuity::generation_digest(&success), Some(digest.as_str()));
+    assert_eq!(
+        crate::agent::harness::book::continuity::generation_digest(&success),
+        Some(digest.as_str())
+    );
     assert_eq!(success[0].recovery_context, expected_recovery);
 
     let mut failure = restored;
     drop_images_if_text_only(&driver, &mut failure[0]);
     assert!(failure[0].attachments.is_empty());
-    assert_eq!(crate::agent::harness::book::continuity::generation_digest(&failure), Some(digest.as_str()));
+    assert_eq!(
+        crate::agent::harness::book::continuity::generation_digest(&failure),
+        Some(digest.as_str())
+    );
     assert_eq!(failure[0].recovery_context, expected_recovery);
 }
 
@@ -1043,8 +1056,9 @@ fn vision_look_and_video_look_attach_natively_by_default_and_respect_opt_out() {
         None,
     );
 
-    // Default native-first: vision_look and video_look attach pixels directly without an out-of-band chat call.
-    let v_raw = registry
+    // Default native-first with SmartCell v5.6: multi-image look packs into a SmartCell contact sheet,
+    // while raw_frames=true attaches every frame separately without an out-of-band chat call.
+    let sc_raw = registry
         .dispatch(
             "vision_look",
             &serde_json::json!({
@@ -1053,10 +1067,33 @@ fn vision_look_and_video_look_attach_natively_by_default_and_respect_opt_out() {
             }),
         )
         .unwrap();
+    let (sc_text, sc_media) = take_native_tool_media(sc_raw);
+    assert!(
+        sc_text.contains("[vision_look · 1 image(s) attached natively]"),
+        "{sc_text}"
+    );
+    assert_eq!(sc_media.len(), 1);
+
+    let v_raw = registry
+        .dispatch(
+            "vision_look",
+            &serde_json::json!({
+                "paths": ["frame_a.png", "frame_b.png"],
+                "raw_frames": true,
+                "question": "compare both frames"
+            }),
+        )
+        .unwrap();
     let (v_text, v_media) = take_native_tool_media(v_raw);
-    assert!(v_text.contains("[vision_look · 2 image(s) attached natively]"), "{v_text}");
+    assert!(
+        v_text.contains("[vision_look · 2 image(s) attached natively]"),
+        "{v_text}"
+    );
     assert_eq!(v_media.len(), 2);
 
+    // Calling video_look on a freshly viewed frame triggers SmartCell linked-cell dedup;
+    // passing raw_frames=true (or resetting ledger) attaches the image natively.
+    crate::agent::tools::vision::smartcell::reset_session_ledger();
     let vid_raw = registry
         .dispatch(
             "video_look",
@@ -1067,7 +1104,10 @@ fn vision_look_and_video_look_attach_natively_by_default_and_respect_opt_out() {
         )
         .unwrap();
     let (vid_text, vid_media) = take_native_tool_media(vid_raw);
-    assert!(vid_text.contains("[video_look · 1 image(s) attached natively]"), "{vid_text}");
+    assert!(
+        vid_text.contains("[video_look · 1 image(s) attached natively]"),
+        "{vid_text}"
+    );
     assert_eq!(vid_media.len(), 1);
     assert_eq!(
         driver.chats.load(std::sync::atomic::Ordering::SeqCst),
@@ -1088,7 +1128,10 @@ fn vision_look_and_video_look_attach_natively_by_default_and_respect_opt_out() {
         .unwrap();
     let (s_text, s_media) = take_native_tool_media(sidecar_raw);
     assert!(s_media.is_empty());
-    assert!(s_text.contains("[vision_look via claude-opus-5-5 · 1 frame(s)]"), "{s_text}");
+    assert!(
+        s_text.contains("[vision_look via claude-opus-5-5 · 1 frame(s)]"),
+        "{s_text}"
+    );
     assert!(s_text.contains("sidecar read"), "{s_text}");
     assert_eq!(driver.chats.load(std::sync::atomic::Ordering::SeqCst), 1);
 

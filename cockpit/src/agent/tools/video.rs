@@ -578,7 +578,7 @@ impl Tool for VideoLookTool {
     }
 
     fn def(&self) -> ToolDef {
-        ToolDef {
+        let mut def = ToolDef {
             name: "video_look".to_string(),
             description: "Machine eyes for the edit suite: inspect frames from a video, an \
                           image (e.g. a contact sheet), or up to 8 images (paths). Image-capable \
@@ -612,7 +612,47 @@ impl Tool for VideoLookTool {
                 },
                 "required": ["question"],
             }),
+        };
+        if crate::agent::tools::vision::vision_smartcell_enabled() {
+            def.description.push_str(
+                " S-tier native Rust SmartCell engine active: supports exact 0-indexed `frame_indices`, SIMD Lanczos3 `crop=[x,y,w,h]`, `mode='motion_scan'` (1-call pure-Rust H.264/MP4 motion+ROI scan+keyframe strip), `mode='diff'` (SSIMULACRA2 heatmap), `auto_zoom_roi`, `prune_noise`, and `raw_frames`."
+            );
+            let props = &mut def.params["properties"];
+            props["frame_indices"] = serde_json::json!({
+                "type": "array",
+                "items": { "type": "integer", "minimum": 0 },
+                "description": "Exact 0-indexed display-order video frames (pure Rust H.264/MP4)."
+            });
+            props["crop"] = serde_json::json!({
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 4,
+                "maxItems": 4,
+                "description": "Zoom ROI [x, y, w, h] in pixels or normalized 0..1 coordinates."
+            });
+            props["mode"] = serde_json::json!({
+                "type": "string",
+                "enum": ["auto", "smartcell", "pyramid", "movie", "game", "doc", "motion_scan", "track_zoom", "diff", "grid_probe", "tiles", "raw"],
+                "description": "SmartCell inspection mode."
+            });
+            props["ruler"] = serde_json::json!({ "type": "boolean" });
+            props["time_range"] = serde_json::json!({
+                "type": "array",
+                "items": { "type": "number", "minimum": 0 },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "Optional [start_sec, end_sec] chapter/window for mode='movie' or mode='game'."
+            });
+            props["auto_zoom_roi"] = serde_json::json!({ "type": "boolean" });
+            props["prune_noise"] = serde_json::json!({ "type": "boolean" });
+            props["raw_frames"] = serde_json::json!({ "type": "boolean" });
+            props["enhance"] = serde_json::json!({
+                "type": "string",
+                "enum": ["none", "sharpen", "contrast", "edges", "night"]
+            });
+            props["rolling_delta"] = serde_json::json!({ "type": "boolean" });
         }
+        def
     }
 
     fn call(&self, args: &Value) -> Result<String, String> {

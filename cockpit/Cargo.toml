@@ -103,6 +103,12 @@ serde = { version = "1", features = ["derive", "rc"] }
 ratatui-image = { version = "11.0.6", default-features = false, features = ["crossterm", "image-defaults"] }
 image = "0.25.10"
 png = "0.18"
+fast_image_resize = { version = "6.2.0", features = ["image"] }
+mozjpeg-rs = { version = "0.10.0", features = ["simd"] }
+fast-ssim2 = "0.10.1"
+imageproc = { version = "0.27.0", default-features = false, features = ["rayon"] }
+mp4 = "0.14.0"
+rusty_h264-decoder = "0.19.0"
 miniz_oxide = "0.8.9"
 toml = "0.8"
 tui-term = "=0.3.4"

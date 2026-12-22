@@ -118,14 +118,11 @@ pub(crate) fn observe(history: &[ChatMsg]) {
             let mut current: HashMap<&str, Vec<u64>> = HashMap::new();
             for message in history.iter().filter(|m| m.role == ChatRole::Tool) {
                 if let Some(id) = message.tool_call_id.as_deref() {
-                    current
-                        .entry(id)
-                        .or_default()
-                        .push(
-                            (message.content.len()
-                                - crate::agent::harness::book::ledger::tail_bytes(&message.content))
-                                as u64,
-                        );
+                    current.entry(id).or_default().push(
+                        (message.content.len()
+                            - crate::agent::harness::book::ledger::tail_bytes(&message.content))
+                            as u64,
+                    );
                 }
             }
             let mut aged = 0;

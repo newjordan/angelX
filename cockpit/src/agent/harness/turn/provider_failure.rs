@@ -160,9 +160,7 @@ pub(crate) fn decide_failure(
         |live: &FailureVerdict| {
             within_native(live, &native)?;
             if gateway_contract && live.retry != native.retry {
-                return Err(
-                    "the leg overrides the gateway's stated recovery contract".into(),
-                );
+                return Err("the leg overrides the gateway's stated recovery contract".into());
             }
             Ok(())
         },
