@@ -206,6 +206,28 @@ pub(crate) fn load_workspace_handoff(workspace: &std::path::Path) -> Option<Stri
     })
 }
 
+/// Second persistence trigger: compaction lands any collected handoff note on
+/// disk if it is missing or changed, so continuity does not depend solely on
+/// the handoff tool persisting earlier in the session.
+pub(crate) fn persist_handoff_snapshot(
+    workspace: &std::path::Path,
+    note: &str,
+) -> Result<bool, String> {
+    let trimmed = note.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let tool = HandoffTool::new(workspace);
+    if tool
+        .load_disk()
+        .is_some_and(|(existing, _)| existing.trim() == trimmed)
+    {
+        return Ok(false);
+    }
+    tool.persist(trimmed)?;
+    Ok(true)
+}
+
 pub(crate) struct HandoffTool {
     state: Arc<Mutex<Option<String>>>,
     path: PathBuf,
@@ -323,12 +345,33 @@ impl Tool for HandoffTool {
 
 const NOTES_SCHEMA: &str = "angel-project-notes/v1";
 
+/// Ledger entry for a project note: each note carries a deterministic content
+/// id, and `action=replace` records which prior id it supersedes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NoteEntry {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) supersedes: Option<String>,
+}
+
+fn note_id(text: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in text.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct NotesRecord {
     schema: String,
     workspace: PathBuf,
     project_key: String,
     notes: Vec<String>,
+    #[serde(default)]
+    entries: Vec<NoteEntry>,
 }
 
 fn notes_path(workspace: &std::path::Path) -> PathBuf {
@@ -368,22 +411,37 @@ impl NotesTool {
 
     fn load(&self) -> Option<NotesRecord> {
         let raw = std::fs::read_to_string(&self.path).ok()?;
-        let record = serde_json::from_str::<NotesRecord>(&raw).ok()?;
+        let mut record = serde_json::from_str::<NotesRecord>(&raw).ok()?;
         (record.schema == NOTES_SCHEMA
             && record.workspace == self.workspace
             && record.project_key == self.project_key)
-            .then_some(record)
+            .then(|| {
+                if record.entries.is_empty() && !record.notes.is_empty() {
+                    record.entries = record
+                        .notes
+                        .iter()
+                        .map(|text| NoteEntry {
+                            id: note_id(text),
+                            text: text.clone(),
+                            supersedes: None,
+                        })
+                        .collect();
+                }
+                record
+            })
     }
 
-    fn save(&self, notes: Vec<String>) -> Result<(), String> {
+    fn save(&self, entries: Vec<NoteEntry>) -> Result<(), String> {
         if self.path.exists() && self.load().is_none() {
             return Err("notes file is legacy, malformed, or belongs to another project".into());
         }
+        let notes: Vec<String> = entries.iter().map(|e| e.text.clone()).collect();
         let record = NotesRecord {
             schema: NOTES_SCHEMA.to_string(),
             workspace: self.workspace.clone(),
             project_key: self.project_key.clone(),
             notes,
+            entries,
         };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| format!("encode notes: {e}"))?;
         crate::platform::workspace_store::write_private_atomic(&self.path, &bytes)
@@ -395,18 +453,42 @@ impl Tool for NotesTool {
         "notes"
     }
     fn def(&self) -> ToolDef {
-        crate::agent::harness::core_catalog::baseline_def("notes")
+        let mut definition = crate::agent::harness::core_catalog::baseline_def("notes");
+        if let Some(arr) = definition
+            .params
+            .pointer_mut("/properties/action/enum")
+            .and_then(|v| v.as_array_mut())
+            && !arr.iter().any(|v| v.as_str() == Some("replace"))
+        {
+            arr.push(serde_json::json!("replace"));
+        }
+        if let Some(props) = definition
+            .params
+            .pointer_mut("/properties")
+            .and_then(|v| v.as_object_mut())
+        {
+            props.entry("supersedes").or_insert_with(|| {
+                serde_json::json!({
+                    "type": "string",
+                    "description": "id of an existing note to supersede when action=replace"
+                })
+            });
+        }
+        definition
     }
     fn call(&self, args: &Value) -> Result<String, String> {
         match args["action"].as_str().unwrap_or("list") {
             "list" => {
-                let notes = self.load().map(|record| record.notes).unwrap_or_default();
-                if notes.is_empty() {
+                let entries = self
+                    .load()
+                    .map(|record| record.entries)
+                    .unwrap_or_default();
+                if entries.is_empty() {
                     Ok("(no notes)".to_string())
                 } else {
-                    Ok(notes
+                    Ok(entries
                         .into_iter()
-                        .map(|note| format!("- {note}"))
+                        .map(|entry| format!("- {} [id:{}]", entry.text, entry.id))
                         .collect::<Vec<_>>()
                         .join("\n"))
                 }
@@ -416,10 +498,62 @@ impl Tool for NotesTool {
                 if text.is_empty() {
                     return Err("'text' must not be empty".to_string());
                 }
-                let mut notes = self.load().map(|record| record.notes).unwrap_or_default();
-                notes.push(text.to_string());
-                self.save(notes)?;
-                Ok(format!("noted → {}", self.path.display()))
+                let mut entries = self
+                    .load()
+                    .map(|record| record.entries)
+                    .unwrap_or_default();
+                let id = note_id(text);
+                if entries.iter().any(|e| e.id == id && e.text == text) {
+                    return Ok(format!("already noted [id:{id}] → {}", self.path.display()));
+                }
+                entries.push(NoteEntry {
+                    id: id.clone(),
+                    text: text.to_string(),
+                    supersedes: None,
+                });
+                self.save(entries)?;
+                Ok(format!("noted [id:{id}] → {}", self.path.display()))
+            }
+            "replace" => {
+                let supersedes = args["supersedes"]
+                    .as_str()
+                    .ok_or("missing 'supersedes'")?
+                    .trim();
+                if supersedes.is_empty() {
+                    return Err("'supersedes' must not be empty".to_string());
+                }
+                let text = args["text"].as_str().ok_or("missing 'text'")?.trim();
+                if text.is_empty() {
+                    return Err("'text' must not be empty".to_string());
+                }
+                let mut entries = self
+                    .load()
+                    .map(|record| record.entries)
+                    .unwrap_or_default();
+                let Some(pos) = entries.iter().position(|e| e.id == supersedes) else {
+                    return Err(format!("no note with id {supersedes:?}"));
+                };
+                let new_id = note_id(text);
+                entries[pos] = NoteEntry {
+                    id: new_id.clone(),
+                    text: text.to_string(),
+                    supersedes: Some(supersedes.to_string()),
+                };
+                let mut seen_new = false;
+                entries.retain(|e| {
+                    if e.id == new_id && e.text == text {
+                        if seen_new {
+                            return false;
+                        }
+                        seen_new = true;
+                    }
+                    true
+                });
+                self.save(entries)?;
+                Ok(format!(
+                    "replaced {supersedes} → [id:{new_id}] {}",
+                    self.path.display()
+                ))
             }
             "clear" if self.path.exists() && self.load().is_none() => {
                 Err("refusing to clear notes owned by another project or legacy state".to_string())
@@ -432,7 +566,7 @@ impl Tool for NotesTool {
                 Err(e) => Err(format!("clear notes: {e}")),
             },
             other => Err(format!(
-                "unknown action {other:?}\n{}",
+                "unknown action {other:?} (use list|add|replace|clear)\n{}",
                 crate::agent::harness::book::d467_receipts::NOTES_ACTIONS.cells()
             )),
         }

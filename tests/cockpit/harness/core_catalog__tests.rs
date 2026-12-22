@@ -650,3 +650,21 @@ fn previous_57_entry_override_and_native_campaign_description_rules() {
     assert!(read_override(&path, &baseline()).is_err());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn notes_replace_schema_preserves_catalog_overlay() {
+    use crate::agent::harness::Tool;
+    let mut generation = (*baseline()).clone();
+    generation.tools.get_mut("notes").unwrap().description = "custom notes hint".into();
+    let mut def = crate::agent::tools::plan::NotesTool::new(&std::env::temp_dir()).def();
+    generation.overlay(&mut def);
+    assert_eq!(def.description, "custom notes hint");
+    assert!(
+        def.params["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("replace"))
+    );
+    assert!(def.params["properties"].get("supersedes").is_some());
+}

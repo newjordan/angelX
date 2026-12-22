@@ -87,6 +87,7 @@ mod lane;
 mod live_outcomes;
 pub(crate) mod live_policy;
 mod loop_experiment;
+mod sanity;
 mod exe_digest;
 pub(crate) mod momentum;
 mod needs_pro;

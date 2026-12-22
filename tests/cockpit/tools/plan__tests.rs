@@ -131,3 +131,110 @@ fn handoff_age_compact_units() {
         "unstamped legacy records stay quiet"
     );
 }
+
+#[test]
+fn persist_handoff_snapshot_writes_and_skips_unchanged() {
+    let _env = crate::tests::env_lock();
+    let dir = std::env::temp_dir().join(format!(
+        "angel-handoff-second-trigger-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("handoff.json");
+    let _file = crate::tests::TestEnvGuard::set("ANGEL_HANDOFF_FILE", path.to_str().unwrap());
+
+    assert!(!persist_handoff_snapshot(&dir, "   ").unwrap());
+    assert!(!path.exists());
+
+    let note = "goal: preserve continuity; done: step 1; next: step 2.";
+    assert!(persist_handoff_snapshot(&dir, note).unwrap());
+    assert!(path.exists());
+    assert_eq!(load_workspace_handoff(&dir).as_deref(), Some(note));
+
+    // Identical note is an idempotent no-op.
+    assert!(!persist_handoff_snapshot(&dir, note).unwrap());
+
+    // Updated note overwrites cleanly.
+    let updated = "goal: preserve continuity; done: step 2; next: step 3.";
+    assert!(persist_handoff_snapshot(&dir, updated).unwrap());
+    assert_eq!(load_workspace_handoff(&dir).as_deref(), Some(updated));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn notes_ledger_migrates_v1_lists_ids_and_replaces_via_supersedes() {
+    let root = std::env::temp_dir().join(format!("angel-notes-ledger-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ws = root.join("repo");
+    std::fs::create_dir_all(&ws).unwrap();
+    let path = root.join("notes.json");
+
+    // Seed a v1 record without `entries`.
+    let identity = crate::platform::workspace_store::repo_identity(&ws);
+    let legacy = serde_json::json!({
+        "schema": NOTES_SCHEMA,
+        "workspace": identity.root,
+        "project_key": identity.key,
+        "notes": ["initial decision"]
+    });
+    std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+    let tool = NotesTool::at(path.clone(), &ws);
+    // Schema exposes `replace` action and `supersedes` field while preserving core catalog overlay.
+    let def = tool.def();
+    assert!(
+        def.params["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("replace"))
+    );
+    assert!(def.params["properties"].get("supersedes").is_some());
+
+    let old_id = note_id("initial decision");
+    let listed = tool.call(&serde_json::json!({"action": "list"})).unwrap();
+    assert!(
+        listed.contains(&format!("- initial decision [id:{old_id}]")),
+        "got: {listed}"
+    );
+
+    // Unknown id is rejected.
+    assert!(
+        tool.call(&serde_json::json!({
+            "action": "replace",
+            "supersedes": "deadbeef",
+            "text": "updated decision"
+        }))
+        .is_err()
+    );
+
+    // Superseding a valid id replaces in-place and records provenance.
+    let replaced = tool
+        .call(&serde_json::json!({
+            "action": "replace",
+            "supersedes": old_id,
+            "text": "updated decision"
+        }))
+        .unwrap();
+    let new_id = note_id("updated decision");
+    assert!(replaced.contains(&new_id), "got: {replaced}");
+
+    let after = NotesTool::at(path.clone(), &ws)
+        .call(&serde_json::json!({"action": "list"}))
+        .unwrap();
+    assert!(!after.contains("initial decision"), "got: {after}");
+    assert!(
+        after.contains(&format!("- updated decision [id:{new_id}]")),
+        "got: {after}"
+    );
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["entries"][0]["id"], new_id);
+    assert_eq!(saved["entries"][0]["supersedes"], old_id);
+    assert_eq!(saved["notes"][0], "updated decision");
+
+    std::fs::remove_dir_all(&root).ok();
+}

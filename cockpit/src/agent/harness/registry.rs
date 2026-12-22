@@ -1428,6 +1428,13 @@ impl ToolRegistry {
         })
     }
 
+    /// Mechanical structural sanity findings for registered tools.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn sanity_findings(&self) -> Vec<String> {
+        let names: Vec<String> = self.tools.iter().map(|t| t.name().to_string()).collect();
+        super::sanity::structural_report(&names)
+    }
+
     fn dispatch_within_budget(
         &self,
         name: &str,
