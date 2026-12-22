@@ -8,40 +8,11 @@ env:
   SOURCE: 6854136c5e14a2c29e4a7bb65e4a98946ab59a6b
   ANGEL_DELVE_WEB: '0'
 jobs:
-  source:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.SOURCE }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.99.0
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - run: |
-          cargo fetch --locked --manifest-path cockpit/Cargo.toml --target x86_64-unknown-linux-gnu
-          node scripts/release/release-evidence.mjs --out "$RUNNER_TEMP/evidence"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: source-evidence
-          path: ${{ runner.temp }}/evidence/
-          retention-days: 3
-          compression-level: 1
   build:
-    needs: source
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-latest, platform: linux-x86_64, target: x86_64-unknown-linux-gnu}
-          - {os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-gnu}
-          - {os: macos-latest, platform: macos-arm64, target: aarch64-apple-darwin}
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,31 +20,37 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: 51164301304
           name: source-evidence
           path: ${{ runner.temp }}/evidence
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.0
-          targets: wasm32-unknown-unknown,${{ matrix.target }}
-      - if: runner.os == 'Linux'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/zig"
-          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.14.1 cargo-zigbuild==0.25.1
-          ln -sf "$(find "$RUNNER_TEMP/zig/lib" -type f -name zig | head -1)" "$RUNNER_TEMP/zig/bin/zig"
-          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
-      - if: runner.os == 'macOS'
-        run: |
+          components: llvm-tools-preview
+          targets: wasm32-unknown-unknown,aarch64-apple-darwin
+      - run: |
           brew list coreutils >/dev/null || brew install coreutils
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - run: |
-          bash scripts/release/build-prebuilt.sh "$RUNNER_TEMP"/evidence/*.manifest.json ${{ matrix.platform }} "$RUNNER_TEMP/bins"
+          sysroot=$(rustc --print sysroot)
+          export DYLD_LIBRARY_PATH="$sysroot/lib:$sysroot/lib/rustlib/aarch64-apple-darwin/lib"
+          export CARGO_PROFILE_RELEASE_STRIP=none
+          export RUSTFLAGS="-C debuginfo=0 -C link-arg=-Wl,-S"
+          sed '/^mkdir -p "[$]out"/i\
+          for bin in angel angel-sandbox glass; do /usr/bin/strip -x "$built/$bin"; codesign -fs - "$built/$bin"; done
+          ' scripts/release/build-prebuilt.sh > scripts/release/mac-build.sh
+          bash scripts/release/mac-build.sh "$RUNNER_TEMP"/evidence/*.manifest.json macos-arm64 "$RUNNER_TEMP/bins"
       - uses: actions/upload-artifact@v7
         with:
-          name: bins-${{ matrix.platform }}
+          name: bins-macos-arm64
           path: ${{ runner.temp }}/bins/
           retention-days: 3
   package:
     needs: build
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -82,7 +59,13 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: 51164301304
           path: ${{ runner.temp }}/inputs
+      - uses: actions/download-artifact@v8
+        with:
+          name: bins-macos-arm64
+          path: ${{ runner.temp }}/inputs/bins-macos-arm64
       - run: |
           for platform in linux-x86_64 linux-arm64 macos-arm64; do
             bins="$RUNNER_TEMP/inputs/bins-$platform"
