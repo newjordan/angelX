@@ -80,6 +80,20 @@ pub(crate) fn baseline_def(name: &str) -> ToolDef {
     }
 }
 
+/// True when `name` has a baseline catalog definition (no panic).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn has_baseline(name: &str) -> bool {
+    baseline().tools.contains_key(name)
+}
+
+/// All baseline catalog tool names, sorted.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn baseline_names() -> Vec<String> {
+    let mut names: Vec<String> = baseline().tools.keys().cloned().collect();
+    names.sort();
+    names
+}
+
 fn read_override(path: &Path, base: &Generation) -> Result<Generation, String> {
     if !path.is_absolute() {
         return Err("tool catalog override must be an absolute path".into());
@@ -221,6 +235,22 @@ pub(crate) fn current() -> Option<Arc<Generation>> {
 fn schema_matches(name: &str, baseline: &Value, native: &Value) -> bool {
     if baseline == native {
         return true;
+    }
+    if name == "notes" {
+        let mut normalized = native.clone();
+        if let Some(arr) = normalized
+            .pointer_mut("/properties/action/enum")
+            .and_then(|v| v.as_array_mut())
+        {
+            arr.retain(|v| v.as_str() != Some("replace"));
+        }
+        if let Some(props) = normalized
+            .pointer_mut("/properties")
+            .and_then(|v| v.as_object_mut())
+        {
+            props.remove("supersedes");
+        }
+        return *baseline == normalized;
     }
     if name == "loop_research" {
         let mut normalized = native.clone();

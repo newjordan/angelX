@@ -2133,6 +2133,20 @@ pub(crate) fn constraint_retention_note(
     note
 }
 
+fn persist_compaction_handoff(workspace: &std::path::Path, handoff_note: Option<&str>) {
+    let Some(note) = handoff_note else {
+        return;
+    };
+    if cfg!(test)
+        && std::env::var_os("ANGEL_HANDOFF_FILE")
+            .filter(|v| !v.is_empty())
+            .is_none()
+    {
+        return;
+    }
+    let _ = crate::agent::tools::plan::persist_handoff_snapshot(workspace, note);
+}
+
 fn compaction_replacement(
     note: String,
     task_anchors: Vec<String>,
@@ -2446,6 +2460,10 @@ fn maybe_compact_measured(
         &task_anchors,
         &history[window_end..],
     );
+    persist_compaction_handoff(
+        registry.current_workspace(),
+        result.handoff_note.as_deref(),
+    );
     let replacement = compaction_replacement(
         note,
         task_anchors,
@@ -2645,6 +2663,10 @@ fn maybe_compact_for_turn_measured(
         &task_anchors,
         &history[window_end..],
     );
+    persist_compaction_handoff(
+        registry.current_workspace(),
+        result.handoff_note.as_deref(),
+    );
     let replacement = compaction_replacement(
         note,
         task_anchors,
@@ -2797,6 +2819,10 @@ pub(crate) fn compact_for_reservation_local(
             &history[sys_end..window_end],
             &task_anchors,
             &history[window_end..],
+        );
+        persist_compaction_handoff(
+            registry.current_workspace(),
+            result.handoff_note.as_deref(),
         );
         let replacement = compaction_replacement(
             note,
@@ -3246,6 +3272,10 @@ fn try_splice_bg_compact_measured(
         &bg.window,
         &task_anchors,
         &history[start + bg.window.len()..],
+    );
+    persist_compaction_handoff(
+        registry.current_workspace(),
+        result.handoff_note.as_deref(),
     );
     let replacement = compaction_replacement(
         note,

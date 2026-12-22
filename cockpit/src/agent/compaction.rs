@@ -131,6 +131,7 @@ pub struct CompactionResult {
     pub inline_note: String,
     pub plan_snapshot: Option<String>,
     pub handoff_snapshot: Option<String>,
+    pub handoff_note: Option<String>,
     pub drawers: Vec<Drawer>,
 }
 
@@ -394,7 +395,8 @@ fn finish_compaction(
     if let Some((_snapshot, proof)) = &plan_artifacts {
         append_plan_proof(&mut inline_note, proof);
     }
-    let handoff_snapshot = state.handoff.as_ref().map(|note| {
+    let handoff_note = state.handoff;
+    let handoff_snapshot = handoff_note.as_ref().map(|note| {
         let max_chars = crate::agent::tools::plan::HANDOFF_NOTE_MAX_CHARS
             .min((state_budget / 4).saturating_mul(4).max(512));
         format!(
@@ -406,6 +408,7 @@ fn finish_compaction(
         inline_note,
         plan_snapshot,
         handoff_snapshot,
+        handoff_note,
         drawers,
     })
 }
