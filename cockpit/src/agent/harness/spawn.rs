@@ -381,9 +381,9 @@ impl Grant {
         let mut r = ToolRegistry::new();
         r.set_workspace(workspace.to_path_buf());
         if self != Self::None {
-            r.register(Box::new(crate::agent::tools::labyrinth::LabyrinthTool::new(
-                workspace.to_path_buf(),
-            )));
+            r.register(Box::new(
+                crate::agent::tools::labyrinth::LabyrinthTool::new(workspace.to_path_buf()),
+            ));
         }
         match self {
             Self::None => {
@@ -456,12 +456,22 @@ struct SeatResult {
     answer: Result<String, String>,
 }
 
-const SEAT_SALVAGE_TOOLS: usize = 4;
+const SEAT_SALVAGE_TOOLS: usize = 8;
 const SEAT_SALVAGE_CHARS: usize = 1_500;
+/// `timeout_secs` is a per-seat silence budget; the wall from first
+/// response is hard-capped at this multiple of it so progress alone
+/// cannot hold a formation open forever.
+const SEAT_TIMEOUT_HARD_MULTIPLIER: u32 = 5;
+
+fn deadline_at(base: Instant, delta: Duration) -> Instant {
+    base.checked_add(delta)
+        .unwrap_or_else(|| base + Duration::from_secs(86_400 * 365 * 10))
+}
 
 #[derive(Default)]
 struct SeatProgress {
     first_response: Option<Instant>,
+    last_progress: Option<Instant>,
     tool_calls: usize,
     recent_tools: Vec<(ToolEventId, String)>,
     text: String,
@@ -470,13 +480,18 @@ struct SeatProgress {
 
 impl SeatProgress {
     fn observe(&mut self, event: TurnEvent) {
-        if self.first_response.is_none()
-            && matches!(
-                event,
-                TurnEvent::Token(_) | TurnEvent::Reasoning(_) | TurnEvent::ToolCall { .. }
-            )
-        {
-            self.first_response = Some(Instant::now());
+        if matches!(
+            event,
+            TurnEvent::Token(_)
+                | TurnEvent::Reasoning(_)
+                | TurnEvent::ToolCall { .. }
+                | TurnEvent::ToolResult { .. }
+        ) {
+            let now = Instant::now();
+            if self.first_response.is_none() {
+                self.first_response = Some(now);
+            }
+            self.last_progress = Some(now);
         }
         match event {
             TurnEvent::Token(chunk) => self.text.push_str(&chunk),
@@ -507,25 +522,61 @@ impl SeatProgress {
 
     fn keep_text(&mut self) {
         if !self.text.trim().is_empty() {
-            self.notes = std::mem::take(&mut self.text);
+            if !self.notes.is_empty() {
+                self.notes.push('\n');
+            }
+            self.notes.push_str(&std::mem::take(&mut self.text));
+            // Salvage only renders the tail; drop the head to stay bounded.
+            let excess = self.notes.len().saturating_sub(SEAT_SALVAGE_CHARS * 4);
+            if excess > 0 {
+                let mut cut = excess;
+                while cut < self.notes.len() && !self.notes.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                self.notes.drain(..cut);
+            }
         }
         self.text.clear();
     }
 
+    fn hard_deadline(&self, started: Instant, limit: Duration) -> Instant {
+        let first = self.first_response.unwrap_or(started);
+        deadline_at(first, limit.saturating_mul(SEAT_TIMEOUT_HARD_MULTIPLIER))
+    }
+
     fn expires_at(&self, started: Instant, limit: Duration) -> Instant {
-        self.first_response.unwrap_or(started) + limit
+        let Some(first) = self.first_response else {
+            return deadline_at(started, limit);
+        };
+        let idle = deadline_at(self.last_progress.unwrap_or(first), limit);
+        idle.min(self.hard_deadline(started, limit))
+    }
+
+    /// First sentence of a cut report; `None` until the seat first responds.
+    fn cut_lead(&self, started: Instant, limit: Duration) -> Option<String> {
+        let first = self.first_response?;
+        let last = self.last_progress.unwrap_or(first);
+        let lead = if self.hard_deadline(started, limit) <= deadline_at(last, limit) {
+            format!(
+                "timed out: still working at the hard cap {:?} after its first response ({:.1}s in)",
+                limit.saturating_mul(SEAT_TIMEOUT_HARD_MULTIPLIER),
+                first.duration_since(started).as_secs_f64(),
+            )
+        } else {
+            format!(
+                "timed out: still working but made no progress for at least {limit:?} after its first response ({:.1}s in; last progress {:.1}s in)",
+                first.duration_since(started).as_secs_f64(),
+                last.duration_since(started).as_secs_f64(),
+            )
+        };
+        Some(format!("{lead}; {} tool calls", self.tool_calls))
     }
 
     fn cut_reason(&mut self, started: Instant, limit: Duration, club: &str) -> String {
-        let Some(first) = self.first_response else {
+        let Some(mut reason) = self.cut_lead(started, limit) else {
             return format!("timed out: no first response from {club} within {limit:?}");
         };
         self.keep_text();
-        let mut reason = format!(
-            "timed out: still working {limit:?} after its first response ({:.1}s in); {} tool calls",
-            first.duration_since(started).as_secs_f64(),
-            self.tool_calls,
-        );
         if !self.recent_tools.is_empty() {
             let calls: Vec<&str> = self.recent_tools.iter().map(|(_, c)| c.as_str()).collect();
             reason.push_str(&format!("; last: {}", calls.join("; ")));
@@ -537,6 +588,28 @@ impl SeatProgress {
             ));
         }
         reason
+    }
+
+    /// A cut seat's partial work as a returned answer; `None` when the seat
+    /// produced nothing worth landing (no response, notes or tool work).
+    fn salvage_answer(&mut self, started: Instant, limit: Duration) -> Option<String> {
+        let lead = self.cut_lead(started, limit)?;
+        self.keep_text();
+        if self.notes.trim().is_empty() && self.tool_calls == 0 {
+            return None;
+        }
+        let mut body = format!("({lead}; partial work below, no final answer)");
+        if !self.notes.trim().is_empty() {
+            body.push_str(&format!(
+                "\n{}",
+                tail_chars(self.notes.trim(), SEAT_SALVAGE_CHARS * 2)
+            ));
+        }
+        if !self.recent_tools.is_empty() {
+            let calls: Vec<&str> = self.recent_tools.iter().map(|(_, c)| c.as_str()).collect();
+            body.push_str(&format!("\nlast tool calls: {}", calls.join("; ")));
+        }
+        Some(body)
     }
 }
 
@@ -633,7 +706,9 @@ impl SpawnTool {
             let seat = if self.clubs.contains_key(&seat.club.to_lowercase()) {
                 Some(seat)
             } else if let Some(alt) = crate::agent::club::smart_seat_alt() {
-                self.clubs.contains_key(&alt.club.to_lowercase()).then_some(alt)
+                self.clubs
+                    .contains_key(&alt.club.to_lowercase())
+                    .then_some(alt)
             } else {
                 return Err(format!(
                     "smart seat '{}' is not in the roster (set ANGEL_SOTA_SMART_CLUB or ANGEL_SOTA_SMART_ALT)",
@@ -643,10 +718,8 @@ impl SpawnTool {
             if let Some(seat) = seat {
                 spec = seat.club.to_lowercase();
                 if let Some(club) = self.clubs.get(&spec) {
-                    let (club, _) = crate::agent::club::scoped_reasoning_effort(
-                        Arc::clone(club),
-                        &seat.effort,
-                    );
+                    let (club, _) =
+                        crate::agent::club::scoped_reasoning_effort(Arc::clone(club), &seat.effort);
                     return Ok(vec![club; n]);
                 }
             }
@@ -796,7 +869,7 @@ impl SpawnTool {
         for (i, ((persona_name, persona_body), permit)) in
             seat_personas.into_iter().zip(permits).enumerate()
         {
-            let system = seat_system(&persona_name, &persona_body, formation, n, grant);
+            let system = seat_system(&persona_name, &persona_body, formation, n, grant, timeout);
             let task = tasks[i].clone();
             let club = Arc::clone(&clubs[i]);
             let club_label = club.label().to_string();
@@ -914,10 +987,21 @@ impl SpawnTool {
             let cut: Vec<usize> = (0..n).filter(|&i| results[i].is_none()).collect();
             for i in cut {
                 let club = clubs[i].label().to_string();
+                // Quorum counts completed answers only, so its cut seats stay
+                // failures; every other formation lands a cut seat's partial
+                // work as its answer instead of discarding it.
+                let answer = if formation == Formation::Quorum {
+                    Err(progress[i].cut_reason(started, limit, &club))
+                } else {
+                    match progress[i].salvage_answer(started, limit) {
+                        Some(partial) => Ok(partial),
+                        None => Err(progress[i].cut_reason(started, limit, &club)),
+                    }
+                };
                 results[i] = Some(SeatResult {
                     seat: i,
                     persona: seat_labels[i].clone(),
-                    answer: Err(progress[i].cut_reason(started, limit, &club)),
+                    answer,
                     club,
                     elapsed_ms: started.elapsed().as_millis(),
                 });
@@ -1213,8 +1297,11 @@ impl SpawnTool {
             "operator cap ANGEL_SPAWN_TIMEOUT"
         };
         let note = format!(
-            "{source}={}s per seat, counted from its first response",
-            timeout.as_secs()
+            "{source}={}s of seat silence from its first response (progress resets it; hard cap {}s)",
+            timeout.as_secs(),
+            timeout
+                .as_secs()
+                .saturating_mul(u64::from(SEAT_TIMEOUT_HARD_MULTIPLIER)),
         );
         result
             .map(|text| format!("{text}\n{note}"))
@@ -1245,12 +1332,21 @@ fn seat_system(
     formation: Formation,
     n: usize,
     grant: Grant,
+    timeout: Duration,
 ) -> String {
     use super::book::{ar_seats, st_connected, w_workflow};
+    // `Grant::Code` seats hold write/exec tools and exclusive workspace writer
+    // admission (`n=1`); do not tell them "this is a bounded consultation, not
+    // an implementation turn" via `SPAWN_SEAT`.
+    let base = if grant == Grant::Code {
+        ar_seats::CODING_AGENT.cells()
+    } else {
+        ar_seats::SPAWN_SEAT.cells()
+    };
     let mut s = format!(
-        "{} persona={persona_name} n={n} formation={}",
-        ar_seats::SPAWN_SEAT.cells(),
-        formation.label()
+        "{base} persona={persona_name} n={n} formation={} tools={}",
+        formation.label(),
+        grant.label()
     );
     if !persona_body.trim().is_empty() {
         s.push_str(&format!("\n\n{}\n", ar_seats::PERSONA.cells()));
@@ -1260,6 +1356,15 @@ fn seat_system(
         s.push_str(&format!("\n\n{}", st_connected::BARE_SEAT.cells()));
     } else {
         s.push_str(&format!("\n\n{}⠁", w_workflow::BATCHING.cells()));
+    }
+    if !timeout.is_zero() {
+        s.push_str(&format!(
+            "\nclock={}s of silence from your first response (hard cap {}s); tool calls, tool results and text reset the silence clock, so keep making progress and write your final answer before the cap — a cut seat returns only its partial notes.",
+            timeout.as_secs(),
+            timeout
+                .as_secs()
+                .saturating_mul(u64::from(SEAT_TIMEOUT_HARD_MULTIPLIER)),
+        ));
     }
     s
 }
@@ -1324,7 +1429,7 @@ impl Tool for SpawnTool {
                  escalation seat (club=smart), or an explicit fleet spread (club=fleet, opt-in). \
                  Formations: solo (one seat), \
                  panel (all answers back, labeled), moa (drafts folded into one answer), quorum (first K win). \
-                 timeout_secs bounds each seat (default unbounded); its clock starts at the seat's first response and a cut seat returns its partial work. \
+                 timeout_secs bounds each seat's silence (default unbounded): that long to first respond, then that long without progress (tool calls, tool results and text reset the clock), hard-capped at 5x from the first response; seats are told their clock and a cut seat returns its partial work. \
                  Each seat can wear one exact installed persona \
                  and gets a tool grant. Installed personas: {}. Clubs: self, auto, {}.{} ⠹⠑",
                 if personas.is_empty() {
