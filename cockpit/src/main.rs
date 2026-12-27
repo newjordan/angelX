@@ -31,6 +31,8 @@ mod ui;
 // so the non-test build sees a few of them as unused.
 #[allow(unused_imports)]
 use agent::{approval, club, compaction, formations, harness, lsp, sandbox, steer, tools, turn};
+use angel_plug::app::AppWorld;
+use app::control::realm::GameHost;
 use app::{bootstrap, control};
 #[allow(unused_imports)]
 use drive::{comp_mode, competition, conductor, goal, habits, loop_ctl, loop_dialog, reinforce};
@@ -39,8 +41,6 @@ use knowledge::{atlas, caddy, cut, memory, session};
 #[allow(unused_imports)]
 use platform::{overwatch, pty, runtime, runtime_paths, workspace_store, yolo};
 use stage::raytrace;
-use app::control::realm::GameHost;
-use angel_plug::app::AppWorld;
 #[allow(unused_imports)]
 use ui::{
     agent_panel, draw, frame_timing, glyphs, hud, input, media, mouse, panels, scryglass, surfaces,
@@ -496,8 +496,10 @@ where
                     }
                     terminal.draw(|frame| {
                         let ui_broker = std::sync::Arc::clone(&app.ui_broker);
-                        let prepared =
-                            crate::ui::ui_inspect::prepare_next_capture(&mut app, ui_broker.as_ref());
+                        let prepared = crate::ui::ui_inspect::prepare_next_capture(
+                            &mut app,
+                            ui_broker.as_ref(),
+                        );
                         ui(frame, &mut app);
                         if let Some(prepared) = prepared {
                             crate::ui::ui_inspect::capture_after_draw(
@@ -1079,7 +1081,10 @@ fn main() -> std::io::Result<()> {
         eprintln!("[angel] {}", yolo::status_text());
     }
     if harness::env_flag("ANGEL_DAYBREAK", false)
-        && !matches!(raw_args.first().map(String::as_str), Some("--build-info" | "--jev-json"))
+        && !matches!(
+            raw_args.first().map(String::as_str),
+            Some("--build-info" | "--jev-json")
+        )
     {
         eprintln!("[angel] daybreak blue enabled (ANGEL_DAYBREAK=1)");
     }
@@ -1232,7 +1237,11 @@ fn main() -> std::io::Result<()> {
             if path == "-" {
                 print!("{text}");
             } else {
-                crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), text.as_bytes()).map_err(std::io::Error::other)?;
+                crate::platform::workspace_store::write_atomic(
+                    std::path::Path::new(&path),
+                    text.as_bytes(),
+                )
+                .map_err(std::io::Error::other)?;
             }
             return Ok(());
         }
@@ -1260,7 +1269,11 @@ fn main() -> std::io::Result<()> {
             if path == "-" {
                 print!("{text}");
             } else {
-                crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), text.as_bytes()).map_err(std::io::Error::other)?;
+                crate::platform::workspace_store::write_atomic(
+                    std::path::Path::new(&path),
+                    text.as_bytes(),
+                )
+                .map_err(std::io::Error::other)?;
             }
             return Ok(());
         }
@@ -1284,7 +1297,11 @@ fn main() -> std::io::Result<()> {
             if path == "-" {
                 print!("{text}");
             } else {
-                crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), text.as_bytes()).map_err(std::io::Error::other)?;
+                crate::platform::workspace_store::write_atomic(
+                    std::path::Path::new(&path),
+                    text.as_bytes(),
+                )
+                .map_err(std::io::Error::other)?;
             }
             return Ok(());
         }
@@ -1334,7 +1351,11 @@ fn main() -> std::io::Result<()> {
                 {
                     std::fs::create_dir_all(parent)?;
                 }
-                crate::platform::workspace_store::write_atomic(&path, format!("{json}\n").as_bytes()).map_err(std::io::Error::other)?;
+                crate::platform::workspace_store::write_atomic(
+                    &path,
+                    format!("{json}\n").as_bytes(),
+                )
+                .map_err(std::io::Error::other)?;
             }
             return Ok(());
         }
@@ -1631,60 +1652,58 @@ fn main() -> std::io::Result<()> {
                 "identity_prewarm_ms",
                 process_started.elapsed().as_millis(),
             );
-            let custom_system_prompt = match (&task_args.system_prompt, &task_args.system_prompt_file)
-            {
-                (Some(text), _) => Some(text.clone()),
-                (_, Some(path)) => match std::fs::read_to_string(path) {
-                    Ok(text) if !text.trim().is_empty() => Some(text),
-                    Ok(_) => {
-                        let message = format!(
-                            "--system-prompt-file {} is empty",
-                            path.display()
-                        );
-                        if task_args.json {
-                            let envelope = harness::TaskJsonEnvelope::from_startup_failure(
-                                &task_args,
-                                workspace,
-                                startup_started.elapsed().as_millis(),
-                                harness::TaskStartupStopReason::InvalidArguments,
-                                message,
-                            );
-                            println!(
-                                "{}",
-                                serde_json::to_string(&envelope)
-                                    .expect("task result envelope must serialize")
-                            );
-                        } else {
-                            eprintln!("angel --task: {message}");
+            let custom_system_prompt =
+                match (&task_args.system_prompt, &task_args.system_prompt_file) {
+                    (Some(text), _) => Some(text.clone()),
+                    (_, Some(path)) => match std::fs::read_to_string(path) {
+                        Ok(text) if !text.trim().is_empty() => Some(text),
+                        Ok(_) => {
+                            let message =
+                                format!("--system-prompt-file {} is empty", path.display());
+                            if task_args.json {
+                                let envelope = harness::TaskJsonEnvelope::from_startup_failure(
+                                    &task_args,
+                                    workspace,
+                                    startup_started.elapsed().as_millis(),
+                                    harness::TaskStartupStopReason::InvalidArguments,
+                                    message,
+                                );
+                                println!(
+                                    "{}",
+                                    serde_json::to_string(&envelope)
+                                        .expect("task result envelope must serialize")
+                                );
+                            } else {
+                                eprintln!("angel --task: {message}");
+                            }
+                            std::process::exit(2);
                         }
-                        std::process::exit(2);
-                    }
-                    Err(error) => {
-                        let message = format!(
-                            "cannot read --system-prompt-file {}: {error}",
-                            path.display()
-                        );
-                        if task_args.json {
-                            let envelope = harness::TaskJsonEnvelope::from_startup_failure(
-                                &task_args,
-                                workspace,
-                                startup_started.elapsed().as_millis(),
-                                harness::TaskStartupStopReason::InvalidArguments,
-                                message,
+                        Err(error) => {
+                            let message = format!(
+                                "cannot read --system-prompt-file {}: {error}",
+                                path.display()
                             );
-                            println!(
-                                "{}",
-                                serde_json::to_string(&envelope)
-                                    .expect("task result envelope must serialize")
-                            );
-                        } else {
-                            eprintln!("angel --task: {message}");
+                            if task_args.json {
+                                let envelope = harness::TaskJsonEnvelope::from_startup_failure(
+                                    &task_args,
+                                    workspace,
+                                    startup_started.elapsed().as_millis(),
+                                    harness::TaskStartupStopReason::InvalidArguments,
+                                    message,
+                                );
+                                println!(
+                                    "{}",
+                                    serde_json::to_string(&envelope)
+                                        .expect("task result envelope must serialize")
+                                );
+                            } else {
+                                eprintln!("angel --task: {message}");
+                            }
+                            std::process::exit(2);
                         }
-                        std::process::exit(2);
-                    }
-                },
-                (None, None) => None,
-            };
+                    },
+                    (None, None) => None,
+                };
             let project_doc_started = std::time::Instant::now();
             let skills = if custom_system_prompt.is_some() {
                 Vec::new()
@@ -1942,15 +1961,22 @@ fn main() -> std::io::Result<()> {
                            answer: String| {
                     let _ = atlas.enqueue_harvest(&query, &answer, &[], &[]);
                 };
-                let (spawned, query, text) =
-                    (Arc::clone(&atlas), atlas_query.clone(), answer.answer.clone());
+                let (spawned, query, text) = (
+                    Arc::clone(&atlas),
+                    atlas_query.clone(),
+                    answer.answer.clone(),
+                );
                 match std::thread::Builder::new()
                     .name("angel-atlas-harvest".into())
                     .spawn(move || job(spawned, query, text))
                 {
                     Ok(worker) => Some(worker),
                     Err(_) => {
-                        job(Arc::clone(&atlas), atlas_query.clone(), answer.answer.clone());
+                        job(
+                            Arc::clone(&atlas),
+                            atlas_query.clone(),
+                            answer.answer.clone(),
+                        );
                         None
                     }
                 }
@@ -2159,7 +2185,8 @@ fn run_glass(
         // The window is up and drawn: the launcher waiting on it (bin/angelX)
         // leaves it be instead of running the cockpit in the terminal.
         if let Some(path) = std::env::var_os("ANGEL_GLASS_READY") {
-            let _ = crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), b"");
+            let _ =
+                crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), b"");
         }
         cockpit_on_host(host, launch, workspace)
     })

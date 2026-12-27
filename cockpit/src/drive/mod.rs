@@ -12,8 +12,8 @@ pub(crate) mod continual_harness;
 #[allow(dead_code)]
 pub(crate) mod deli;
 pub(crate) mod goal;
-pub(crate) mod guardian;
 pub(crate) mod graph_ctl;
+pub(crate) mod guardian;
 pub(crate) mod habits;
 pub(crate) mod handoff_rl;
 pub(crate) mod iterate;
@@ -27,8 +27,8 @@ pub(crate) mod reborn;
 #[allow(dead_code)]
 pub(crate) mod reinforce;
 pub(crate) mod research_workspace;
-pub(crate) mod round_table;
 pub(crate) mod rl_ctl;
+pub(crate) mod round_table;
 pub(crate) mod science;
 pub(crate) mod self_loop;
 pub(crate) mod together_settlement;

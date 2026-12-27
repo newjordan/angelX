@@ -454,15 +454,15 @@ impl App {
                 _ => return "usage: /approvals actions [observe|on|off]".to_string(),
             };
             match next {
-                crate::agent::harness::ActionCapsuleMode::Off => {
-                    unsafe { std::env::set_var("ANGEL_ACTION_CAPSULES", "off") }
-                }
-                crate::agent::harness::ActionCapsuleMode::Observe => {
-                    unsafe { std::env::set_var("ANGEL_ACTION_CAPSULES", "observe") }
-                }
-                crate::agent::harness::ActionCapsuleMode::Approve => {
-                    unsafe { std::env::set_var("ANGEL_ACTION_CAPSULES", "approve") }
-                }
+                crate::agent::harness::ActionCapsuleMode::Off => unsafe {
+                    std::env::set_var("ANGEL_ACTION_CAPSULES", "off")
+                },
+                crate::agent::harness::ActionCapsuleMode::Observe => unsafe {
+                    std::env::set_var("ANGEL_ACTION_CAPSULES", "observe")
+                },
+                crate::agent::harness::ActionCapsuleMode::Approve => unsafe {
+                    std::env::set_var("ANGEL_ACTION_CAPSULES", "approve")
+                },
             }
             return format!(
                 "action capsules {} (next turn) — local previews/receipts only{}",
