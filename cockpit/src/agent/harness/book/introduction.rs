@@ -40,6 +40,31 @@ pub(crate) const LEAD: &str = "Braille from the harness names the situation you 
 const SHORT_PAGES: usize = 4;
 const SHORT_PAGES_CHARS: usize = 400;
 
+/// Loop, contract, checkpoint, and mode routes emitted as bare 2-cell stamps
+/// whose pages exceed the `SHORT_PAGES`/`SHORT_PAGES_CHARS` heuristic and must
+/// still be introduced in full on first sight.
+const FULL_INTRO: &[super::Route] = &[
+    super::er_loop::WORKER,
+    super::er_loop::PIVOT,
+    super::er_loop::CONTRACT,
+    super::er_loop::PODRACE,
+    super::st_connected::REASONING_CONTRACT,
+    super::ou_checkpoints::BLOCKED,
+    super::ou_checkpoints::OVERDUE,
+    super::ou_checkpoints::DONE_SELF,
+    super::d45_iteration::PODRACE_STALL,
+    super::d6_long_run::RECOVERY_CONTRACT,
+    super::d6_long_run::HANDOFF,
+    super::d6_long_run::SEQUENCE,
+    super::ow_ledgers::RL,
+    super::ow_ledgers::LOOP_RESEARCH,
+    super::r_relentless::SOLO,
+];
+
+fn introduces_in_full(route: super::Route) -> bool {
+    super::is_voiced(route) || FULL_INTRO.contains(&route)
+}
+
 pub(crate) fn enabled() -> bool {
     crate::agent::harness::env_flag("ANGEL_BOOK_INTRO", true)
 }
@@ -325,7 +350,7 @@ fn entry(address: &ledger::Address, known: &mut Known) -> Option<String> {
         }
         return Some(format!("{cells}\n{}", paragraphs.join("\n")));
     }
-    if super::is_voiced(sub.route) {
+    if introduces_in_full(sub.route) {
         known.note(*address);
         let pages = claude_seat::kept(&sub).map(unslotted).collect::<Vec<_>>();
         return Some(format!(
