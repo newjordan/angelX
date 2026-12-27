@@ -242,7 +242,18 @@ impl App {
                 let _ = self.steer_queue.drain();
                 self.rebuild_display();
                 self.session = crate::knowledge::session::Session::with_id_for(&id, &workspace);
+                // Startup built the registry with a temporary fresh id. Keep
+                // subsequent tool receipts on the resumed conversation.
+                if let Some(tools) = Arc::get_mut(&mut self.tools) {
+                    tools.set_session_id(&id);
+                }
                 self.system_msg(format!("resumed session {id} ({turns} turns) — continuing"));
+                if let Some(receipt) = self.history.last()
+                    && receipt.role == ChatRole::Harness
+                    && receipt.content.starts_with("[self-edit] ")
+                {
+                    self.system_msg(Arc::clone(&receipt.content));
+                }
                 true
             }
             crate::app::local_command::ResumeResult::NoSession => {
@@ -443,15 +454,15 @@ impl App {
                 _ => return "usage: /approvals actions [observe|on|off]".to_string(),
             };
             match next {
-                crate::agent::harness::ActionCapsuleMode::Off => {
-                    unsafe { std::env::set_var("ANGEL_ACTION_CAPSULES", "off") }
-                }
-                crate::agent::harness::ActionCapsuleMode::Observe => {
-                    unsafe { std::env::set_var("ANGEL_ACTION_CAPSULES", "observe") }
-                }
-                crate::agent::harness::ActionCapsuleMode::Approve => {
-                    unsafe { std::env::set_var("ANGEL_ACTION_CAPSULES", "approve") }
-                }
+                crate::agent::harness::ActionCapsuleMode::Off => unsafe {
+                    std::env::set_var("ANGEL_ACTION_CAPSULES", "off")
+                },
+                crate::agent::harness::ActionCapsuleMode::Observe => unsafe {
+                    std::env::set_var("ANGEL_ACTION_CAPSULES", "observe")
+                },
+                crate::agent::harness::ActionCapsuleMode::Approve => unsafe {
+                    std::env::set_var("ANGEL_ACTION_CAPSULES", "approve")
+                },
             }
             return format!(
                 "action capsules {} (next turn) — local previews/receipts only{}",

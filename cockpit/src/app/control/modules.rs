@@ -14,7 +14,9 @@ impl App {
         match self.module_host.activate(&id) {
             Ok(()) => {
                 self.apply_module_activation(id.as_str());
-                if id.as_str().starts_with("live.") { self.focus_module(id.as_str()); }
+                if id.as_str().starts_with("live.") {
+                    self.focus_module(id.as_str());
+                }
                 format!("module {id} active")
             }
             Err(e) => format!("/open: {e}"),
@@ -150,6 +152,7 @@ impl App {
             .suspend(&crate::platform::runtime::ModuleId::new("shell"));
         if let Some(notice) = notice {
             self.system_msg(notice);
+            self.reborn_shell_exited();
         }
     }
 
@@ -163,6 +166,7 @@ impl App {
         match ShellPane::spawn(area.height.max(1), area.width.max(1)) {
             Ok(s) => {
                 self.shell = Some(s);
+                self.reborn_shell_opened();
             }
             Err(e) => self.messages.push(Message {
                 role: Role::System,

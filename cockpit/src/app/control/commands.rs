@@ -735,7 +735,9 @@ impl App {
         let parsed_input = if self.tutor_draft.is_some() {
             Ok(ParsedInput::AskQuestion(raw.to_string()))
         } else if let Some(id) = raw.strip_prefix("/open ").map(str::trim).filter(|id| {
-            self.module_host.status(&crate::platform::runtime::ModuleId::new(*id)).is_some()
+            self.module_host
+                .status(&crate::platform::runtime::ModuleId::new(*id))
+                .is_some()
         }) {
             Ok(ParsedInput::ModuleOpen(id.into()))
         } else {
@@ -757,9 +759,13 @@ impl App {
         };
         let parsed = if matches!(&parsed, ParsedInput::Message(_)) {
             self.registered_live_input(&raw).unwrap_or(parsed)
-        } else { parsed };
+        } else {
+            parsed
+        };
         // Asking to be onboarded is hers to answer: her tour, not a turn.
-        let parsed = if matches!(&parsed, ParsedInput::Message(_)) && crate::ui::angelface::onboarding_request(&raw) {
+        let parsed = if matches!(&parsed, ParsedInput::Message(_))
+            && crate::ui::angelface::onboarding_request(&raw)
+        {
             ParsedInput::Face(crate::ui::input::FaceCommand::Tour)
         } else {
             parsed
@@ -1082,8 +1088,12 @@ impl App {
                     crate::ui::heartglass::Toggled::NoWindow => {
                         "heart · the Heartglass floats in angelX's window (ANGEL_GLASS=1); a terminal has nothing to float it over"
                     }
-                    _ if float => "heart · the Heartglass floats over the window; drag a module to move it, its corner to resize it (/heart reset, /heart plate)",
-                    _ => "heart · the Heartglass is up on its plate (/heart float to float it over the window)",
+                    _ if float => {
+                        "heart · the Heartglass floats over the window; drag a module to move it, its corner to resize it (/heart reset, /heart plate)"
+                    }
+                    _ => {
+                        "heart · the Heartglass is up on its plate (/heart float to float it over the window)"
+                    }
                 };
                 self.system_msg(text.to_string());
                 return;
@@ -1121,9 +1131,7 @@ impl App {
                 let _ = self
                     .module_host
                     .suspend(&crate::platform::runtime::ModuleId::new("graph"));
-                self.system_msg(
-                    "raytrace retired · demo cube removed from Stage".to_string(),
-                );
+                self.system_msg("raytrace retired · demo cube removed from Stage".to_string());
                 return;
             }
             ParsedInput::Rl(arg) => {
@@ -2059,6 +2067,7 @@ impl App {
         history: Arc<[ChatMsg]>,
         binding: Option<crate::app::launch::BoundRoute>,
     ) {
+        self.reborn_begin_turn();
         // A draft flushed during a previous turn must never be reused by this
         // turn's reply (a repeated greeting would otherwise rewrite old prose).
         self.flushed_partial_msg = None;
@@ -2430,9 +2439,10 @@ impl App {
                 let msg = self.handoff_rl.record_victory(cand, score_val, &hyp);
                 let summary = format!("victory {cand} @ {score_val:.4}");
                 match self.force_handoff_rl_restart(Some(&summary)) {
-                    Ok(()) if self.pending_handoff_rl_restart.is_some() =>
-                        format!("{msg}
-handoff restart queued until the foreground worker drains"),
+                    Ok(()) if self.pending_handoff_rl_restart.is_some() => format!(
+                        "{msg}
+handoff restart queued until the foreground worker drains"
+                    ),
                     Ok(()) => msg,
                     Err(budget) => format!("{msg}\n{budget}"),
                 }
@@ -3053,10 +3063,14 @@ handoff restart queued until the foreground worker drains"),
                         ));
                     }
                 }
-                self.live_projection("peers", serde_json::json!({
-                    "directory": dir.to_string_lossy(), "peers": peers,
-                    "now_ms": at_ms, "records": records,
-                }), text);
+                self.live_projection(
+                    "peers",
+                    serde_json::json!({
+                        "directory": dir.to_string_lossy(), "peers": peers,
+                        "now_ms": at_ms, "records": records,
+                    }),
+                    text,
+                );
             }
             "usage" => {
                 let t = self.usage_text();
@@ -3229,10 +3243,8 @@ handoff restart queued until the foreground worker drains"),
             }
             "daybreak" => {
                 let choices = self.bag.route_choices();
-                let daybreak_choices: Vec<_> = choices
-                    .iter()
-                    .filter(|c| c.driver == "daybreak")
-                    .collect();
+                let daybreak_choices: Vec<_> =
+                    choices.iter().filter(|c| c.driver == "daybreak").collect();
                 let on_daybreak = self.bag.in_hand_label() == "daybreak";
                 let sub = arg.map(str::trim).filter(|s| !s.is_empty());
                 match sub {
@@ -3262,9 +3274,7 @@ handoff restart queued until the foreground worker drains"),
                     Some("off") => {
                         if !on_daybreak {
                             self.system_msg("daybreak: already off".to_string());
-                        } else if let Some(openai) =
-                            choices.iter().find(|c| c.driver == "openai")
-                        {
+                        } else if let Some(openai) = choices.iter().find(|c| c.driver == "openai") {
                             self.bag.select_route(openai.agent_index, openai.slot_index);
                             self.system_msg(format!(
                                 "daybreak: OFF — switched to openai · {}",
@@ -3711,7 +3721,7 @@ handoff restart queued until the foreground worker drains"),
             "feedback" => self.system_msg(
                 "/feedback: no built-in channel — file issues on the angelX repo.".to_string(),
             ),
-            other if self.run_registered_live_command(other, arg) => {},
+            other if self.run_registered_live_command(other, arg) => {}
             other => self.system_msg(format!("/{other}: not handled")),
         }
         None

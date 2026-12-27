@@ -92,21 +92,23 @@ jobs:
             echo "No Rust files changed in this PR."
             exit 0
           fi
-          ed2021=()
-          ed2024=()
+          failed=0
+          fmt_tmp="$(mktemp)"
+          trap 'rm -f "$fmt_tmp"' EXIT
           for f in "${changed_rs[@]}"; do
             [ -f "$f" ] || continue
             case "$f" in
-              crates/wish-host/*|crates/wish-live/*) ed2021+=("$f") ;;
-              *) ed2024+=("$f") ;;
+              crates/wish-host/*|crates/wish-live/*) ed=2021 ;;
+              *) ed=2024 ;;
             esac
+            # Format via stdin so rustfmt checks only PR-changed files rather
+            # than recursing into untouched child modules from main.rs / mod.rs.
+            rustfmt --edition "$ed" < "$f" > "$fmt_tmp"
+            if ! diff -u --label "$f" --label "$f (rustfmt)" "$f" "$fmt_tmp"; then
+              failed=1
+            fi
           done
-          if [ "${#ed2021[@]}" -gt 0 ]; then
-            rustfmt --edition 2021 --check "${ed2021[@]}"
-          fi
-          if [ "${#ed2024[@]}" -gt 0 ]; then
-            rustfmt --edition 2024 --check "${ed2024[@]}"
-          fi
+          exit "$failed"
 
   build-and-core-tests:
     name: Build & Core Tests (${{ matrix.label }})

@@ -31,6 +31,8 @@ mod ui;
 // so the non-test build sees a few of them as unused.
 #[allow(unused_imports)]
 use agent::{approval, club, compaction, formations, harness, lsp, sandbox, steer, tools, turn};
+use angel_plug::app::AppWorld;
+use app::control::realm::GameHost;
 use app::{bootstrap, control};
 #[allow(unused_imports)]
 use drive::{comp_mode, competition, conductor, goal, habits, loop_ctl, loop_dialog, reinforce};
@@ -39,8 +41,6 @@ use knowledge::{atlas, caddy, cut, memory, session};
 #[allow(unused_imports)]
 use platform::{overwatch, pty, runtime, runtime_paths, workspace_store, yolo};
 use stage::raytrace;
-use app::control::realm::GameHost;
-use angel_plug::app::AppWorld;
 #[allow(unused_imports)]
 use ui::{
     agent_panel, draw, frame_timing, glyphs, hud, input, media, mouse, panels, scryglass, surfaces,
@@ -294,8 +294,7 @@ fn sync_game_keyboard(app: &App, active: &mut bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Drive the TUI until quit. Returns the staged phoenix exec (new binary +
-/// session id) when `/self reborn` ended the loop, `None` on a normal quit.
+/// Drive the TUI until quit. Only a checkpointed restart returns a handoff.
 /// `terminal` is the terminal or the GPU window (`ui::glass`); the caller
 /// starts the sole input reader before app initialization so typed-ahead
 /// bursts are queued in order.
@@ -307,7 +306,7 @@ fn run<B>(
     workspace: PathBuf,
     bag: Bag,
     binding: crate::app::launch::BoundRoute,
-) -> std::io::Result<Option<(std::path::PathBuf, String)>>
+) -> std::io::Result<Option<drive::reborn::Restart>>
 where
     B: ratatui::backend::Backend<Error = std::io::Error>,
 {
@@ -317,6 +316,8 @@ where
     // Bag::standard() assembles the configured clubs and falls back to the
     // practice swing if none are up. Tab switches agents.
     let mut app = App::new_selected_in_workspace(bag, viewer, workspace);
+    app.reborn = drive::reborn::Reborn::interactive();
+    let initial_route = binding.route.clone();
     if launch.driver.is_some() || launch.effort.is_some() {
         app.launch_route = Some(binding.clone());
     }
@@ -495,8 +496,10 @@ where
                     }
                     terminal.draw(|frame| {
                         let ui_broker = std::sync::Arc::clone(&app.ui_broker);
-                        let prepared =
-                            crate::ui::ui_inspect::prepare_next_capture(&mut app, ui_broker.as_ref());
+                        let prepared = crate::ui::ui_inspect::prepare_next_capture(
+                            &mut app,
+                            ui_broker.as_ref(),
+                        );
                         ui(frame, &mut app);
                         if let Some(prepared) = prepared {
                             crate::ui::ui_inspect::capture_after_draw(
@@ -547,10 +550,28 @@ where
     app.flush_pending_atlas_harvest();
     finish_exit_results(loop_result, flush_session_for_exit(&app.session))?;
     eprintln!("RUN: loop exited cleanly (should_quit={})", app.should_quit);
-    Ok(app
-        .reborn_exec
-        .take()
-        .map(|exe| (exe, app.session.id.clone())))
+    Ok(app.reborn_exec.take().map(|exe| {
+        // Retain explicit route pins only if still selected. Never replay the
+        // original prompt, draft, goal or autonomous launch arguments.
+        let mut selectors = Vec::new();
+        if app.bag.in_hand_route_identity() == initial_route {
+            for (flag, value) in [
+                ("--driver", launch.driver),
+                ("--model", launch.model),
+                ("--effort", launch.effort),
+            ] {
+                if let Some(value) = value {
+                    selectors.extend([flag.to_owned(), value]);
+                }
+            }
+        }
+        drive::reborn::Restart {
+            exe,
+            session: app.session.id.clone(),
+            workspace: app.tools.current_workspace().to_owned(),
+            selectors,
+        }
+    }))
 }
 
 #[cfg(test)]
@@ -1060,7 +1081,10 @@ fn main() -> std::io::Result<()> {
         eprintln!("[angel] {}", yolo::status_text());
     }
     if harness::env_flag("ANGEL_DAYBREAK", false)
-        && !matches!(raw_args.first().map(String::as_str), Some("--build-info" | "--jev-json"))
+        && !matches!(
+            raw_args.first().map(String::as_str),
+            Some("--build-info" | "--jev-json")
+        )
     {
         eprintln!("[angel] daybreak blue enabled (ANGEL_DAYBREAK=1)");
     }
@@ -1213,7 +1237,11 @@ fn main() -> std::io::Result<()> {
             if path == "-" {
                 print!("{text}");
             } else {
-                crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), text.as_bytes()).map_err(std::io::Error::other)?;
+                crate::platform::workspace_store::write_atomic(
+                    std::path::Path::new(&path),
+                    text.as_bytes(),
+                )
+                .map_err(std::io::Error::other)?;
             }
             return Ok(());
         }
@@ -1241,7 +1269,11 @@ fn main() -> std::io::Result<()> {
             if path == "-" {
                 print!("{text}");
             } else {
-                crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), text.as_bytes()).map_err(std::io::Error::other)?;
+                crate::platform::workspace_store::write_atomic(
+                    std::path::Path::new(&path),
+                    text.as_bytes(),
+                )
+                .map_err(std::io::Error::other)?;
             }
             return Ok(());
         }
@@ -1265,7 +1297,11 @@ fn main() -> std::io::Result<()> {
             if path == "-" {
                 print!("{text}");
             } else {
-                crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), text.as_bytes()).map_err(std::io::Error::other)?;
+                crate::platform::workspace_store::write_atomic(
+                    std::path::Path::new(&path),
+                    text.as_bytes(),
+                )
+                .map_err(std::io::Error::other)?;
             }
             return Ok(());
         }
@@ -1315,7 +1351,11 @@ fn main() -> std::io::Result<()> {
                 {
                     std::fs::create_dir_all(parent)?;
                 }
-                crate::platform::workspace_store::write_atomic(&path, format!("{json}\n").as_bytes()).map_err(std::io::Error::other)?;
+                crate::platform::workspace_store::write_atomic(
+                    &path,
+                    format!("{json}\n").as_bytes(),
+                )
+                .map_err(std::io::Error::other)?;
             }
             return Ok(());
         }
@@ -1612,60 +1652,58 @@ fn main() -> std::io::Result<()> {
                 "identity_prewarm_ms",
                 process_started.elapsed().as_millis(),
             );
-            let custom_system_prompt = match (&task_args.system_prompt, &task_args.system_prompt_file)
-            {
-                (Some(text), _) => Some(text.clone()),
-                (_, Some(path)) => match std::fs::read_to_string(path) {
-                    Ok(text) if !text.trim().is_empty() => Some(text),
-                    Ok(_) => {
-                        let message = format!(
-                            "--system-prompt-file {} is empty",
-                            path.display()
-                        );
-                        if task_args.json {
-                            let envelope = harness::TaskJsonEnvelope::from_startup_failure(
-                                &task_args,
-                                workspace,
-                                startup_started.elapsed().as_millis(),
-                                harness::TaskStartupStopReason::InvalidArguments,
-                                message,
-                            );
-                            println!(
-                                "{}",
-                                serde_json::to_string(&envelope)
-                                    .expect("task result envelope must serialize")
-                            );
-                        } else {
-                            eprintln!("angel --task: {message}");
+            let custom_system_prompt =
+                match (&task_args.system_prompt, &task_args.system_prompt_file) {
+                    (Some(text), _) => Some(text.clone()),
+                    (_, Some(path)) => match std::fs::read_to_string(path) {
+                        Ok(text) if !text.trim().is_empty() => Some(text),
+                        Ok(_) => {
+                            let message =
+                                format!("--system-prompt-file {} is empty", path.display());
+                            if task_args.json {
+                                let envelope = harness::TaskJsonEnvelope::from_startup_failure(
+                                    &task_args,
+                                    workspace,
+                                    startup_started.elapsed().as_millis(),
+                                    harness::TaskStartupStopReason::InvalidArguments,
+                                    message,
+                                );
+                                println!(
+                                    "{}",
+                                    serde_json::to_string(&envelope)
+                                        .expect("task result envelope must serialize")
+                                );
+                            } else {
+                                eprintln!("angel --task: {message}");
+                            }
+                            std::process::exit(2);
                         }
-                        std::process::exit(2);
-                    }
-                    Err(error) => {
-                        let message = format!(
-                            "cannot read --system-prompt-file {}: {error}",
-                            path.display()
-                        );
-                        if task_args.json {
-                            let envelope = harness::TaskJsonEnvelope::from_startup_failure(
-                                &task_args,
-                                workspace,
-                                startup_started.elapsed().as_millis(),
-                                harness::TaskStartupStopReason::InvalidArguments,
-                                message,
+                        Err(error) => {
+                            let message = format!(
+                                "cannot read --system-prompt-file {}: {error}",
+                                path.display()
                             );
-                            println!(
-                                "{}",
-                                serde_json::to_string(&envelope)
-                                    .expect("task result envelope must serialize")
-                            );
-                        } else {
-                            eprintln!("angel --task: {message}");
+                            if task_args.json {
+                                let envelope = harness::TaskJsonEnvelope::from_startup_failure(
+                                    &task_args,
+                                    workspace,
+                                    startup_started.elapsed().as_millis(),
+                                    harness::TaskStartupStopReason::InvalidArguments,
+                                    message,
+                                );
+                                println!(
+                                    "{}",
+                                    serde_json::to_string(&envelope)
+                                        .expect("task result envelope must serialize")
+                                );
+                            } else {
+                                eprintln!("angel --task: {message}");
+                            }
+                            std::process::exit(2);
                         }
-                        std::process::exit(2);
-                    }
-                },
-                (None, None) => None,
-            };
+                    },
+                    (None, None) => None,
+                };
             let project_doc_started = std::time::Instant::now();
             let skills = if custom_system_prompt.is_some() {
                 Vec::new()
@@ -1923,15 +1961,22 @@ fn main() -> std::io::Result<()> {
                            answer: String| {
                     let _ = atlas.enqueue_harvest(&query, &answer, &[], &[]);
                 };
-                let (spawned, query, text) =
-                    (Arc::clone(&atlas), atlas_query.clone(), answer.answer.clone());
+                let (spawned, query, text) = (
+                    Arc::clone(&atlas),
+                    atlas_query.clone(),
+                    answer.answer.clone(),
+                );
                 match std::thread::Builder::new()
                     .name("angel-atlas-harvest".into())
                     .spawn(move || job(spawned, query, text))
                 {
                     Ok(worker) => Some(worker),
                     Err(_) => {
-                        job(Arc::clone(&atlas), atlas_query.clone(), answer.answer.clone());
+                        job(
+                            Arc::clone(&atlas),
+                            atlas_query.clone(),
+                            answer.answer.clone(),
+                        );
                         None
                     }
                 }
@@ -2140,7 +2185,8 @@ fn run_glass(
         // The window is up and drawn: the launcher waiting on it (bin/angelX)
         // leaves it be instead of running the cockpit in the terminal.
         if let Some(path) = std::env::var_os("ANGEL_GLASS_READY") {
-            let _ = crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), b"");
+            let _ =
+                crate::platform::workspace_store::write_atomic(std::path::Path::new(&path), b"");
         }
         cockpit_on_host(host, launch, workspace)
     })
@@ -2163,7 +2209,7 @@ fn cockpit_on_host(
     host: angel_glass::Host,
     launch: interactive_launch::InteractiveLaunch,
     workspace: PathBuf,
-) -> std::io::Result<Option<(std::path::PathBuf, String)>> {
+) -> std::io::Result<Option<drive::reborn::Restart>> {
     crate::ui::glass::install(host.clone());
     // The Orrery floats over the terminal on its own thread when the
     // launch asked for it; the cockpit's loop never draws it.
@@ -2192,18 +2238,26 @@ fn cockpit_on_host(
     }
 }
 
-/// The phoenix step: `/self reborn` staged a freshly-built binary — replace
+/// The phoenix step: an update staged a verified binary — replace
 /// this process with the new self, resuming the same session. Must happen
 /// after terminal teardown; the new process sets the terminal up again.
-pub(crate) fn phoenix(result: std::io::Result<Option<(std::path::PathBuf, String)>>) -> std::io::Result<()> {
+pub(crate) fn phoenix(
+    result: std::io::Result<Option<drive::reborn::Restart>>,
+) -> std::io::Result<()> {
     match result {
-        Ok(Some((exe, session_id))) => {
-            eprintln!("PHOENIX: exec {} --resume {session_id}", exe.display());
+        Ok(Some(restart)) => {
+            eprintln!(
+                "PHOENIX: exec {} --resume {}",
+                restart.exe.display(),
+                restart.session
+            );
             use std::os::unix::process::CommandExt;
-            let err = std::process::Command::new(&exe)
-                .arg("--resume")
-                .arg(&session_id)
-                .exec();
+            let mut command = restart.command();
+            // exec skips the atexit handlers installed at startup.
+            tools::proc::stop_all_owned();
+            #[cfg(target_os = "linux")]
+            sandbox::process_owner::cleanup();
+            let err = command.exec();
             // exec only returns on failure.
             eprintln!("PHOENIX: exec failed: {err}");
             Err(err)
