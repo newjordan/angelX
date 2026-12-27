@@ -4,7 +4,10 @@ fn spawn_default_is_unbounded_and_explicit_seconds_are_exact() {
     let _guard = crate::tests::env_lock();
     let _unset = crate::tests::TestEnvGuard::unset("ANGEL_SPAWN_TIMEOUT");
     let default = configured_formation_timeout(&serde_json::json!({}));
-    assert!(default.is_zero(), "no clock cancels a seat unless one is set");
+    assert!(
+        default.is_zero(),
+        "no clock cancels a seat unless one is set"
+    );
     let _cap = crate::tests::TestEnvGuard::set("ANGEL_SPAWN_TIMEOUT", "7200");
     assert_eq!(
         configured_formation_timeout(&serde_json::json!({})).as_secs(),
@@ -15,6 +18,96 @@ fn spawn_default_is_unbounded_and_explicit_seconds_are_exact() {
         1
     );
     assert!(configured_formation_timeout(&serde_json::json!({"timeout_secs": 0})).is_zero());
+}
+
+#[test]
+fn seat_clock_waits_for_first_response_then_tracks_silence() {
+    let started = Instant::now() - Duration::from_secs(300);
+    let limit = Duration::from_secs(100);
+
+    // No first response: the seat gets `limit` from spawn, and a cut
+    // reports that failure with nothing to salvage.
+    let mut silent = SeatProgress::default();
+    assert_eq!(silent.expires_at(started, limit), started + limit);
+    assert!(silent.salvage_answer(started, limit).is_none());
+    assert!(
+        silent
+            .cut_reason(started, limit, "self")
+            .contains("no first response"),
+        "unresponsive seat must not read as salvaged work"
+    );
+
+    // Progress after the first response resets the silence clock: a seat
+    // first heard from 290s ago but active 10s ago is not yet expired.
+    let mut active = SeatProgress::default();
+    active.observe(TurnEvent::Token("working".to_string()));
+    active.first_response = Some(started + Duration::from_secs(10));
+    active.last_progress = Some(Instant::now() - Duration::from_secs(10));
+    assert!(
+        active.expires_at(started, limit) > Instant::now(),
+        "recent progress must extend the seat past first-response + limit"
+    );
+    assert!(
+        active
+            .cut_lead(started, limit)
+            .is_some_and(|lead| lead.contains("made no progress")),
+        "a silence cut must say so"
+    );
+}
+
+#[test]
+fn seat_clock_hard_cap_bounds_a_seat_that_keeps_making_progress() {
+    let limit = Duration::from_secs(100);
+    let first = Instant::now() - Duration::from_secs(1_000);
+    let started = first - Duration::from_secs(5);
+    let mut seat = SeatProgress::default();
+    seat.observe(TurnEvent::Token("still going".to_string()));
+    seat.first_response = Some(first);
+    seat.last_progress = Some(Instant::now());
+    assert_eq!(
+        seat.expires_at(started, limit),
+        first + limit * SEAT_TIMEOUT_HARD_MULTIPLIER,
+        "progress may reset silence but never the hard cap"
+    );
+    assert!(
+        seat.cut_lead(started, limit)
+            .is_some_and(|lead| lead.contains("hard cap")),
+        "a hard-cap cut must say so"
+    );
+}
+
+#[test]
+fn cut_seat_salvages_its_notes_and_tool_trail_as_an_answer() {
+    let started = Instant::now();
+    let limit = Duration::from_secs(100);
+    let mut seat = SeatProgress::default();
+    seat.observe(TurnEvent::Token(
+        "found the stale route in transport".to_string(),
+    ));
+    seat.observe(TurnEvent::ToolCall {
+        id: ToolEventId("t1".to_string()),
+        name: "shell".to_string(),
+        args_summary: "rg route src".to_string(),
+    });
+    let salvage = seat
+        .salvage_answer(started, limit)
+        .expect("seat with notes and tool work must salvage");
+    assert!(salvage.contains("no final answer"), "{salvage}");
+    assert!(
+        salvage.contains("found the stale route in transport"),
+        "{salvage}"
+    );
+    assert!(salvage.contains("shell(rg route src)"), "{salvage}");
+
+    // A seat that only streamed a token and did no tool work still lands
+    // its notes; a seat with neither notes nor tools does not.
+    let mut notes_only = SeatProgress::default();
+    notes_only.observe(TurnEvent::Token("reading the finish kernel".to_string()));
+    assert!(notes_only.salvage_answer(started, limit).is_some());
+    let mut empty = SeatProgress::default();
+    empty.first_response = Some(started);
+    empty.last_progress = Some(started);
+    assert!(empty.salvage_answer(started, limit).is_none());
 }
 
 struct ParentCancelSeat {
@@ -58,10 +151,8 @@ impl crate::agent::club::Club for ParentCancelSeat {
 #[test]
 fn parent_turn_cancellation_stops_formation_collector_and_cancels_seat() {
     let _guard = crate::tests::env_lock();
-    let workspace = std::env::temp_dir().join(format!(
-        "angel_spawn_parent_cancel_{}",
-        std::process::id()
-    ));
+    let workspace =
+        std::env::temp_dir().join(format!("angel_spawn_parent_cancel_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).unwrap();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
@@ -91,20 +182,26 @@ fn parent_turn_cancellation_stops_formation_collector_and_cancels_seat() {
         let _ = result_tx.send(result);
     });
 
-    let started = started_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+    let started = started_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .is_ok();
     cancel.store(true, std::sync::atomic::Ordering::Release);
     let observed = match observed_rx.recv_timeout(std::time::Duration::from_secs(2)) {
         Ok(observed) => Some(observed),
         Err(_) => {
             release.store(true, std::sync::atomic::Ordering::Release);
-            observed_rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+            observed_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .ok()
         }
     };
     let result = match result_rx.recv_timeout(std::time::Duration::from_secs(2)) {
         Ok(result) => Some(result),
         Err(_) => {
             release.store(true, std::sync::atomic::Ordering::Release);
-            result_rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+            result_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .ok()
         }
     };
     let worker_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);

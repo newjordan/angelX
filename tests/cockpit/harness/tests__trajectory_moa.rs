@@ -1421,19 +1421,16 @@ fn timed_out_spawn_seat_reports_its_work_instead_of_an_empty_error() {
         exited: Arc::clone(&exited),
     });
     let tool = SpawnTool::new(std::env::temp_dir(), Some(club), Vec::new());
-    let error = tool
+    let digest = tool
         .run_moa_for_test(&["dig".to_string()], Duration::from_millis(150))
-        .unwrap_err();
+        .unwrap();
     release.store(true, Ordering::Release);
+    assert!(digest.contains("still working"), "{digest}");
     assert!(
-        error.contains("formation timed out with no answers"),
-        "{error}"
+        digest.contains("partial work below, no final answer"),
+        "{digest}"
     );
-    assert!(error.contains("still working"), "{error}");
-    assert!(
-        error.contains("partial notes: reading the finish kernel"),
-        "{error}"
-    );
+    assert!(digest.contains("reading the finish kernel"), "{digest}");
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while !exited.load(Ordering::Acquire) {
