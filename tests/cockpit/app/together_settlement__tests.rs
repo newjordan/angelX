@@ -49,6 +49,7 @@ pub(super) fn state(id: &str, iterations: &[usize]) -> LoopState {
             novel_outcome_actions: 0,
             verified_outcome_actions: 0,
             workspace_changed: true,
+            candidate_code_changed: true,
             evidence_review: false,
             stale_count: 0,
             ts_ms: 0,
@@ -486,7 +487,8 @@ fn settlement_entry_requires_a_real_loop_association_even_before_work() {
             .contains("PLAYER HALL")
     );
     assert_eq!(
-        app.realm.dungeon
+        app.realm
+            .dungeon
             .shooter
             .as_ref()
             .unwrap()
@@ -640,7 +642,8 @@ fn settlement_failed_refresh_cannot_admit_a_cached_site_through_noop_sync() {
     assert!(app.realm.world.settlement_site().is_err());
     app.dungeon_command(Some("start"));
     assert!(
-        app.realm.dungeon
+        app.realm
+            .dungeon
             .shooter
             .as_ref()
             .unwrap()
@@ -658,7 +661,8 @@ fn settlement_failed_refresh_cannot_admit_a_cached_site_through_noop_sync() {
             .contains("PLAYER HALL")
     );
     assert_eq!(
-        app.realm.dungeon
+        app.realm
+            .dungeon
             .shooter
             .as_ref()
             .unwrap()

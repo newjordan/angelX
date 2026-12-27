@@ -373,3 +373,77 @@ fn labyrinth_map_hunt_and_context_surface_recorded_measurements_cleanly() {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn builder_solving_rhythm_cycles_three_phases_and_rotates_four_breakout_stages() {
+    // Cycle 1: Opening Anchor -> Build & Compound -> Verify, Ship & Graduate.
+    let s1 = render_builder_solving_rhythm(BuilderRhythmState {
+        iteration: 0,
+        pivot: 2,
+        tunnel_warn: 4,
+        hold_warn: 2,
+        ..Default::default()
+    });
+    assert!(
+        s1.contains("Cycle #1 · Phase 1/3: BIG_LEAP / ARCHITECTURE · step 1/6"),
+        "{s1}"
+    );
+    assert!(s1.contains("Opening Anchor"), "{s1}");
+    assert!(!s1.contains("breakout"), "{s1}");
+
+    let s2 = render_builder_solving_rhythm(BuilderRhythmState {
+        iteration: 2,
+        pivot: 2,
+        ..Default::default()
+    });
+    assert!(
+        s2.contains("Cycle #1 · Phase 2/3: BUILD & COMPOUND · step 3/6"),
+        "{s2}"
+    );
+
+    let s3 = render_builder_solving_rhythm(BuilderRhythmState {
+        iteration: 4,
+        pivot: 2,
+        ..Default::default()
+    });
+    assert!(
+        s3.contains("Cycle #1 · Phase 3/3: VERIFY, SHIP & GRADUATE · step 5/6"),
+        "{s3}"
+    );
+    assert!(s3.contains("GRADUATE"), "{s3}");
+
+    // Cycle 2 rolls cleanly into Cycle Structural Reset instead of repeating Opening Anchor.
+    let c2 = render_builder_solving_rhythm(BuilderRhythmState {
+        iteration: 6,
+        pivot: 2,
+        ..Default::default()
+    });
+    assert!(
+        c2.contains("Cycle #2 · Phase 1/3: BIG_LEAP / ARCHITECTURE · step 1/6"),
+        "{c2}"
+    );
+    assert!(c2.contains("Cycle Structural Reset"), "{c2}");
+
+    // Breakout rotates deterministically across all 4 structural stages on stall/tunnel/hold.
+    let stages: Vec<String> = (1..=4)
+        .map(|k| {
+            render_builder_solving_rhythm(BuilderRhythmState {
+                iteration: 12,
+                stall_pivots: k,
+                pivot: 2,
+                tunnel_warn: 4,
+                hold_warn: 2,
+                ..Default::default()
+            })
+        })
+        .collect();
+    assert!(stages[0].contains("stage 1/4") && stages[0].contains("DECOMPOSE & GAP AUDIT"));
+    assert!(stages[1].contains("stage 2/4") && stages[1].contains("CLEAN-SLATE REDESIGN"));
+    assert!(stages[2].contains("stage 3/4") && stages[2].contains("CORE SUBSYSTEM UPGRADE"));
+    assert!(stages[3].contains("stage 4/4") && stages[3].contains("INTEGRATE, SHIP & GRADUATE"));
+    assert!(
+        stages
+            .iter()
+            .all(|s| s.contains("Clean-slate structural breakout"))
+    );
+}

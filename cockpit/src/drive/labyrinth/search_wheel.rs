@@ -531,36 +531,34 @@ pub(crate) fn decide_wheel(
     let start_stance = query.start_stance.unwrap_or(1).clamp(1, 3);
     let mut early_plateau_promoted = false;
 
-    let (stance, secs_to_next) = if start_stance >= 3
-        || pos_secs >= cfg.s2_end_secs
-        || is_final_budget_endgame
-    {
-        (
-            WheelStance::SoloReplayFinisher,
-            (cfg.cycle_secs - pos_secs).max(0.0),
-        )
-    } else {
-        let time_s2 = pos_secs >= cfg.s1_end_secs;
-        let budget_s2 = is_single_cycle_run && left_pct.is_some_and(|p| p <= cfg.s2_left_pct);
-        let plateau_s2 = has_best
-            && cycle_idx == 0
-            && !time_s2
-            && !budget_s2
-            && start_stance < 2
-            && plateau_early_s2(valid, lagging, direction, pos_secs, left_pct, cfg);
-        if start_stance >= 2 || time_s2 || budget_s2 || plateau_s2 {
-            early_plateau_promoted = plateau_s2;
+    let (stance, secs_to_next) =
+        if start_stance >= 3 || pos_secs >= cfg.s2_end_secs || is_final_budget_endgame {
             (
-                WheelStance::ParetoCompounder,
-                (cfg.s2_end_secs - pos_secs).max(0.0),
+                WheelStance::SoloReplayFinisher,
+                (cfg.cycle_secs - pos_secs).max(0.0),
             )
         } else {
-            (
-                WheelStance::BigLeapArchitect,
-                (cfg.s1_end_secs - pos_secs).max(0.0),
-            )
-        }
-    };
+            let time_s2 = pos_secs >= cfg.s1_end_secs;
+            let budget_s2 = is_single_cycle_run && left_pct.is_some_and(|p| p <= cfg.s2_left_pct);
+            let plateau_s2 = has_best
+                && cycle_idx == 0
+                && !time_s2
+                && !budget_s2
+                && start_stance < 2
+                && plateau_early_s2(valid, lagging, direction, pos_secs, left_pct, cfg);
+            if start_stance >= 2 || time_s2 || budget_s2 || plateau_s2 {
+                early_plateau_promoted = plateau_s2;
+                (
+                    WheelStance::ParetoCompounder,
+                    (cfg.s2_end_secs - pos_secs).max(0.0),
+                )
+            } else {
+                (
+                    WheelStance::BigLeapArchitect,
+                    (cfg.s1_end_secs - pos_secs).max(0.0),
+                )
+            }
+        };
 
     WheelDecision {
         cycle: cycle_idx + 1,
@@ -1058,8 +1056,10 @@ pub(crate) fn parse_score_and_components(excerpt: &str) -> (Option<f64>, BTreeMa
             if !val.is_finite() {
                 continue;
             }
-            if matches!(key.as_str(), "score" | "final_score" | "composite" | "metric")
-                || (best_score.is_none() && lower.starts_with("score"))
+            if matches!(
+                key.as_str(),
+                "score" | "final_score" | "composite" | "metric"
+            ) || (best_score.is_none() && lower.starts_with("score"))
             {
                 best_score = Some(val);
             } else if !is_metadata_numeric_key(&key)
@@ -1089,6 +1089,141 @@ pub(crate) fn parse_score_and_components(excerpt: &str) -> (Option<f64>, BTreeMa
     }
 
     (best_score, components)
+}
+
+/// Three-phase repeating solving rhythm distilled from OpenRSI for ordinary
+/// (non-podrace) autonomous builder loops — zero model switches and zero extra
+/// spend, purely pacing each 6-iteration cycle through macro leap -> compound
+/// -> live verify & graduate so runs never fossilize in micro-tweak tunnels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuilderPhase {
+    BigLeapArchitect = 1,
+    BuildAndCompound = 2,
+    VerifyShipGraduate = 3,
+}
+
+impl BuilderPhase {
+    pub(crate) fn for_iteration(iteration: usize) -> (usize, usize, Self) {
+        const CYCLE_LEN: usize = 6;
+        let cycle = (iteration / CYCLE_LEN) + 1;
+        let pos = (iteration % CYCLE_LEN) + 1;
+        let phase = match pos {
+            1 | 2 => Self::BigLeapArchitect,
+            3 | 4 => Self::BuildAndCompound,
+            _ => Self::VerifyShipGraduate,
+        };
+        (cycle, pos, phase)
+    }
+
+    pub(crate) fn num(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::BigLeapArchitect => "BIG_LEAP / ARCHITECTURE",
+            Self::BuildAndCompound => "BUILD & COMPOUND",
+            Self::VerifyShipGraduate => "VERIFY, SHIP & GRADUATE",
+        }
+    }
+}
+
+/// Deterministic input to [`render_builder_solving_rhythm`] — pure local loop
+/// counters, never triggers model or budget escalation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BuilderRhythmState {
+    /// 0-based count of completed iterations (`next_iteration = iteration + 1`).
+    pub(crate) iteration: usize,
+    pub(crate) stale_count: usize,
+    pub(crate) pivot: usize,
+    pub(crate) stall_pivots: usize,
+    pub(crate) tunnel_streak: usize,
+    pub(crate) hold_streak: usize,
+    pub(crate) tunnel_warn: usize,
+    pub(crate) hold_warn: usize,
+}
+
+impl BuilderRhythmState {
+    pub(crate) fn breakout_stage(self) -> Option<u8> {
+        let triggered = (self.pivot > 0 && self.stale_count >= self.pivot)
+            || self.stall_pivots > 0
+            || (self.tunnel_warn > 0 && self.tunnel_streak >= self.tunnel_warn)
+            || (self.hold_warn > 0 && self.hold_streak >= self.hold_warn);
+        if !triggered {
+            return None;
+        }
+        let step = self
+            .stall_pivots
+            .saturating_add(self.tunnel_streak)
+            .saturating_add(self.hold_streak)
+            .saturating_add(self.stale_count);
+        Some(((step.saturating_sub(1)) % 4 + 1) as u8)
+    }
+
+    pub(crate) fn clean_slate_breakout(self) -> bool {
+        self.stall_pivots > 0
+            || (self.tunnel_warn > 0 && self.tunnel_streak >= self.tunnel_warn)
+            || (self.hold_warn > 0 && self.hold_streak >= self.hold_warn)
+    }
+}
+
+/// Four-stage rotating structural breakout directive for non-podrace loops
+/// (OpenRSI `breakout.decompose -> breakout.repr -> breakout.core -> breakout.tradeoff`).
+pub(crate) fn builder_breakout_directive(stage: u8, cycle: usize, clean_slate: bool) -> String {
+    let slot = ((stage.saturating_sub(1)) % 4) + 1;
+    let label = if clean_slate {
+        "Clean-slate structural breakout"
+    } else {
+        "Structural breakout"
+    };
+    let focus = match slot {
+        1 => {
+            "DECOMPOSE & GAP AUDIT: Compare the real shipped target against the ORIGINAL operator goal, list which major deliverables are still UNSTARTED, treat prior 'too hard' or 'blocked' prose notes as untested hypotheses, and attack the single biggest unstarted gap directly."
+        }
+        2 => {
+            "CLEAN-SLATE REDESIGN: Do NOT start by following the previous iteration's STATE.md/CHECKPOINT.md micro-next-step. Re-read the original operator goal and live target source fresh, drop all self-imposed out-of-spec prerequisites, and execute a clean structural redesign or jump directly to the next unstarted milestone."
+        }
+        3 => {
+            "CORE SUBSYSTEM UPGRADE: Build or replace the next major core module/feature from first principles instead of patching micro-edges around an existing detail; verify it end-to-end in the live target."
+        }
+        _ => {
+            "INTEGRATE, SHIP & GRADUATE: Merge any working unshipped modules into the live target, discard dead HOLD/scratch drafts, run real end-to-end verification, and graduate the milestone so the next cycle opens fresh."
+        }
+    };
+    format!("{label} (stage {slot}/4 · Cycle #{cycle}): {focus}")
+}
+
+/// Render the compact OpenRSI-derived solving rhythm for ordinary (non-podrace,
+/// non-deli) autonomous loops. Pure prompt pacing: zero model switches and zero
+/// extra API calls.
+pub(crate) fn render_builder_solving_rhythm(state: BuilderRhythmState) -> String {
+    let (cycle, pos, phase) = BuilderPhase::for_iteration(state.iteration);
+    let charter = match phase {
+        BuilderPhase::BigLeapArchitect if cycle == 1 => {
+            "Opening Anchor: audit the real target codebase, spec, and executable checks first without self-imposed out-of-spec restrictions; choose a high-ceiling architecture and land a working real-target baseline promptly instead of scratch prose."
+        }
+        BuilderPhase::BigLeapArchitect => {
+            "Cycle Structural Reset: step back from the prior cycle's local optimum and narrow handoff next-steps; check which major operator deliverables remain UNSTARTED and land the next macro milestone or structural upgrade directly in target source."
+        }
+        BuilderPhase::BuildAndCompound => {
+            "Build Forward & Compound: stack concrete modular upgrades directly onto the working target state, cap exploratory non-shipping side-branches at 1–2 iterations before integrating or discarding cleanly, and verify empirically in the real target."
+        }
+        BuilderPhase::VerifyShipGraduate => {
+            "Verify, Ship & Graduate: run end-to-end live verification in the real target (build/test/render/runtime — never offline HOLD), audit the whole deliverable against the ORIGINAL operator goal, GRADUATE what works at the macro level, and name the NEXT UNSTARTED MACRO MILESTONE for the next cycle."
+        }
+    };
+    let mut out = format!(
+        "## Solving Rhythm (Cycle #{cycle} · Phase {}/3: {} · step {pos}/6)\n- {charter}",
+        phase.num(),
+        phase.name(),
+    );
+    if let Some(stage) = state.breakout_stage() {
+        out.push_str(&format!(
+            "\n- {}",
+            builder_breakout_directive(stage, cycle, state.clean_slate_breakout())
+        ));
+    }
+    out
 }
 
 /// Render a live Search-Wheel strategy directive for podrace / competition prompts.

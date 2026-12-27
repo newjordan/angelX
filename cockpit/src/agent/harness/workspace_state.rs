@@ -603,10 +603,7 @@ pub(crate) fn non_git_workspace_fingerprint(root: &Path) -> Option<u64> {
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let mut children: Vec<PathBuf> = read_dir
-            .flatten()
-            .map(|entry| entry.path())
-            .collect();
+        let mut children: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).collect();
         children.sort();
         for path in children {
             if entries.len() >= MAX_ENTRIES {
@@ -658,30 +655,269 @@ pub(crate) fn non_git_workspace_fingerprint(root: &Path) -> Option<u64> {
     Some(hasher.finish())
 }
 
-fn nested_git_workspace_fingerprint(root: &Path) -> Option<u64> {
+pub(crate) fn nested_git_repos(root: &Path) -> Vec<(String, PathBuf)> {
     if workspace_is_home(root, std::env::var_os("HOME").as_deref()) || !root.is_dir() {
-        return None;
+        return Vec::new();
     }
     const MAX_CHILD_REPOS: usize = 16;
     let Ok(read_dir) = std::fs::read_dir(root) else {
-        return None;
+        return Vec::new();
     };
     let mut children: Vec<(String, PathBuf)> = read_dir
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            if !path.is_dir() || !path.join(".git").exists() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.')
+                || matches!(
+                    name.as_str(),
+                    "node_modules" | "target" | ".venv" | "__pycache__" | ".cache" | ".lake"
+                )
+            {
                 return None;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
+            if !path.is_dir() || !has_git_marker(&path) {
+                return None;
+            }
             Some((name, path))
         })
         .collect();
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    children.truncate(MAX_CHILD_REPOS);
+    children
+}
+
+fn benchmark_editable_paths(repo: &Path) -> Option<Vec<String>> {
+    let raw = std::fs::read_to_string(repo.join("benchmark.json")).ok()?;
+    let spec: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let mut paths = Vec::new();
+    let collect = |arr: &Vec<serde_json::Value>, out: &mut Vec<String>| {
+        for item in arr {
+            let Some(p) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if p.starts_with('/') || p.split('/').any(|seg| seg == "..") {
+                continue;
+            }
+            if !out.iter().any(|existing| existing == p) {
+                out.push(p.to_string());
+            }
+        }
+    };
+    if let Some(arr) = spec.get("editablePaths").and_then(|v| v.as_array()) {
+        collect(arr, &mut paths);
+    }
+    if let Some(tracks) = spec.get("tracks").and_then(|v| v.as_array()) {
+        for track in tracks {
+            if let Some(arr) = track.get("editablePaths").and_then(|v| v.as_array()) {
+                collect(arr, &mut paths);
+            }
+        }
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
+fn looks_like_competition_repo(dir: &Path) -> bool {
+    if dir.join(".git").join("yukon-challenge.json").is_file() {
+        return true;
+    }
+    let Ok(raw) = std::fs::read_to_string(dir.join("benchmark.json")) else {
+        return false;
+    };
+    let Ok(spec) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    if spec
+        .get("editablePaths")
+        .and_then(|v| v.as_array())
+        .is_some()
+    {
+        return true;
+    }
+    spec.get("tracks")
+        .and_then(|v| v.as_array())
+        .is_some_and(|tracks| {
+            tracks.iter().any(|track| {
+                track.get("editablePaths").is_some()
+                    || track.get("scorePath").is_some()
+                    || track.get("benchmarkCommand").is_some()
+            })
+        })
+}
+
+/// Resolve the active competition repository root when either `root` itself or an
+/// immediate nested child Git repo is a Yukon/benchmark challenge repository.
+pub(crate) fn competition_repo_root(root: &Path) -> Option<PathBuf> {
+    if workspace_is_home(root, std::env::var_os("HOME").as_deref()) || !root.is_dir() {
+        return None;
+    }
+    if looks_like_competition_repo(root) {
+        return Some(root.to_path_buf());
+    }
+    nested_git_repos(root)
+        .into_iter()
+        .find_map(|(_, path)| looks_like_competition_repo(&path).then_some(path))
+}
+
+pub(crate) fn is_non_code_note_path(rel: &str) -> bool {
+    let lower = rel.replace('\\', "/").to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    if lower.split('/').any(|seg| {
+        matches!(
+            seg,
+            "memory"
+                | "docs"
+                | "doc"
+                | "notes"
+                | "reports"
+                | "logs"
+                | "roam"
+                | "evidence"
+                | "proof"
+                | "proofs"
+                | "scratch"
+                | "artifacts"
+                | "quarantine"
+                | "apprenticeship"
+                | "staging"
+        )
+    }) {
+        return true;
+    }
+    if base.starts_with("handoff")
+        || base.starts_with("readme")
+        || base.starts_with("changelog")
+        || base.starts_with("notes")
+    {
+        return true;
+    }
+    let ext = base.rsplit_once('.').map(|(_, ext)| ext);
+    if matches!(
+        ext,
+        Some("md" | "markdown" | "txt" | "log" | "out" | "err" | "rst")
+    ) {
+        return true;
+    }
+    matches!(ext, Some("json" | "csv"))
+        && (base.starts_with("state")
+            || base.starts_with("checkpoint")
+            || base.starts_with("runboard")
+            || base.starts_with("review")
+            || base.starts_with("progress")
+            || base.starts_with("ground_truth")
+            || base.starts_with("loop"))
+}
+
+/// Resolve the target Git repo for candidate-source fingerprinting, including
+/// multi-repo parent directories when the active loop task explicitly names a
+/// single child repository (e.g. `work only in arch-lab`).
+pub(crate) fn candidate_source_fingerprint_for_task(root: &Path, task: &str) -> Option<u64> {
+    if let Some(fp) = candidate_source_fingerprint(root) {
+        return Some(fp);
+    }
+    if task.trim().is_empty() || workspace_is_home(root, std::env::var_os("HOME").as_deref()) {
+        return None;
+    }
+    let tokens: std::collections::HashSet<&str> = task
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
+        .filter(|tok| tok.len() >= 3)
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut matched: Vec<(String, PathBuf)> = nested_git_repos(root)
+        .into_iter()
+        .filter(|(name, _)| tokens.contains(name.as_str()))
+        .collect();
+    if matched.is_empty() {
+        return None;
+    }
+    matched.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    if matched.len() == 1 || matched[0].0.len() > matched[1].0.len() {
+        return candidate_source_fingerprint(&matched[0].1);
+    }
+    None
+}
+
+/// Fingerprint only actual candidate/source edits inside the target Git or
+/// competition repository (respecting `benchmark.json`'s `editablePaths` when
+/// present and excluding markdown/notes/memory/scratch files). Returns `None`
+/// when `root` has no Git repository (caller falls back to `workspace_changed`).
+pub(crate) fn candidate_source_fingerprint(root: &Path) -> Option<u64> {
+    let repo = competition_repo_root(root)
+        .or_else(|| has_git_marker(root).then(|| root.to_path_buf()))
+        .or_else(|| {
+            let children = nested_git_repos(root);
+            (children.len() == 1).then(|| children[0].1.clone())
+        })?;
+    if !has_git_marker(&repo) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let head = git_output(&repo, &["rev-parse", "HEAD"], deadline).unwrap_or_default();
+    let editable = benchmark_editable_paths(&repo);
+    let mut status_args: Vec<String> = vec![
+        "status".into(),
+        "--porcelain=v1".into(),
+        "-z".into(),
+        "--untracked-files=all".into(),
+        "--".into(),
+    ];
+    if let Some(paths) = &editable {
+        status_args.extend(paths.iter().cloned());
+    } else {
+        status_args.extend(ACTIVE_WORKSPACE_PATHSPECS.iter().map(|s| (*s).to_string()));
+    }
+    let arg_refs: Vec<&str> = status_args.iter().map(String::as_str).collect();
+    let status = git_output(&repo, &arg_refs, deadline)?;
+
+    let mut hasher = DefaultHasher::new();
+    "angel-candidate-source-v1".hash(&mut hasher);
+    head.hash(&mut hasher);
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut iter = status.split(|b| *b == 0);
+    while let Some(rec) = iter.next() {
+        if rec.len() < 4 {
+            continue;
+        }
+        let code = String::from_utf8_lossy(&rec[..2]).into_owned();
+        let path_bytes = &rec[3..];
+        let path = String::from_utf8_lossy(path_bytes).into_owned();
+        // Renamed/copied records carry a second NUL-terminated original path.
+        if code.starts_with('R') || code.starts_with('C') {
+            let _ = iter.next();
+        }
+        if is_non_code_note_path(&path) {
+            continue;
+        }
+        entries.push((code, path));
+    }
+    entries.sort();
+    for (code, rel) in entries {
+        code.hash(&mut hasher);
+        rel.hash(&mut hasher);
+        let full = repo.join(&rel);
+        if let Ok(meta) = std::fs::symlink_metadata(&full) {
+            meta.len().hash(&mut hasher);
+            if meta.is_file() && meta.len() <= MAX_EXACT_FINGERPRINT_BYTES {
+                if let Ok(bytes) = std::fs::read(&full) {
+                    bytes.hash(&mut hasher);
+                }
+            } else if let Ok(mtime) = meta.modified()
+                && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+            {
+                dur.as_nanos().hash(&mut hasher);
+            }
+        }
+    }
+    Some(hasher.finish())
+}
+
+fn nested_git_workspace_fingerprint(root: &Path) -> Option<u64> {
+    let children = nested_git_repos(root);
     if children.is_empty() {
         return None;
     }
-    children.sort_by(|a, b| a.0.cmp(&b.0));
-    children.truncate(MAX_CHILD_REPOS);
     let mut child_hashes = Vec::new();
     for (name, path) in children {
         if let Some(fp) = workspace_fingerprint(&path) {

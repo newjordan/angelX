@@ -4,10 +4,10 @@
 //! inside the world's own modules; the world is the realm host's now, so they
 //! reach it by its public paths and stay here beside the types they need.
 
-use crate::drive::loop_ctl::{EscalationTier as StateTier, LoopState, LoopStatus as StateStatus};
 use crate::delve::world_viz::Building;
 use crate::delve::world_viz::adventure::*;
 use crate::delve::world_viz::overworld::map_enabled;
+use crate::drive::loop_ctl::{EscalationTier as StateTier, LoopState, LoopStatus as StateStatus};
 use crate::telemetry::ToolEventId;
 
 #[test]
@@ -61,6 +61,7 @@ fn loop_mirror_drains_the_event_ladder() {
         novel_outcome_actions: 0,
         verified_outcome_actions: 1,
         workspace_changed: false,
+        candidate_code_changed: false,
         evidence_review: false,
         stale_count: 0,
         ts_ms: 0,

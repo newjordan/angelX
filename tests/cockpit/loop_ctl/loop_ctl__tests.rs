@@ -138,13 +138,7 @@ fn loop_sota_prefers_in_hand_deepseek_over_openai() {
         "practice".into(),
     ];
     let avail = vec![true, true, true, true];
-    let pick = preferred_loop_sota_label(
-        "deepseek-v4-flash",
-        &labels,
-        &avail,
-        false,
-        None,
-    );
+    let pick = preferred_loop_sota_label("deepseek-v4-flash", &labels, &avail, false, None);
     assert_eq!(pick.as_deref(), Some("deepseek-v4-flash"));
 }
 
@@ -566,13 +560,21 @@ fn podrace_submission_clock_steers_a_measured_but_unsubmitted_run() {
     for i in 1..=4 {
         app.loop_harvest(format!("DIRECTION: sit {i}"));
     }
-    assert!(app.loop_submission_overdue(), "unsent winner is overdue again");
-    assert_eq!(app.loop_ctl.status, LoopStatus::Running, "podrace never stops");
-    assert!(app
-        .loop_ctl
-        .last_setback
-        .as_deref()
-        .is_some_and(|s| s.starts_with(crate::agent::harness::book::d45_iteration::SUBMIT_DUE)));
+    assert!(
+        app.loop_submission_overdue(),
+        "unsent winner is overdue again"
+    );
+    assert_eq!(
+        app.loop_ctl.status,
+        LoopStatus::Running,
+        "podrace never stops"
+    );
+    assert!(
+        app.loop_ctl
+            .last_setback
+            .as_deref()
+            .is_some_and(|s| s.starts_with(crate::agent::harness::book::d45_iteration::SUBMIT_DUE))
+    );
 
     let mut app = crate::seed_preview_app();
     app.loop_ctl = podrace();
@@ -2131,7 +2133,10 @@ fn a_resumed_loop_keeps_its_identity_and_the_conversation_it_carried() {
         );
 
         assert_eq!(app.loop_command(Some("resume".into())), "loop resumed");
-        assert_eq!(app.loop_ctl.id, "loop-resume", "a resumed loop is the same loop");
+        assert_eq!(
+            app.loop_ctl.id, "loop-resume",
+            "a resumed loop is the same loop"
+        );
         assert_eq!(app.loop_ctl.status, LoopStatus::Running);
         assert!(
             app.loop_ctl.wake_at.unwrap() <= Instant::now(),
@@ -2143,7 +2148,11 @@ fn a_resumed_loop_keeps_its_identity_and_the_conversation_it_carried() {
             ChatMsg::user("iteration two state"),
         ]);
         let next = crate::drive::loop_carry::next_conversation(Some(&app.loop_ctl.id), fresh);
-        assert_eq!(next.len(), 4, "the kept conversation, then the loop's update");
+        assert_eq!(
+            next.len(),
+            4,
+            "the kept conversation, then the loop's update"
+        );
         assert_eq!(&*next[0].content, "first system");
         assert!(next[3].content.ends_with("iteration two state"));
         crate::drive::loop_carry::clear();
@@ -2334,17 +2343,18 @@ fn each_harvest_records_the_direction_its_verdict_observes() {
 #[test]
 fn stop_and_pause_report_checkpoint_publication_failures() {
     let _lock = crate::tests::env_lock();
-    let root = std::env::temp_dir().join(format!("angel-loop-checkpoint-failure-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "angel-loop-checkpoint-failure-{}",
+        std::process::id()
+    ));
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
 
     let stop_parent = root.join("blocked-stop-parent");
     std::fs::write(&stop_parent, "not a directory").unwrap();
     let stop_file = stop_parent.join("loop.json");
-    let _stop_path = crate::tests::TestEnvGuard::set(
-        "ANGEL_LOOP_FILE",
-        stop_file.to_str().unwrap(),
-    );
+    let _stop_path =
+        crate::tests::TestEnvGuard::set("ANGEL_LOOP_FILE", stop_file.to_str().unwrap());
     let mut stop_app = crate::seed_preview_app();
     stop_app.loop_ctl = LoopState {
         status: LoopStatus::Running,
@@ -2360,10 +2370,8 @@ fn stop_and_pause_report_checkpoint_publication_failures() {
     let pause_parent = root.join("blocked-pause-parent");
     std::fs::write(&pause_parent, "not a directory").unwrap();
     let pause_file = pause_parent.join("loop.json");
-    let _pause_path = crate::tests::TestEnvGuard::set(
-        "ANGEL_LOOP_FILE",
-        pause_file.to_str().unwrap(),
-    );
+    let _pause_path =
+        crate::tests::TestEnvGuard::set("ANGEL_LOOP_FILE", pause_file.to_str().unwrap());
     let mut pause_app = crate::seed_preview_app();
     pause_app.loop_ctl = LoopState {
         status: LoopStatus::Running,
@@ -2372,7 +2380,10 @@ fn stop_and_pause_report_checkpoint_publication_failures() {
         ..Default::default()
     };
     let pause_message = pause_app.loop_command(Some("pause".into()));
-    assert!(pause_message.contains("checkpoint failed"), "{pause_message}");
+    assert!(
+        pause_message.contains("checkpoint failed"),
+        "{pause_message}"
+    );
     assert_eq!(pause_app.loop_ctl.status, LoopStatus::Paused);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -2399,7 +2410,10 @@ fn truncated_loop_checkpoint_is_an_error_not_absent() {
         !error.contains("does not belong"),
         "a parse failure must not be reported as a project mismatch: {error}"
     );
-    assert!(!path.exists(), "the corrupt file must not keep wedging the checkpoint path");
+    assert!(
+        !path.exists(),
+        "the corrupt file must not keep wedging the checkpoint path"
+    );
     assert_eq!(std::fs::read(&aside).unwrap(), truncated);
     let startup = format!("saved loop checkpoint unreadable: {error}");
     assert!(startup.contains(&aside.display().to_string()), "{startup}");
@@ -2473,10 +2487,7 @@ fn non_utf8_loop_checkpoint_is_an_error_not_absent() {
 #[test]
 fn missing_loop_checkpoint_stays_absent() {
     let _lock = crate::tests::env_lock();
-    let path = std::env::temp_dir().join(format!(
-        "angel-loop-missing-{}.json",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("angel-loop-missing-{}.json", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let _file = crate::tests::TestEnvGuard::set("ANGEL_LOOP_FILE", path.to_str().unwrap());
     assert!(
@@ -2651,4 +2662,391 @@ impl Drop for DirModeGuard {
             let _ = std::fs::set_permissions(&self.path, perms);
         }
     }
+}
+
+#[test]
+fn plain_loop_in_wrapper_workspace_keeps_explicit_mode_surfaces_nested_diff_and_fires_antispin() {
+    let _env = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-loop-nested-antispin-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let repo = root.join("bench-target");
+    let solver_dir = repo.join("solvers/gpu-track");
+    let mem_dir = solver_dir.join("memory");
+    std::fs::create_dir_all(&mem_dir).unwrap();
+    std::fs::write(
+        repo.join("benchmark.json"),
+        r#"{"name":"bench-target","tracks":[{"name":"gpu-track","editablePaths":["solvers/gpu-track"]}]}"#,
+    )
+    .unwrap();
+    std::fs::write(solver_dir.join("solver.cu"), "// baseline\n").unwrap();
+    std::fs::write(mem_dir.join("README.md"), "# notes\n").unwrap();
+
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "seed"]);
+
+    let _loop_file = crate::tests::TestEnvGuard::set(
+        "ANGEL_LOOP_FILE",
+        root.join("loop.json").to_str().unwrap(),
+    );
+    let mut app = crate::seed_preview_app();
+    app.tools = Arc::new(crate::agent::harness::ToolRegistry::with_team(
+        root.clone(),
+        Vec::new(),
+    ));
+    let msg = app.loop_start_immediate(
+        "do not let anyone beat you on the board".into(),
+        0,
+        false,
+        false,
+    );
+    assert!(
+        !app.loop_ctl.podrace,
+        "plain loop must NEVER silently switch modes based on folder or keywords: {msg}"
+    );
+    assert!(app.loop_ctl.start_rev.is_some());
+    assert!(app.loop_ctl.last_candidate_fingerprint.is_some());
+
+    // Simulate 3 iterations of pure notes/scratch churn (no solver.cu edits).
+    for i in 1..=3 {
+        std::fs::write(mem_dir.join("README.md"), format!("# notes\niter {i}\n")).unwrap();
+        std::fs::write(root.join(format!("proof_{i}.cpp")), format!("// {i}\n")).unwrap();
+        app.loop_harvest_with_tools(
+            format!("DIRECTION: offline proof {i}"),
+            ToolStripSnapshot {
+                calls: 4,
+                ..ToolStripSnapshot::default()
+            },
+        );
+    }
+
+    assert_eq!(
+        app.loop_ctl.stale_count, 3,
+        "plain loop must accrue staleness on pure notes/scratch churn"
+    );
+    let prompt = app
+        .loop_iteration_convo()
+        .into_iter()
+        .find(|m| m.role == crate::agent::club::ChatRole::User)
+        .unwrap()
+        .content
+        .to_string();
+    assert!(
+        prompt.contains("[bench-target/]"),
+        "nested repo git diff stat must be surfaced in iteration prompt:\n{prompt}"
+    );
+    assert!(
+        prompt.contains("solvers/gpu-track/memory/README.md"),
+        "nested repo dirty notes file must be visible in diff:\n{prompt}"
+    );
+    assert!(
+        prompt.contains("[LOOP ANTI-SPIN BREAKER]"),
+        "3 iterations with zero target source edits must trigger anti-spin breaker in plain /loop too:\n{prompt}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn anti_churn_breakers_scope_audit_operator_steer_and_hold_autopause() {
+    let _lock = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-loop-antichurn-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("engine.js"), "// live\n").unwrap();
+    let _loop_file = crate::tests::TestEnvGuard::set(
+        "ANGEL_LOOP_FILE",
+        root.join("loop.json").to_str().unwrap(),
+    );
+    let _mirror = crate::tests::TestEnvGuard::unset("ANGEL_LOOP_STATE_DIR");
+
+    let mut app = crate::seed_preview_app();
+    app.tools = Arc::new(crate::agent::harness::ToolRegistry::with_team(
+        root.clone(),
+        Vec::new(),
+    ));
+    app.loop_ctl = LoopState {
+        status: LoopStatus::Running,
+        task: "Build five distinct landmarks across the world".into(),
+        workspace: Some(root.clone()),
+        pivot: 2,
+        max_hold_streak: 4,
+        max_tunnel_streak: 8,
+        iteration: 14,
+        ..Default::default()
+    };
+
+    // Iteration 15 must include the mandatory scope & milestone graduation audit.
+    let review_prompt = app
+        .loop_iteration_convo()
+        .into_iter()
+        .find(|m| m.role == crate::agent::club::ChatRole::User)
+        .unwrap()
+        .content
+        .to_string();
+    assert!(
+        review_prompt.contains("[SCOPE & MILESTONE GRADUATION AUDIT]"),
+        "15-iteration review must audit scope graduation against original goal:\n{review_prompt}"
+    );
+
+    // Operator steer flagging micro-tweaks breaks momentum, arms pivot, and overrides STATE.md.
+    let mut eng = crate::agent::harness::MomentumEngine::new();
+    for _ in 0..15 {
+        let _ = eng.observe_tool(true);
+    }
+    app.loop_ctl.momentum = eng.snapshot();
+    app.loop_note_steer("stop micro-tweaking to avoid real work and move to the next milestone");
+    assert_eq!(app.loop_ctl.momentum.streak, 0);
+    assert!(app.loop_ctl.stale_count >= 2);
+    let steer_prompt = app
+        .loop_iteration_convo()
+        .into_iter()
+        .find(|m| m.role == crate::agent::club::ChatRole::User)
+        .unwrap()
+        .content
+        .to_string();
+    assert!(
+        steer_prompt
+            .contains("[OPERATOR SCOPE CORRECTION — OVERRIDES STATE.md / HANDOFF NEXT-STEPS]"),
+        "fresh avoidance steer must inject explicit override directive:\n{steer_prompt}"
+    );
+
+    // Repeated HOLD / nothing deployed iterations warn at streak 2 and auto-pause at max_hold_streak (4).
+    let tools = ToolStripSnapshot {
+        calls: 2,
+        ..ToolStripSnapshot::default()
+    };
+    for i in 1..=3 {
+        app.loop_harvest_with_tools(
+            format!(
+                "DIRECTION: refine offline draft {i}\nFINDINGS:\n- Candidate {i} remains HOLD, unpreviewed. Nothing deployed. [evidence: file:engine.js:1]"
+            ),
+            tools.clone(),
+        );
+        assert_eq!(app.loop_ctl.status, LoopStatus::Running);
+    }
+    let warn_prompt = app
+        .loop_iteration_convo()
+        .into_iter()
+        .find(|m| m.role == crate::agent::club::ChatRole::User)
+        .unwrap()
+        .content
+        .to_string();
+    assert!(
+        warn_prompt.contains("[LOOP ANTI-HIDING BREAKER — UNDEPLOYED HOLD SPIRAL]"),
+        "HOLD streak >= 2 must fire anti-hiding breaker:\n{warn_prompt}"
+    );
+
+    // 4th consecutive HOLD iteration trips auto-pause.
+    app.loop_harvest_with_tools(
+        "DIRECTION: refine offline draft 4\nFINDINGS:\n- Candidate 4 remains HOLD, unpreviewed. Nothing deployed. [evidence: file:engine.js:1]".into(),
+        tools,
+    );
+    assert_eq!(
+        app.loop_ctl.status,
+        LoopStatus::Paused,
+        "max_hold_streak must auto-pause loop instead of burning tokens forever"
+    );
+    assert!(
+        app.loop_ctl
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("4 consecutive undeployed/HOLD")
+    );
+
+    // Explicit /loop resume clears hold/tunnel streaks so the operator can continue cleanly.
+    let msg = app.loop_resume();
+    assert_eq!(msg, "loop resumed");
+    assert_eq!(app.loop_ctl.hold_streak, 0);
+    assert_eq!(app.loop_ctl.tunnel_streak, 0);
+    assert_eq!(app.loop_ctl.status, LoopStatus::Running);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn non_podrace_delivery_contract_two_iter_antispin_clean_slate_and_stall_pivot_autopause() {
+    let _lock = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-nonpodrace-overhaul-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("roam/notes")).unwrap();
+    std::fs::write(root.join("src/game.js"), "// v1\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "Test"],
+        &["add", "."],
+        &["commit", "-q", "-m", "seed"],
+    ] {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    }
+    let _loop_file = crate::tests::TestEnvGuard::set(
+        "ANGEL_LOOP_FILE",
+        root.join("loop.json").to_str().unwrap(),
+    );
+    let _mirror = crate::tests::TestEnvGuard::unset("ANGEL_LOOP_STATE_DIR");
+
+    let mut app = crate::seed_preview_app();
+    app.tools = Arc::new(crate::agent::harness::ToolRegistry::with_team(
+        root.clone(),
+        Vec::new(),
+    ));
+    app.loop_ctl = LoopState {
+        status: LoopStatus::Running,
+        task: "Build five distinct game worlds and ship them into src/game.js".into(),
+        workspace: Some(root.clone()),
+        podrace: false,
+        pivot: 2,
+        stall_stop: 2,
+        max_stall_pivots: 2,
+        last_workspace_fingerprint: crate::agent::harness::workspace_activity_fingerprint(&root),
+        last_candidate_fingerprint: crate::agent::harness::candidate_source_fingerprint(&root),
+        ..Default::default()
+    };
+
+    // Non-podrace builder prompt must include the OpenRSI solving rhythm and delivery contract.
+    let initial_prompt = app
+        .loop_iteration_convo()
+        .into_iter()
+        .find(|m| m.role == crate::agent::club::ChatRole::User)
+        .unwrap()
+        .content
+        .to_string();
+    assert!(
+        initial_prompt.contains("## Solving Rhythm (Cycle #1 · Phase 1/3: BIG_LEAP / ARCHITECTURE"),
+        "non-podrace builder loops must receive the 3-phase solving rhythm:\n{initial_prompt}"
+    );
+    assert!(
+        initial_prompt.contains("## Autonomous delivery contract"),
+        "non-podrace builder loops must receive the delivery contract:\n{initial_prompt}"
+    );
+
+    // Seed 12 prior directions so we can verify clean-slate breakout trims the trail to <=6.
+    app.loop_ctl.directions_tried = (1..=12)
+        .map(|n| format!("old micro direction number {n}"))
+        .collect();
+
+    // 3 zero-code iterations (1 allowed recon + 2 passive/scratch) -> 1st stall pivot!
+    for i in 1..=3 {
+        std::fs::write(
+            root.join(format!("roam/notes/draft_{i}.py")),
+            format!("# {i}\n"),
+        )
+        .unwrap();
+        app.loop_harvest_with_tools(
+            format!(
+                "DIRECTION: inspect layout {i}\nFINDINGS:\n- checked file line {i} [evidence: file:src/game.js:1]"
+            ),
+            ToolStripSnapshot {
+                calls: 2,
+                outcome_actions: vec![format!("mutation:write_file:result=draft{i}")],
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(app.loop_ctl.status, LoopStatus::Running);
+    assert_eq!(app.loop_ctl.stall_pivots, 1);
+    assert_eq!(
+        app.loop_ctl.stale_count, 0,
+        "fresh pivot window on same tier"
+    );
+    assert_eq!(
+        app.loop_ctl.tier,
+        EscalationTier::Local,
+        "solving rhythms must never escalate model tier or cost"
+    );
+
+    let pivot_prompt = app
+        .loop_iteration_convo()
+        .into_iter()
+        .find(|m| m.role == crate::agent::club::ChatRole::User)
+        .unwrap()
+        .content
+        .to_string();
+    assert!(
+        pivot_prompt.contains("Clean-slate structural breakout (stage 1/4"),
+        "stall pivot must activate rotating 4-stage structural breakout:\n{pivot_prompt}"
+    );
+    assert!(
+        !pivot_prompt.contains("old micro direction number 1\n"),
+        "clean-slate breakout must trim long micro-direction tails:\n{pivot_prompt}"
+    );
+    assert!(
+        pivot_prompt.contains("[LOOP ANTI-SPIN BREAKER]"),
+        "non-podrace anti-spin breaker must fire after >=2 zero-code iterations:\n{pivot_prompt}"
+    );
+    assert!(
+        pivot_prompt.contains("[LOOP STALL RECOVERY — CLEAN-SLATE RE-ANCHOR]"),
+        "non-podrace loop after stall pivot must inject clean-slate re-anchor:\n{pivot_prompt}"
+    );
+    let status = app.loop_status_text();
+    assert!(
+        status.contains("stall_pivots 1/2"),
+        "/loop status must expose active guard counters:\n{status}"
+    );
+
+    // 2 more passive zero-code iterations -> 2nd consecutive stall pivot -> auto-pause!
+    for i in 4..=5 {
+        std::fs::write(
+            root.join(format!("roam/notes/draft_{i}.py")),
+            format!("# {i}\n"),
+        )
+        .unwrap();
+        app.loop_harvest_with_tools(
+            format!(
+                "DIRECTION: inspect layout {i}\nFINDINGS:\n- checked file again {i} [evidence: file:src/game.js:1]"
+            ),
+            ToolStripSnapshot {
+                calls: 2,
+                outcome_actions: vec![format!("mutation:write_file:result=draft{i}")],
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(app.loop_ctl.stall_pivots, 2);
+    assert_eq!(
+        app.loop_ctl.status,
+        LoopStatus::Paused,
+        "non-podrace loop must auto-pause after max_stall_pivots consecutive stall cycles"
+    );
+    assert!(
+        app.loop_ctl
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("stalled across 2 consecutive pivot cycles")
+    );
+
+    // Explicit /loop resume clears stall_pivots cleanly.
+    assert_eq!(app.loop_resume(), "loop resumed");
+    assert_eq!(app.loop_ctl.stall_pivots, 0);
+    assert_eq!(app.loop_ctl.status, LoopStatus::Running);
+
+    let _ = std::fs::remove_dir_all(&root);
 }

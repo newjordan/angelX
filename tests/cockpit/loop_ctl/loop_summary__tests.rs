@@ -1,7 +1,7 @@
 use super::*;
 use crate::drive::loop_ctl;
-use angel_realm_host::together_settlement::planning::{Outcome, ResearchPassage};
 use angel_plug::feed::{LoopPhase, LoopTier};
+use angel_realm_host::together_settlement::planning::{Outcome, ResearchPassage};
 
 fn log_row(
     iteration: usize,
@@ -22,6 +22,7 @@ fn log_row(
         novel_outcome_actions: 0,
         verified_outcome_actions: 0,
         workspace_changed,
+        candidate_code_changed: workspace_changed,
         evidence_review: false,
         stale_count: 0,
         ts_ms: 0,

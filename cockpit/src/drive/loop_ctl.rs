@@ -79,9 +79,11 @@ mod recovery;
 #[path = "../../../tests/cockpit/loop_ctl/recovery_tests.rs"]
 mod recovery_tests;
 use evidence::{
-    apply_reply_with_tools, asks_wrap_up, attach_measurement_results, budget_tripped,
-    clip_diff_stat, est_tokens, observe_workspace_change, register_costly_actions,
-    register_outcome_actions, register_verified_outcome_actions, says_done, stall_limit_reached,
+    anti_churn_pause_reason, apply_reply_with_tools, asks_wrap_up, attach_measurement_results,
+    break_fake_momentum, budget_tripped, clip_diff_stat, est_tokens, observe_candidate_code_change,
+    observe_workspace_change, register_costly_actions, register_filtered_outcome_actions,
+    register_verified_outcome_actions, says_done, stall_limit_reached,
+    steer_flags_avoidance_or_micro_tweaks,
 };
 
 // Source cartridges' roundtrip checks use the stable loop accounting surface.
@@ -120,6 +122,25 @@ const LOOP_PROMPT_FINDINGS: usize = 40;
 const LOOP_PROMPT_DIRECTIONS: usize = 24;
 const LOOP_PROMPT_HYPOTHESES: usize = 24;
 const LOOP_EVIDENCE_REVIEW_INTERVAL: usize = 15;
+/// Consecutive undeployed/HOLD iterations before suppressing stall reset,
+/// breaking fake momentum, and firing the anti-hiding breaker.
+pub(crate) const LOOP_HOLD_WARN_ITERS: usize = 2;
+/// Consecutive micro-tolerance / narrow-topic tunnel iterations before
+/// suppressing stall reset, breaking fake momentum, and forcing milestone graduation.
+pub(crate) const LOOP_TUNNEL_WARN_ITERS: usize = 4;
+/// Consecutive iterations whose admitted evidence cites only self-authored
+/// markdown/checkpoint/runboard/state notes before suppressing stall reset.
+pub(crate) const LOOP_LEDGER_ONLY_WARN_ITERS: usize = 2;
+/// Default cap on consecutive undeployed/HOLD iterations before auto-pausing
+/// (`0` = off; override with `ANGEL_LOOP_MAX_HOLD_STREAK`).
+const DEFAULT_LOOP_MAX_HOLD_STREAK: usize = 5;
+/// Default cap on consecutive micro-tweak/tunnel iterations before auto-pausing
+/// (`0` = off; override with `ANGEL_LOOP_MAX_TUNNEL_STREAK`).
+const DEFAULT_LOOP_MAX_TUNNEL_STREAK: usize = 8;
+/// Default cap on consecutive stall-pivot cycles without genuine target progress
+/// in non-podrace loops before auto-pausing (`0` = off; override with
+/// `ANGEL_LOOP_MAX_STALL_PIVOTS`).
+const DEFAULT_LOOP_MAX_STALL_PIVOTS: usize = 2;
 const ACCEPTANCE_RED_MEMO_MAX_ATTEMPTS: u16 = 1_024;
 const ACCEPTANCE_RED_MEMO_SUMMARY_CHARS: usize = 640;
 const ACCEPTANCE_RED_MEMO_DETAIL_CHARS: usize = 3_200;
@@ -194,6 +215,11 @@ pub struct LoopIterLog {
     /// The Git-backed workspace fingerprint changed during this iteration.
     #[serde(default)]
     pub workspace_changed: bool,
+    /// Actual candidate/editable source code inside the Git/competition repo
+    /// changed during this iteration (excludes markdown notes, `memory/`,
+    /// `HANDOFF.md`, and out-of-repo scratch churn).
+    #[serde(default)]
+    pub candidate_code_changed: bool,
     #[serde(default)]
     pub evidence_review: bool,
     pub stale_count: usize,
@@ -367,6 +393,29 @@ pub struct LoopState {
     pub stall_stop: usize,
     pub stale_count: usize,
     pub min_findings: usize,
+    /// Consecutive iterations ending in undeployed/unpreviewed `HOLD` state.
+    #[serde(default)]
+    pub hold_streak: usize,
+    /// Consecutive iterations locked in micro-tolerance / narrow-topic churn.
+    #[serde(default)]
+    pub tunnel_streak: usize,
+    /// Consecutive iterations citing only self-authored ledger/handoff notes.
+    #[serde(default)]
+    pub ledger_only_streak: usize,
+    /// Auto-pause ceiling for consecutive `HOLD` iterations (`0` = off).
+    #[serde(default)]
+    pub max_hold_streak: usize,
+    /// Auto-pause ceiling for consecutive micro-tweak/tunnel iterations (`0` = off).
+    #[serde(default)]
+    pub max_tunnel_streak: usize,
+    /// Consecutive stall-pivot cycles completed without genuine progress (persists
+    /// across `loop_pivot_after_stall`'s `stale_count` reset so non-podrace loops
+    /// cannot endlessly forget prior stalls).
+    #[serde(default)]
+    pub stall_pivots: usize,
+    /// Auto-pause ceiling on consecutive stall-pivot cycles for non-podrace loops (`0` = off).
+    #[serde(default)]
+    pub max_stall_pivots: usize,
 
     // --- escalation ---
     pub sota_declined: bool,
@@ -559,6 +608,10 @@ pub struct LoopState {
     /// model fails to narrate them as a newly cited prose finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_workspace_fingerprint: Option<u64>,
+    /// Last observed candidate/editable source fingerprint inside the Git or
+    /// competition repository (ignores notes, `HANDOFF.md`, and scratch files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_candidate_fingerprint: Option<u64>,
     /// Normalized digest of the previous iteration's reply body. An
     /// effectively-identical consecutive reply is a restated plan, not
     /// progress, and must not reset staleness (overwatch 2026-09-25).
@@ -752,6 +805,15 @@ impl LoopState {
                 DEFAULT_LOOP_SUBMISSION_SLA_SECS,
             ),
             dry_run_limit: env_usize("ANGEL_LOOP_DRY_RUN_LIMIT", DEFAULT_LOOP_DRY_RUN_LIMIT),
+            max_hold_streak: env_usize("ANGEL_LOOP_MAX_HOLD_STREAK", DEFAULT_LOOP_MAX_HOLD_STREAK),
+            max_tunnel_streak: env_usize(
+                "ANGEL_LOOP_MAX_TUNNEL_STREAK",
+                DEFAULT_LOOP_MAX_TUNNEL_STREAK,
+            ),
+            max_stall_pivots: env_usize(
+                "ANGEL_LOOP_MAX_STALL_PIVOTS",
+                DEFAULT_LOOP_MAX_STALL_PIVOTS,
+            ),
             ..Default::default()
         }
     }
@@ -1148,12 +1210,15 @@ impl crate::App {
             .as_ref()
             .map(|g| !g.text.trim().is_empty())
             .unwrap_or(false);
-        let (saved, set_aside) = match carry_on_if_set_aside(self.saved_loop_for_current_workspace())
+        let (saved, set_aside) =
+            match carry_on_if_set_aside(self.saved_loop_for_current_workspace()) {
+                Ok(saved) => saved,
+                Err(error) => return format!("saved loop checkpoint unreadable: {error}"),
+            };
+        if task.is_empty()
+            && !has_goal
+            && let Some(saved) = saved
         {
-            Ok(saved) => saved,
-            Err(error) => return format!("saved loop checkpoint unreadable: {error}"),
-        };
-        if task.is_empty() && !has_goal && let Some(saved) = saved {
             task = saved.task;
             interval = saved.interval_secs;
             deli |= saved.deli;
@@ -1189,11 +1254,11 @@ impl crate::App {
         let was_active = self.loop_active();
         self.loop_cancel_inflight();
         self.loop_ctl.last_failed_acceptance = None;
-        let (saved, set_aside) = match carry_on_if_set_aside(self.saved_loop_for_current_workspace())
-        {
-            Ok(saved) => saved,
-            Err(error) => return format!("saved loop checkpoint unreadable: {error}"),
-        };
+        let (saved, set_aside) =
+            match carry_on_if_set_aside(self.saved_loop_for_current_workspace()) {
+                Ok(saved) => saved,
+                Err(error) => return format!("saved loop checkpoint unreadable: {error}"),
+            };
         let limits = if self.loop_ctl.status != LoopStatus::Idle {
             Some(&self.loop_ctl)
         } else {
@@ -1286,6 +1351,10 @@ impl crate::App {
         self.loop_ctl.blocked_prompt_digest = None;
         self.loop_ctl.execution_blocker = None;
         self.loop_ctl.retry_after_error = false;
+        self.loop_ctl.hold_streak = 0;
+        self.loop_ctl.tunnel_streak = 0;
+        self.loop_ctl.ledger_only_streak = 0;
+        self.loop_ctl.stall_pivots = 0;
         self.loop_ctl.last_error = None;
         self.loop_ctl.paused_for_cap = false;
         if self.loop_ctl.baseline_resume_to.is_some()
@@ -1530,6 +1599,14 @@ impl crate::App {
             .workspace
             .as_deref()
             .and_then(crate::agent::harness::workspace_activity_fingerprint);
+        let effective_task = if task.trim().is_empty() {
+            self.goal.as_ref().map(|g| g.text.as_str()).unwrap_or("")
+        } else {
+            task.as_str()
+        };
+        st.last_candidate_fingerprint = st.workspace.as_deref().and_then(|ws| {
+            crate::agent::harness::candidate_source_fingerprint_for_task(ws, effective_task)
+        });
         st.task = task.clone();
         st.interval_secs = interval;
         st.deli = deli;
@@ -1708,6 +1785,13 @@ impl crate::App {
         for msg in self.steer_queue.drain() {
             let text = msg.content.trim().to_string();
             if !text.is_empty() && !self.loop_ctl.steer_notes.contains(&text) {
+                if steer_flags_avoidance_or_micro_tweaks(&text) {
+                    break_fake_momentum(&mut self.loop_ctl.momentum);
+                    let pivot_floor = self.loop_ctl.pivot.max(2);
+                    if self.loop_ctl.stale_count < pivot_floor {
+                        self.loop_ctl.stale_count = pivot_floor;
+                    }
+                }
                 self.loop_ctl.steer_notes.push(text);
             }
         }
@@ -1788,6 +1872,13 @@ impl crate::App {
             return;
         }
         self.loop_ctl.steer_notes.push(text.to_string());
+        if steer_flags_avoidance_or_micro_tweaks(text) {
+            break_fake_momentum(&mut self.loop_ctl.momentum);
+            let pivot_floor = self.loop_ctl.pivot.max(2);
+            if self.loop_ctl.stale_count < pivot_floor {
+                self.loop_ctl.stale_count = pivot_floor;
+            }
+        }
         // A waiting loop reads a new note now, not after its idle wait.
         if !self.loop_ctl.awaiting_turn {
             self.loop_ctl.wake_at = Some(Instant::now());
@@ -1946,9 +2037,31 @@ impl crate::App {
                 .loop_ctl
                 .stale_count
                 .is_multiple_of(self.loop_ctl.pivot);
+        let builder_rhythm =
+            (!self.loop_ctl.podrace && !self.loop_ctl.deli && !crate::drive::comp_mode::enabled())
+                .then(
+                    || crate::drive::labyrinth::search_wheel::BuilderRhythmState {
+                        iteration: self.loop_ctl.iteration,
+                        stale_count: self.loop_ctl.stale_count,
+                        pivot: self.loop_ctl.pivot,
+                        stall_pivots: self.loop_ctl.stall_pivots,
+                        tunnel_streak: self.loop_ctl.tunnel_streak,
+                        hold_streak: self.loop_ctl.hold_streak,
+                        tunnel_warn: LOOP_TUNNEL_WARN_ITERS,
+                        hold_warn: LOOP_HOLD_WARN_ITERS,
+                    },
+                );
+        let clean_slate_deanchor = builder_rhythm.is_some_and(|r| r.clean_slate_breakout());
         // Window what rides the prompt: the dedup ledger (`seen`) spans the whole
         // run, so a finding older than the window still registers as stale if
         // restated — only the prompt cost is bounded, not the loop's memory.
+        // During clean-slate breakout, trim the recent direction trail to 6 items
+        // so a long tail of micro-tweak directions cannot re-anchor the worker.
+        let dir_window = if clean_slate_deanchor {
+            LOOP_PROMPT_DIRECTIONS.min(6)
+        } else {
+            LOOP_PROMPT_DIRECTIONS
+        };
         let f_skip = self
             .loop_ctl
             .findings
@@ -1958,7 +2071,7 @@ impl crate::App {
             .loop_ctl
             .directions_tried
             .len()
-            .saturating_sub(LOOP_PROMPT_DIRECTIONS);
+            .saturating_sub(dir_window);
         let h_skip = self
             .loop_ctl
             .hypotheses
@@ -2035,6 +2148,11 @@ impl crate::App {
         if next_iteration.is_multiple_of(LOOP_EVIDENCE_REVIEW_INTERVAL) {
             prompt.push_str("\n\n");
             prompt.push_str(&ou_checkpoints::REVIEW.cells());
+            prompt.push_str(
+                "\n\n[SCOPE & MILESTONE GRADUATION AUDIT] Audit your progress against the ORIGINAL operator goal — NOT against STATE.md, CHECKPOINT.md, or your previous trial's micro-next-step.\n\
+                 - List which major operator deliverables have actually SHIPPED into the real target vs. which major milestones remain UNSTARTED.\n\
+                 - If the last 5+ iterations spent effort refining sub-millimeter tolerances, inventing self-generated prerequisites, proliferating versioned micro-probes, or stacking undeployed HOLD patches on a single detail: STOP. Graduate or park that detail now and jump to the next unstarted macro milestone, or state the exact blocker to the operator.",
+            );
         }
         // The working tree is ground truth the prose findings can't carry:
         // without it an iteration re-makes or contradicts edits it can't see.
@@ -2069,6 +2187,15 @@ impl crate::App {
             for note in fresh {
                 prompt.push_str("\n- ");
                 prompt.push_str(note);
+            }
+            if fresh
+                .iter()
+                .any(|note| steer_flags_avoidance_or_micro_tweaks(note))
+            {
+                prompt.push_str(
+                    "\n\n[OPERATOR SCOPE CORRECTION — OVERRIDES STATE.md / HANDOFF NEXT-STEPS] \
+                     The operator flagged micro-tweaking, hiding, or scope avoidance. Discard any self-authored micro-tolerance next-step in STATE.md/CHECKPOINT.md/RUNBOARD.md immediately, abandon narrow polishing on the current detail, and make a concrete macro leap on the operator's core request.",
+                );
             }
         }
         // Hand the fresh-context iteration its predecessor's failure — without
@@ -2112,8 +2239,7 @@ impl crate::App {
         if self.loop_ctl.podrace {
             prompt.push_str(&format!("\n\n{}", er_loop::PODRACE.cells()));
         }
-        if let Some(wheel) =
-            self.loop_search_wheel_directive(self.tools.current_workspace(), &task)
+        if let Some(wheel) = self.loop_search_wheel_directive(self.tools.current_workspace(), &task)
         {
             prompt.push_str(&format!("\n\n{wheel}"));
             let m = &self.loop_ctl.momentum;
@@ -2156,12 +2282,98 @@ impl crate::App {
                      STOP running passive read-only audits right now: advance the candidate source/proof/model with a concrete edit and verify it against the target gate (do not run throwaway tie replays just to clear this check)."
                 ));
             }
+        } else if !self.loop_ctl.deli {
+            if let Some(rhythm) = builder_rhythm {
+                prompt.push_str(&format!(
+                    "\n\n{}",
+                    crate::drive::labyrinth::search_wheel::render_builder_solving_rhythm(rhythm)
+                ));
+            }
+            prompt.push_str(&format!(
+                "\n\n{}",
+                crate::agent::harness::autonomous_delivery_contract()
+            ));
+            if self.loop_ctl.stall_pivots >= 1 {
+                prompt.push_str(&format!(
+                    "\n\n[LOOP STALL RECOVERY — CLEAN-SLATE RE-ANCHOR] This loop already stalled {} pivot cycle(s) without genuine target progress (auto-pause at {}). \
+                     Abandon the dead-end thread and any narrow micro-next-step in STATE.md/CHECKPOINT.md/RUNBOARD.md. Re-read the ORIGINAL operator goal from scratch, pick a genuinely different macro deliverable, edit real target source code, and verify it live.",
+                    self.loop_ctl.stall_pivots,
+                    if self.loop_ctl.max_stall_pivots > 0 {
+                        self.loop_ctl.max_stall_pivots.to_string()
+                    } else {
+                        "off".to_string()
+                    }
+                ));
+            }
+        }
+        if self.loop_ctl.hold_streak >= LOOP_HOLD_WARN_ITERS {
+            prompt.push_str(&format!(
+                "\n\n[LOOP ANTI-HIDING BREAKER — UNDEPLOYED HOLD SPIRAL] The last {} consecutive iterations ended in HOLD / unpreviewed / nothing deployed (auto-pause at {}). \
+                 Stacking offline candidate patches, scratch scripts, and math audits is NOT progress and does NOT reset staleness. \
+                 Either integrate and verify one concrete change in the real target NOW, or report the exact missing operator approval/blocker instead of burning further iterations on unshipped drafts.",
+                self.loop_ctl.hold_streak,
+                if self.loop_ctl.max_hold_streak > 0 {
+                    self.loop_ctl.max_hold_streak.to_string()
+                } else {
+                    "off".to_string()
+                }
+            ));
+        }
+        if self.loop_ctl.tunnel_streak >= LOOP_TUNNEL_WARN_ITERS {
+            prompt.push_str(&format!(
+                "\n\n[LOOP SCOPE-GRADUATION / ANTI-MICRO-TWEAK BREAKER] The last {} consecutive iterations were locked on micro-tolerance adjustments or repeating the same narrow sub-problem (auto-pause at {}). \
+                 Micro-tweaks, sub-millimeter/sub-unit tolerance chasing, and proliferating v{{N+1}} probes on the same detail do NOT count as progress and do NOT reset staleness. \
+                 Re-read the ORIGINAL operator goal (ignore any narrow micro-next-step in STATE.md/CHECKPOINT.md/RUNBOARD.md), graduate or park this detail, and execute the next major unstarted milestone NOW.",
+                self.loop_ctl.tunnel_streak,
+                if self.loop_ctl.max_tunnel_streak > 0 {
+                    self.loop_ctl.max_tunnel_streak.to_string()
+                } else {
+                    "off".to_string()
+                }
+            ));
+        }
+        if self.loop_ctl.ledger_only_streak >= LOOP_LEDGER_ONLY_WARN_ITERS {
+            prompt.push_str(&format!(
+                "\n\n[LOOP ANTI-SELF-CITATION BREAKER] The last {} consecutive iterations cited only self-authored markdown/handoff/checkpoint/runboard/state notes as evidence. \
+                 Writing prose into STATE.md, CHECKPOINT.md, RUNBOARD.md, or README.md and citing it back does NOT count as verified progress. Cite real edited target source code or live execution results.",
+                self.loop_ctl.ledger_only_streak
+            ));
+        }
+        if self.loop_ctl.last_candidate_fingerprint.is_some() {
+            let zero_code_streak = self
+                .loop_ctl
+                .log
+                .iter()
+                .rev()
+                .take_while(|rec| !rec.candidate_code_changed)
+                .count();
+            let anti_spin_threshold = if self.loop_ctl.podrace { 3 } else { 2 };
+            if zero_code_streak >= anti_spin_threshold {
+                prompt.push_str(&format!(
+                    "\n\n[LOOP ANTI-SPIN BREAKER] Zero edits to target source code across the last {zero_code_streak} consecutive iterations (notes, HANDOFF.md, roam/scratch scripts, synthetic micro-probes, and offline proofs do NOT count as progress). \
+                     STOP writing scratch probes, offline impossibility essays, or handoff summaries right now: either make a concrete structural edit to the target source and measure it on the real evaluator, OR state bluntly to the operator why the current path/budget is exhausted instead of spinning."
+                ));
+            }
         }
         // What ranks the learned entries below. The task is often a one-line
         // pointer to a brief, so recent hypotheses and findings carry the topic.
         let harness_query = std::iter::once(prompt.as_str())
-            .chain(self.loop_ctl.hypotheses.iter().rev().take(8).map(String::as_str))
-            .chain(self.loop_ctl.findings.iter().rev().take(8).map(String::as_str))
+            .chain(
+                self.loop_ctl
+                    .hypotheses
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .map(String::as_str),
+            )
+            .chain(
+                self.loop_ctl
+                    .findings
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .map(String::as_str),
+            )
             .collect::<Vec<_>>()
             .join("\n");
         let mut user = ChatMsg::user(prompt);
@@ -2293,7 +2505,7 @@ impl crate::App {
         let has_measured_series = !points.is_empty();
         let recovery_stage = (self.loop_ctl.stale_count >= pivot
             && (has_measured_series || !self.loop_wall_submission_overdue()))
-            .then(|| ((self.loop_ctl.stale_count - pivot) % 4 + 1) as u8);
+        .then(|| ((self.loop_ctl.stale_count - pivot) % 4 + 1) as u8);
         let clean_slate = has_measured_series && self.loop_ctl.stale_count > pivot;
 
         let query = WheelQuery {
@@ -2418,6 +2630,12 @@ impl crate::App {
             self.loop_pause_for_budget(&why);
             return;
         }
+        if let Some(why) = anti_churn_pause_reason(&self.loop_ctl) {
+            self.loop_ctl.last_error = Some(why.clone());
+            self.loop_ctl.last_setback = Some(why.clone());
+            self.loop_finish(LoopStatus::Paused, &why);
+            return;
+        }
         let claims_done = says_done(&reply);
         let min_met = self.loop_ctl.min_findings > 0
             && self.loop_ctl.findings.len() >= self.loop_ctl.min_findings;
@@ -2473,8 +2691,23 @@ impl crate::App {
             self.loop_schedule_next();
             return;
         }
+        self.loop_ctl.stall_pivots = self.loop_ctl.stall_pivots.saturating_add(1);
+        break_fake_momentum(&mut self.loop_ctl.momentum);
         if !self.loop_ctl.podrace {
             self.loop_ctl.stale_count = 0;
+            if self.loop_ctl.max_stall_pivots > 0
+                && self.loop_ctl.stall_pivots >= self.loop_ctl.max_stall_pivots
+            {
+                let why = format!(
+                    "stalled across {} consecutive pivot cycles ({} iterations each) with no real target progress — inspect scope and steer or `/loop resume` explicitly",
+                    self.loop_ctl.stall_pivots,
+                    self.loop_ctl.stall_stop.max(1)
+                );
+                self.loop_ctl.last_error = Some(why.clone());
+                self.loop_ctl.last_setback = Some(why.clone());
+                self.loop_finish(LoopStatus::Paused, &why);
+                return;
+            }
         }
         if !self.loop_first_candidate_overdue() && !self.loop_submission_overdue() {
             // Information, not an order: the iteration keeps its own line.
@@ -2552,15 +2785,23 @@ impl crate::App {
         let unhealthy_tools =
             tools.calls >= 4 && tools.errors.saturating_add(tools.incomplete) * 4 >= tools.calls;
         let workspace_changed = observe_workspace_change(&mut self.loop_ctl);
+        let candidate_code_changed =
+            observe_candidate_code_change(&mut self.loop_ctl, workspace_changed);
         let outcome_progress = if unhealthy_tools {
             0
         } else {
             tools.outcome_actions.len()
         };
+        let ignore_untracked_mutations =
+            self.loop_ctl.last_candidate_fingerprint.is_some() && !candidate_code_changed;
         let novel_outcome_actions = if unhealthy_tools {
             0
         } else {
-            register_outcome_actions(&mut self.loop_ctl, &tools.outcome_actions)
+            register_filtered_outcome_actions(
+                &mut self.loop_ctl,
+                &tools.outcome_actions,
+                ignore_untracked_mutations,
+            )
         };
         // Verified receipts survive an error iteration too: a benchmark that
         // completed in this turn is still a measured candidate, and a failed
@@ -2572,15 +2813,19 @@ impl crate::App {
         self.loop_ctl.observe_verifier_failure(&tools);
         if official_progress > 0 {
             self.loop_ctl.stale_count = 0;
+            self.loop_ctl.stall_pivots = 0;
         } else if provider_blocked || session_fault.is_some() {
             // Provider configuration and local-session death are not research
             // stalls. The former waits; the latter opens a fresh context.
-        } else if self.loop_ctl.podrace || (novel_outcome_actions == 0 && !workspace_changed) {
+        } else if self.loop_ctl.podrace || (novel_outcome_actions == 0 && !candidate_code_changed) {
             // As on successful turns, raw execution receipts and arbitrary
             // workspace edits do not establish comparable objective progress.
             self.loop_ctl.stale_count += 1;
         } else {
             self.loop_ctl.stale_count = 0;
+            if candidate_code_changed {
+                self.loop_ctl.stall_pivots = 0;
+            }
         }
         let duplicate_costly_actions =
             register_costly_actions(&mut self.loop_ctl, &tools.costly_actions);
@@ -2597,6 +2842,7 @@ impl crate::App {
             novel_outcome_actions,
             verified_outcome_actions: tools.verified_outcome_actions.len(),
             workspace_changed,
+            candidate_code_changed,
             evidence_review: self
                 .loop_ctl
                 .iteration
@@ -2998,17 +3244,55 @@ impl crate::App {
             .clone()
             .unwrap_or_else(|| self.tools.current_workspace().to_path_buf());
         let rev = self.loop_ctl.start_rev.as_deref().unwrap_or("HEAD");
-        let stat = crate::platform::workspace_store::capture_repo_probe(
-            "git",
-            &["diff", "--stat", rev],
-            &ws,
-            5,
-        )?;
-        let stat = stat.trim_end();
-        if stat.is_empty() {
+        if ws.join(".git").exists() {
+            let stat = crate::platform::workspace_store::capture_repo_probe(
+                "git",
+                &["diff", "--stat", rev],
+                &ws,
+                5,
+            )?;
+            let stat = stat.trim_end();
+            if stat.is_empty() {
+                return None;
+            }
+            return Some(clip_diff_stat(stat, 24));
+        }
+        // Wrapper workspaces containing nested Git repos: surface nested Git
+        // repo diffs so the loop sees whether real source code or only
+        // notes/README files changed.
+        let nested = crate::agent::harness::nested_git_repos(&ws);
+        if nested.is_empty() {
             return None;
         }
-        Some(clip_diff_stat(stat, 24))
+        let mut sections = Vec::new();
+        for (name, repo_path) in &nested {
+            let repo_rev = if nested.len() == 1 { rev } else { "HEAD" };
+            let stat = crate::platform::workspace_store::capture_repo_probe(
+                "git",
+                &["diff", "--stat", repo_rev],
+                repo_path,
+                5,
+            )
+            .or_else(|| {
+                crate::platform::workspace_store::capture_repo_probe(
+                    "git",
+                    &["diff", "--stat", "HEAD"],
+                    repo_path,
+                    5,
+                )
+            });
+            if let Some(stat) = stat {
+                let stat = stat.trim_end();
+                if !stat.is_empty() {
+                    sections.push(format!("[{name}/]\n{stat}"));
+                }
+            }
+        }
+        if sections.is_empty() {
+            None
+        } else {
+            Some(clip_diff_stat(&sections.join("\n"), 24))
+        }
     }
 
     /// Capture through the same command path used at initial launch. A saved
@@ -3242,7 +3526,8 @@ impl crate::App {
             st.last_submission_ms = now_ms();
             st.dry_runs_since_submission = 0;
         }
-        if st.measured_candidates > st.measured_at_submission && st.first_measured_iteration.is_none()
+        if st.measured_candidates > st.measured_at_submission
+            && st.first_measured_iteration.is_none()
         {
             st.first_measured_iteration = Some(st.iteration);
         }
@@ -3313,7 +3598,10 @@ impl crate::App {
             .loop_secs_since_last_submission()
             .map(|secs| secs / 60)
             .unwrap_or(0);
-        let mut detail = format!("{} measured={measured} since={since}", d45_iteration::SUBMIT_DUE);
+        let mut detail = format!(
+            "{} measured={measured} since={since}",
+            d45_iteration::SUBMIT_DUE
+        );
         if self.loop_dry_run_stall() {
             detail.push_str(&format!(" dry_runs={dry_runs}"));
         }
@@ -3326,7 +3614,9 @@ impl crate::App {
             self.note(format!(
                 "loop · {dry_runs} submit --dry-run call(s) with no live submission — ship or pivot"
             ));
-        } else if self.loop_wall_submission_overdue() && measured <= self.loop_ctl.measured_at_submission {
+        } else if self.loop_wall_submission_overdue()
+            && measured <= self.loop_ctl.measured_at_submission
+        {
             self.note(format!(
                 "loop · {elapsed_min}m since last submission with 0 new local verifier receipts — ship on fast component/build gates"
             ));
@@ -3757,6 +4047,50 @@ impl crate::App {
             st.stall_stop,
             st.tokens_spent,
         );
+        if st.stall_pivots > 0
+            || st.hold_streak > 0
+            || st.tunnel_streak > 0
+            || st.ledger_only_streak > 0
+        {
+            let mut flags = Vec::new();
+            if st.stall_pivots > 0 {
+                flags.push(format!(
+                    "stall_pivots {}/{}",
+                    st.stall_pivots,
+                    if st.max_stall_pivots > 0 {
+                        st.max_stall_pivots.to_string()
+                    } else {
+                        "∞".to_string()
+                    }
+                ));
+            }
+            if st.hold_streak > 0 {
+                flags.push(format!(
+                    "hold {}/{}",
+                    st.hold_streak,
+                    if st.max_hold_streak > 0 {
+                        st.max_hold_streak.to_string()
+                    } else {
+                        "∞".to_string()
+                    }
+                ));
+            }
+            if st.tunnel_streak > 0 {
+                flags.push(format!(
+                    "tunnel {}/{}",
+                    st.tunnel_streak,
+                    if st.max_tunnel_streak > 0 {
+                        st.max_tunnel_streak.to_string()
+                    } else {
+                        "∞".to_string()
+                    }
+                ));
+            }
+            if st.ledger_only_streak > 0 {
+                flags.push(format!("ledger_only {}", st.ledger_only_streak));
+            }
+            out.push_str(&format!("\n  guards   {}", flags.join(" · ")));
+        }
         if !st.steer_notes.is_empty() {
             out.push_str(&format!(
                 "\n  steers   {} (ride every iteration)",
@@ -3839,12 +4173,19 @@ fn point_in_rect(x: u16, y: u16, rect: Rect) -> bool {
 /// `HEAD` of a workspace, `None` outside a git repo. Captured at loop start
 /// as the anchor for the per-iteration files-changed diff.
 pub(crate) fn git_head(ws: Option<&Path>) -> Option<String> {
-    crate::platform::workspace_store::capture_repo_probe(
-        "git",
-        &["rev-parse", "HEAD"],
-        ws.unwrap_or_else(|| Path::new(".")),
-        5,
-    )
+    let root = ws.unwrap_or_else(|| Path::new("."));
+    if let Some(head) =
+        crate::platform::workspace_store::capture_repo_probe("git", &["rev-parse", "HEAD"], root, 5)
+    {
+        return Some(head);
+    }
+    let nested = crate::agent::harness::competition_repo_root(root)
+        .filter(|repo| repo != root)
+        .or_else(|| {
+            let repos = crate::agent::harness::nested_git_repos(root);
+            (repos.len() == 1).then(|| repos[0].1.clone())
+        })?;
+    crate::platform::workspace_store::capture_repo_probe("git", &["rev-parse", "HEAD"], &nested, 5)
 }
 
 /// Whether loop escalation may offer a SOTA-tier seat at all (`ANGEL_LOOP_SOTA`, default on).
@@ -4579,6 +4920,10 @@ fn persist_state_dir(st: &LoopState) {
         "total_findings": st.findings.len(),
         "total_hypotheses": st.hypotheses.len(),
         "stale_count": st.stale_count,
+        "stall_pivots": st.stall_pivots,
+        "hold_streak": st.hold_streak,
+        "tunnel_streak": st.tunnel_streak,
+        "ledger_only_streak": st.ledger_only_streak,
         "tool_calls_total": st.tool_calls_total,
         "tool_errors_total": st.tool_errors_total,
         "execution_blocker": st.execution_blocker,
@@ -4713,10 +5058,7 @@ pub fn load_for(workspace: &Path) -> Option<LoopState> {
 /// Load only the loop checkpoint owned by this cockpit session. Default storage
 /// is keyed by both repository and session; `ANGEL_LOOP_FILE` remains an
 /// explicit single-file override for tests and operator-directed recovery.
-pub fn load_for_session(
-    workspace: &Path,
-    session_id: &str,
-) -> Result<Option<LoopState>, String> {
+pub fn load_for_session(workspace: &Path, session_id: &str) -> Result<Option<LoopState>, String> {
     let expected = crate::platform::workspace_store::repo_identity(workspace);
     let explicit = explicit_loop_file().is_some();
     let state = match load_from_path(store_path_for_session(Some(workspace), Some(session_id))) {

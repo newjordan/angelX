@@ -48,6 +48,7 @@ pub(crate) fn apply_reply_with_tools(
     let findings_before = st.findings.len();
     let hypotheses_before = st.hypotheses.len();
     let mut fresh_verified = 0;
+    let mut substantive_fresh = 0;
     let mut unverified = 0;
     if !non_result {
         for finding in reported.drain(..) {
@@ -56,6 +57,7 @@ pub(crate) fn apply_reply_with_tools(
                 continue;
             }
             if evidence_is_admissible(&finding, st.workspace.as_deref(), tools) {
+                let is_ledger = is_self_ledger_evidence(&finding);
                 if st.seen.insert(key) {
                     // Rows admitted before stamping existed stay unstamped.
                     st.finding_stamps
@@ -66,6 +68,9 @@ pub(crate) fn apply_reply_with_tools(
                         iteration: st.iteration + 1,
                     });
                     fresh_verified += 1;
+                    if !is_ledger {
+                        substantive_fresh += 1;
+                    }
                 }
             } else {
                 hypotheses.push(finding);
@@ -85,8 +90,13 @@ pub(crate) fn apply_reply_with_tools(
     let duplicate_costly_actions = register_costly_actions(st, &tools.costly_actions);
     let unhealthy_tools =
         tools.calls >= 4 && tools.errors.saturating_add(tools.incomplete) * 4 >= tools.calls;
-    let credited_fresh = if unhealthy_tools { 0 } else { fresh_verified };
+    let credited_fresh = if unhealthy_tools {
+        0
+    } else {
+        substantive_fresh
+    };
     let workspace_changed = observe_workspace_change(st);
+    let candidate_code_changed = observe_candidate_code_change(st, workspace_changed);
     let outcome_progress = if unhealthy_tools {
         0
     } else {
@@ -95,14 +105,18 @@ pub(crate) fn apply_reply_with_tools(
     let novel_outcome_actions = if unhealthy_tools {
         0
     } else {
-        register_outcome_actions(st, &tools.outcome_actions)
+        register_filtered_outcome_actions(
+            st,
+            &tools.outcome_actions,
+            st.last_candidate_fingerprint.is_some() && !candidate_code_changed,
+        )
     };
     // Verified measurement/submission receipts land even when the wider tool
     // chain was error-heavy (a succeeded benchmark is a succeeded benchmark).
     // These execution receipts advance activity clocks, not objective progress.
     let (measured_before, submitted_before) =
         (st.measured_candidates_log.len(), st.submissions_log.len());
-    let (_, novel_submissions) =
+    let (novel_verified, novel_submissions) =
         register_verified_outcome_actions(st, &tools.verified_outcome_actions);
     if novel_submissions > 0 {
         st.dry_runs_since_submission = 0;
@@ -154,20 +168,95 @@ pub(crate) fn apply_reply_with_tools(
     let restated_same_plan =
         !reply_digest.is_empty() && st.last_reply_digest.as_deref() == Some(reply_digest.as_str());
     st.last_reply_digest = Some(reply_digest);
-    let credited_progress = if st.podrace || restated_same_plan {
+
+    // Anti-hiding / anti-micro-churn accounting:
+    // 1) Self-authored ledger citations (STATE.md, CHECKPOINT.md, RUNBOARD.md,
+    //    README.md, HANDOFF.md) alone cannot mask a stalled loop.
+    // 2) Consecutive undeployed/HOLD iterations cannot reset staleness or feed
+    //    fake OVERDRIVE momentum.
+    // 3) Consecutive micro-tolerance / narrow-topic tunnel iterations must
+    //    trigger staleness and structural pivots instead of spinning forever.
+    let direction_trimmed = direction.trim();
+    let ledger_only_iter = !non_result && fresh_verified > 0 && substantive_fresh == 0;
+    if ledger_only_iter {
+        st.ledger_only_streak = st.ledger_only_streak.saturating_add(1);
+    } else {
+        st.ledger_only_streak = 0;
+    }
+    let hold_iter = !non_result
+        && official_progress == 0
+        && novel_submissions == 0
+        && is_hold_or_undeployed_reply(reply);
+    if hold_iter {
+        st.hold_streak = st.hold_streak.saturating_add(1);
+    } else {
+        st.hold_streak = 0;
+    }
+    let micro_churn_iter = !non_result
+        && official_progress == 0
+        && novel_submissions == 0
+        && is_micro_churn_iteration(
+            direction_trimmed,
+            &st.findings[findings_before..],
+            &st.directions_tried,
+        );
+    if micro_churn_iter {
+        st.tunnel_streak = st.tunnel_streak.saturating_add(1);
+    } else {
+        st.tunnel_streak = 0;
+    }
+    let anti_churn_suppressed = st.hold_streak >= super::LOOP_HOLD_WARN_ITERS
+        || st.tunnel_streak >= super::LOOP_TUNNEL_WARN_ITERS
+        || st.ledger_only_streak >= super::LOOP_LEDGER_ONLY_WARN_ITERS;
+    // In tracked code workspaces (non-podrace, non-deli), allow at most one
+    // passive read/recon iteration without target source changes or verified
+    // executions. On consecutive zero-code iterations, prose-only findings and
+    // read-only status outcomes cannot reset staleness.
+    let prev_had_zero_code = st
+        .log
+        .last()
+        .is_some_and(|rec| !rec.candidate_code_changed && rec.verified_outcome_actions == 0);
+    let consecutive_passive_in_code_repo = !st.podrace
+        && !st.deli
+        && st.last_candidate_fingerprint.is_some()
+        && !candidate_code_changed
+        && novel_verified == 0
+        && official_progress == 0
+        && prev_had_zero_code;
+
+    let credited_progress = if st.podrace
+        || restated_same_plan
+        || anti_churn_suppressed
+        || consecutive_passive_in_code_repo
+    {
         official_progress
     } else {
-        official_progress + credited_fresh + novel_outcome_actions + usize::from(workspace_changed)
+        official_progress
+            + credited_fresh
+            + novel_outcome_actions
+            + usize::from(candidate_code_changed)
     };
     if credited_progress == 0 {
         st.stale_count += 1;
     } else {
         st.stale_count = 0;
+        st.stall_pivots = 0;
+    }
+    // Never cheer a stalled, HOLD-spinning, passive-reading, or micro-tunneling
+    // loop on with a runaway tool-call Momentum streak (e.g. OVERDRIVE streak 33).
+    if official_progress == 0
+        && novel_submissions == 0
+        && st.momentum.streak > 0
+        && (anti_churn_suppressed
+            || consecutive_passive_in_code_repo
+            || (!candidate_code_changed && st.stale_count >= st.pivot.max(1)))
+    {
+        break_fake_momentum(&mut st.momentum);
     }
     if restated_same_plan {
         st.last_setback = Some(l_loops::SAME_PLAN.to_string());
     }
-    let direction = direction.trim();
+    let direction = direction_trimmed;
     st.iteration_direction = (!direction.is_empty()).then(|| direction.to_string());
     if !direction.is_empty() {
         // A model that repeats its DIRECTION line must not inflate the list —
@@ -208,6 +297,7 @@ pub(crate) fn apply_reply_with_tools(
         novel_outcome_actions,
         verified_outcome_actions: tools.verified_outcome_actions.len(),
         workspace_changed,
+        candidate_code_changed,
         evidence_review,
         stale_count: st.stale_count,
         ts_ms: now_ms(),
@@ -215,7 +305,10 @@ pub(crate) fn apply_reply_with_tools(
 
     if let Some(workspace) = st.workspace.as_deref()
         && let Err(error) = crate::drive::labyrinth::observe_iteration(
-            workspace, "loop", &st.task, &st.findings[findings_before..],
+            workspace,
+            "loop",
+            &st.task,
+            &st.findings[findings_before..],
             &st.hypotheses[hypotheses_before..],
         )
     {
@@ -290,6 +383,436 @@ fn evidence_is_admissible(
     })
 }
 
+/// True when a finding's `[evidence: ...]` tag cites a self-authored markdown,
+/// status, handoff, checkpoint, runboard, or scratch note file rather than
+/// primary source code or a benchmark/test receipt.
+pub(crate) fn is_self_ledger_evidence(finding: &str) -> bool {
+    let Some(source) = evidence_source(finding) else {
+        return false;
+    };
+    let lower = source.trim().to_ascii_lowercase();
+    let raw = if let Some(rest) = lower.strip_prefix("file:") {
+        rest.trim()
+    } else if let Some(rest) = lower.strip_prefix("artifact:") {
+        rest.trim()
+    } else {
+        return false;
+    };
+    let path = strip_line_suffix(raw).replace('\\', "/");
+    let mut segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(base) = segs.pop() else {
+        return false;
+    };
+    let is_prose_ext = matches!(
+        base.rsplit_once('.').map(|(_, ext)| ext),
+        Some("md" | "markdown" | "txt" | "log" | "out" | "err" | "rst")
+    );
+    if !is_prose_ext {
+        return false;
+    }
+    if segs.iter().any(|seg| {
+        matches!(
+            *seg,
+            "docs" | "doc" | "notes" | "memory" | "reports" | "logs" | "apprenticeship" | "roam"
+        )
+    }) {
+        return true;
+    }
+    [
+        "state",
+        "checkpoint",
+        "runboard",
+        "handoff",
+        "readme",
+        "review",
+        "loop",
+        "progress",
+        "changelog",
+        "notes",
+        "ground_truth",
+    ]
+    .iter()
+    .any(|prefix| base.starts_with(prefix))
+}
+
+/// True when an iteration reply explicitly declares an undeployed / unpreviewed
+/// `HOLD` state (e.g. stacking offline candidate patches without shipping or
+/// verifying them in the live target).
+pub(crate) fn is_hold_or_undeployed_reply(reply: &str) -> bool {
+    let lower = reply.to_ascii_lowercase();
+    let hold_markers = [
+        "remains hold",
+        "still hold",
+        "hold ·",
+        "hold,",
+        "hold.",
+        "hold —",
+        "hold -",
+        "nothing deployed",
+        "no deployment",
+        "not deployed",
+        "no game runs",
+        "no preview",
+        "unpreviewed",
+        "offline only",
+        "unshipped",
+    ];
+    if !hold_markers.iter().any(|m| lower.contains(m)) {
+        return false;
+    }
+    if lower.contains("deployed")
+        && ![
+            "nothing deployed",
+            "not deployed",
+            "no deployment",
+            "un-deployed",
+        ]
+        .iter()
+        .any(|neg| lower.contains(neg))
+    {
+        return false;
+    }
+    true
+}
+
+/// Pure domain-agnostic signal for fine physical/pixel/parametric tolerance
+/// micro-tweaking or proliferating versioned micro-probes (`_v12`..`_v108`).
+pub(crate) fn has_micro_tolerance_signal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    for phrase in [
+        "sub-millimet",
+        "submillimet",
+        "sub-pixel",
+        "subpixel",
+        "micro-tweak",
+        "micro tweak",
+        "micro-adjust",
+        "micro adjust",
+        "tolerance",
+        "clearance",
+        "setback",
+        "10⁻",
+    ] {
+        if lower.contains(phrase) {
+            return true;
+        }
+    }
+    // Check numeric + fine unit patterns (`±1 mm`, `2.981 mm`, `0.988 µm`, `54.3 cm³`, `0.5 px`),
+    // tiny scientific residuals (`1.8e-13`), and proliferating `_vNN` probe filenames.
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // `_vNN` where NN is 2+ digits followed by non-alnum or end
+        if bytes[i] == b'_' && i + 3 < bytes.len() && bytes[i + 1] == b'v' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j >= i + 4 && (j == bytes.len() || !bytes[j].is_ascii_alphanumeric()) {
+                return true;
+            }
+        }
+        if bytes[i].is_ascii_digit() {
+            let num_start = i;
+            let mut j = i;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
+                j += 1;
+            }
+            // Scientific negative exponent like `1.8e-12` or `10-13`
+            if j + 3 < bytes.len()
+                && bytes[j] == b'e'
+                && bytes[j + 1] == b'-'
+                && bytes[j + 2].is_ascii_digit()
+                && bytes[j + 3].is_ascii_digit()
+            {
+                return true;
+            }
+            let after_num = j;
+            let mut k = after_num;
+            if k < bytes.len() && bytes[k] == b' ' {
+                k += 1;
+            }
+            let rest = &lower[k..];
+            for unit in ["mm", "µm", "μm", "um", "nm", "cm³", "cm3", "px"] {
+                if let Some(after_unit) = rest.strip_prefix(unit) {
+                    let boundary = after_unit
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !c.is_alphanumeric());
+                    let preceded_clean =
+                        num_start == 0 || !bytes[num_start - 1].is_ascii_alphabetic();
+                    if boundary && preceded_clean {
+                        return true;
+                    }
+                }
+            }
+            i = after_num;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn direction_content_words(text: &str) -> std::collections::HashSet<String> {
+    const STOP: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "that",
+        "this",
+        "into",
+        "over",
+        "under",
+        "across",
+        "both",
+        "each",
+        "without",
+        "against",
+        "only",
+        "while",
+        "after",
+        "before",
+        "more",
+        "less",
+        "than",
+        "same",
+        "one",
+        "two",
+        "all",
+        "not",
+        "its",
+        "their",
+        "when",
+        "where",
+        "instead",
+        "rather",
+        "through",
+        "about",
+        "between",
+        "measure",
+        "check",
+        "test",
+        "verify",
+        "audit",
+        "compare",
+        "preserve",
+        "isolate",
+        "keep",
+        "make",
+        "build",
+        "add",
+        "fix",
+        "using",
+        "first",
+        "next",
+        "still",
+        "open",
+        "full",
+        "real",
+        "work",
+        "back",
+        "turn",
+        "line",
+        "view",
+        "edge",
+        "face",
+        "path",
+        "move",
+        "moving",
+        "shift",
+        "clear",
+        "ground",
+        "actual",
+        "existing",
+        "independent",
+        "remaining",
+        "continuous",
+        "separate",
+        "single",
+        "other",
+        "every",
+        "three",
+        "four",
+        "five",
+        "entire",
+        "whole",
+        "local",
+        "public",
+        "private",
+        "shared",
+        "common",
+        "raised",
+        "lower",
+        "upper",
+        "outer",
+        "inner",
+        "front",
+        "rear",
+        "side",
+        "west",
+        "east",
+        "north",
+        "south",
+        "high",
+        "wide",
+        "long",
+        "short",
+        "fast",
+        "slow",
+    ];
+    text.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| w.len() >= 4 && !STOP.contains(w))
+        .map(String::from)
+        .collect()
+}
+
+/// True when `direction` reuses a dominant subject/subsystem word that already
+/// appeared in at least 3 of the previous 8 directions.
+pub(crate) fn direction_reuses_dominant_topic(
+    direction: &str,
+    prior_directions: &[String],
+) -> bool {
+    let words = direction_content_words(direction);
+    if words.is_empty() || prior_directions.len() < 3 {
+        return false;
+    }
+    let window_start = prior_directions.len().saturating_sub(8);
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for prev in &prior_directions[window_start..] {
+        for w in direction_content_words(prev) {
+            *counts.entry(w).or_insert(0) += 1;
+        }
+    }
+    words
+        .iter()
+        .any(|w| counts.get(w).copied().unwrap_or(0) >= 3)
+}
+
+/// True when `direction` repeats a narrow template/variant-clone pattern across
+/// recent iterations: at least 2 content words each appear in >=3 of the last 8
+/// directions AND at least 4 of those 8 directions share >=2 content words with it.
+pub(crate) fn direction_repeats_template_cluster(
+    direction: &str,
+    prior_directions: &[String],
+) -> bool {
+    if prior_directions.len() < 5 {
+        return false;
+    }
+    let words = direction_content_words(direction);
+    if words.len() < 2 {
+        return false;
+    }
+    let window_start = prior_directions.len().saturating_sub(8);
+    let win: Vec<std::collections::HashSet<String>> = prior_directions[window_start..]
+        .iter()
+        .map(|d| direction_content_words(d))
+        .collect();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for set in &win {
+        for w in set {
+            *counts.entry(w.clone()).or_insert(0) += 1;
+        }
+    }
+    let saturated_hits = words
+        .iter()
+        .filter(|w| counts.get(*w).copied().unwrap_or(0) >= 3)
+        .count();
+    let multi_overlap_dirs = win
+        .iter()
+        .filter(|set| words.iter().filter(|w| set.contains(*w)).count() >= 2)
+        .count();
+    saturated_hits >= 2 && multi_overlap_dirs >= 4
+}
+
+/// True when an iteration exhibits domain-agnostic micro-tweak / tunnel churn:
+/// fine tolerance/micro-unit metrics locked onto the same repeating topic,
+/// a wall of >=3 micro-tolerance findings in one iteration after warmup, or
+/// repetitive template/variant-clone directions.
+pub(crate) fn is_micro_churn_iteration(
+    direction: &str,
+    admitted_findings: &[String],
+    prior_directions: &[String],
+) -> bool {
+    if direction_repeats_template_cluster(direction, prior_directions) {
+        return true;
+    }
+    let micro_lines = admitted_findings
+        .iter()
+        .filter(|f| has_micro_tolerance_signal(f))
+        .count();
+    let micro_any = has_micro_tolerance_signal(direction) || micro_lines > 0;
+    if !micro_any {
+        return false;
+    }
+    let dominant = direction_reuses_dominant_topic(direction, prior_directions);
+    dominant || (micro_lines >= 3 && prior_directions.len() >= 3)
+}
+
+/// True when an operator steer note calls out micro-tweaks, work avoidance,
+/// hiding, or scope drift so the loop breaks momentum and forces a pivot.
+pub(crate) fn steer_flags_avoidance_or_micro_tweaks(note: &str) -> bool {
+    let lower = note.to_ascii_lowercase();
+    [
+        "micro tweak",
+        "micro-tweak",
+        "micro adjust",
+        "micro-adjust",
+        "avoid real work",
+        "avoiding work",
+        "avoid work",
+        "hidey hole",
+        "hiding",
+        "walk away from",
+        "containerize",
+        "stop tweaking",
+        "stop polishing",
+        "doorframe",
+        "doorstep",
+        "tunnel vision",
+        "stop stalling",
+        "avoiding effort",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Immediately break a fake tool-call Momentum streak (`OVERDRIVE` / `LOCKED IN`)
+/// when a loop is stalled, spinning in HOLD/micro-churn, or corrected by the operator.
+pub(crate) fn break_fake_momentum(snap: &mut crate::agent::harness::MomentumSnapshot) {
+    if snap.streak == 0 {
+        return;
+    }
+    let mut eng = crate::agent::harness::MomentumEngine::from_snapshot(snap.clone());
+    // `record_failure` breaks the combo once `consecutive_failures >= 2`.
+    let _ = eng.observe_tool(false);
+    if eng.snapshot().streak > 0 {
+        let _ = eng.observe_tool(false);
+    }
+    *snap = eng.snapshot();
+}
+
+/// Auto-pause reason when an autonomous loop ignores repeated anti-hiding /
+/// anti-micro-tweak warnings and keeps burning tokens in a HOLD or tunnel spiral.
+pub(crate) fn anti_churn_pause_reason(st: &LoopState) -> Option<String> {
+    if st.max_hold_streak > 0 && st.hold_streak >= st.max_hold_streak {
+        return Some(format!(
+            "{} consecutive undeployed/HOLD iterations — refusing to burn further tokens on unshipped drafts; unblock or `/loop resume` explicitly",
+            st.hold_streak
+        ));
+    }
+    if st.max_tunnel_streak > 0 && st.tunnel_streak >= st.max_tunnel_streak {
+        return Some(format!(
+            "{} consecutive micro-tweak/tunnel iterations without graduating to a new milestone — inspect scope and steer or `/loop resume` explicitly",
+            st.tunnel_streak
+        ));
+    }
+    None
+}
+
 fn strip_line_suffix(path: &str) -> &str {
     let Some((base, suffix)) = path.rsplit_once(':') else {
         return path;
@@ -336,9 +859,24 @@ pub(crate) fn register_costly_actions(st: &mut LoopState, actions: &[String]) ->
 /// ledger lets a genuinely new mutation/verification/submission/status result
 /// reset a stall while repeated polling of the same receipt remains stale.
 pub(crate) fn register_outcome_actions(st: &mut LoopState, actions: &[String]) -> usize {
+    register_filtered_outcome_actions(st, actions, false)
+}
+
+/// Like [`register_outcome_actions`], but when `ignore_untracked_mutations` is
+/// true (tracked code workspace with `!candidate_code_changed`), `mutation:*`
+/// tool calls that only wrote notes/docs/roam/scratch files cannot spoof code
+/// progress and reset `stale_count`.
+pub(crate) fn register_filtered_outcome_actions(
+    st: &mut LoopState,
+    actions: &[String],
+    ignore_untracked_mutations: bool,
+) -> usize {
     const MAX_ACTIONS: usize = 512;
     let mut novel = 0;
     for action in actions {
+        if ignore_untracked_mutations && action.starts_with("mutation:") {
+            continue;
+        }
         if !st.outcome_actions_seen.contains(action) {
             st.outcome_actions_seen.push(action.clone());
             novel += 1;
@@ -408,10 +946,9 @@ pub(crate) fn attach_measurement_results(st: &mut LoopState, tools: &ToolStripSn
             .find(|row| row.result.is_none() && row.verifier.command == command)
         {
             if row.local_score.is_none() {
-                let (score, _) =
-                    crate::drive::labyrinth::search_wheel::parse_score_and_components(
-                        &measured.excerpt,
-                    );
+                let (score, _) = crate::drive::labyrinth::search_wheel::parse_score_and_components(
+                    &measured.excerpt,
+                );
                 row.local_score = score;
             }
             row.result = Some(measured.excerpt.clone());
@@ -545,14 +1082,15 @@ pub(crate) fn reconcile_submission_results(st: &mut LoopState) -> usize {
         return 0;
     };
     let results = match crate::agent::harness::cartridges::active()
-        .map_or(Ok(Vec::new()), |cartridge| cartridge.hooks().terminal_results(workspace))
-    {
-            Ok(results) => results,
-            Err(error) => {
-                st.verifier_blocked = Some(error);
-                return 0;
-            }
-        };
+        .map_or(Ok(Vec::new()), |cartridge| {
+            cartridge.hooks().terminal_results(workspace)
+        }) {
+        Ok(results) => results,
+        Err(error) => {
+            st.verifier_blocked = Some(error);
+            return 0;
+        }
+    };
     let mut improvements = 0;
     for row in results {
         if row.dispatch_owner.as_deref() != Some(st.id.as_str()) {
@@ -636,6 +1174,23 @@ pub(crate) fn observe_workspace_change(st: &mut LoopState) -> bool {
     if current.is_some() {
         st.last_workspace_fingerprint = current;
     }
+    changed
+}
+
+/// Compare actual candidate/editable source code inside the Git or competition
+/// repository (excluding markdown notes, `memory/`, `HANDOFF.md`, and outside
+/// scratch folders) with the preceding iteration. Falls back to
+/// `workspace_changed` when the workspace has no Git repository.
+pub(crate) fn observe_candidate_code_change(st: &mut LoopState, workspace_changed: bool) -> bool {
+    let current = st
+        .workspace
+        .as_deref()
+        .and_then(|ws| crate::agent::harness::candidate_source_fingerprint_for_task(ws, &st.task));
+    let Some(after) = current else {
+        return workspace_changed;
+    };
+    let changed = matches!(st.last_candidate_fingerprint, Some(before) if before != after);
+    st.last_candidate_fingerprint = Some(after);
     changed
 }
 

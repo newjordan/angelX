@@ -1,5 +1,5 @@
 # Operator-locked systems. Sealed by scripts/check/check-locks.sh --seal.
 # A mismatch means a locked file changed without operator re-seal.
 e43954a0bcf81d9649b42c7fb20c0327a038ad0595e7178b1c7cffcd9ca89999  cockpit/src/agent/harness/book/d3456_advisories.rs
-f88a0e6c136a654fa2fbd81aca14bdb5a60902dba1b6b8e967534a756277d6d9  cockpit/src/drive/loop_ctl.rs
-a4e8a4d07a2a6cbc31a2a95bb7a067164ec02ae3afbb59185a2d7a86ffb1c2d9  cockpit/src/drive/loop_ctl/evidence.rs
+5f2d51b0cf213fcb45ac0eb93a9f320f87a4a213ad68eb583458201a523855c5  cockpit/src/drive/loop_ctl.rs
+1c0b5bb8b86d28ae7b7d64f97e2dbbf011b67b8e303b8a802bd3fc3f84099dc4  cockpit/src/drive/loop_ctl/evidence.rs

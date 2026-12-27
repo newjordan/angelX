@@ -658,3 +658,476 @@ fn a_changed_reply_with_fresh_findings_still_resets_staleness() {
     );
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+#[test]
+fn plain_loop_tracks_nested_candidate_code_accrues_stall_and_breaks_fake_momentum() {
+    let _env = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-wrapper-antispin-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let repo = root.join("bench-target");
+    let solver_dir = repo.join("solvers/gpu-track");
+    let mem_dir = solver_dir.join("memory");
+    let ops_dir = root.join("ops");
+    std::fs::create_dir_all(&mem_dir).unwrap();
+    std::fs::create_dir_all(&ops_dir).unwrap();
+    std::fs::write(
+        repo.join("benchmark.json"),
+        r#"{"name":"bench-target","tracks":[{"name":"gpu-track","editablePaths":["solvers/gpu-track"]}]}"#,
+    )
+    .unwrap();
+    std::fs::write(solver_dir.join("solver.cu"), "// v1\n").unwrap();
+    std::fs::write(mem_dir.join("README.md"), "# notes\n").unwrap();
+
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "seed"]);
+
+    assert!(
+        crate::drive::loop_ctl::git_head(Some(&root)).is_some(),
+        "git_head should resolve nested repo HEAD"
+    );
+
+    // Plain (non-podrace) loop must still accrue staleness and break momentum
+    // when only notes/HANDOFF/ops scratch churn changes.
+    let mut st = LoopState {
+        podrace: false,
+        pivot: 2,
+        workspace: Some(root.clone()),
+        last_workspace_fingerprint: crate::agent::harness::workspace_activity_fingerprint(&root),
+        last_candidate_fingerprint: crate::agent::harness::candidate_source_fingerprint(&root),
+        ..LoopState::default()
+    };
+    assert!(st.last_candidate_fingerprint.is_some());
+
+    // Simulate fake overdrive momentum carried from tool calls that exit 0.
+    let mut eng = crate::agent::harness::MomentumEngine::new();
+    for _ in 0..25 {
+        let _ = eng.observe_tool(true);
+    }
+    st.momentum = eng.snapshot();
+    assert!(st.momentum.streak >= 25);
+
+    for i in 1..=3 {
+        std::fs::write(
+            ops_dir.join(format!("proof_{i}.cpp")),
+            format!("// proof {i}\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join("HANDOFF.md"), format!("handoff {i}\n")).unwrap();
+        std::fs::write(mem_dir.join("README.md"), format!("# notes\niter {i}\n")).unwrap();
+        apply_reply_with_tools(
+            &mut st,
+            &format!("DIRECTION: offline proof {i}"),
+            &ToolStripSnapshot {
+                calls: 5,
+                ..ToolStripSnapshot::default()
+            },
+        );
+        let row = st.log.last().unwrap();
+        assert!(
+            row.workspace_changed,
+            "scratch churn flips workspace_changed"
+        );
+        assert!(
+            !row.candidate_code_changed,
+            "notes/memory/ops churn must NOT count as candidate_code_changed"
+        );
+    }
+    assert_eq!(
+        st.stale_count, 3,
+        "plain loop must accrue staleness when only notes/scratch change"
+    );
+    assert_eq!(
+        st.momentum.streak, 0,
+        "stalled zero-code iterations must break fake momentum streaks in every loop mode"
+    );
+
+    // Editing actual target source code flips candidate_code_changed to true and resets stale_count.
+    std::fs::write(solver_dir.join("solver.cu"), "// v2 structural rewrite\n").unwrap();
+    apply_reply_with_tools(
+        &mut st,
+        "DIRECTION: rewrite kernel tile",
+        &ToolStripSnapshot {
+            calls: 2,
+            ..ToolStripSnapshot::default()
+        },
+    );
+    assert!(
+        st.log.last().unwrap().candidate_code_changed,
+        "editing solvers/gpu-track/solver.cu must register candidate_code_changed"
+    );
+    assert_eq!(
+        st.stale_count, 0,
+        "real target source edit resets staleness in a normal loop"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn self_authored_ledger_citations_do_not_reset_staleness() {
+    let _env = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-ledger-farming-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let docs = root.join("docs/apprenticeship");
+    let roam = root.join("roam/drafts");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::create_dir_all(&roam).unwrap();
+    std::fs::write(docs.join("STATE.md"), "# state\n").unwrap();
+    std::fs::write(roam.join("CHECKPOINT.md"), "# checkpoint\n").unwrap();
+    std::fs::write(root.join("README.md"), "# readme\n").unwrap();
+    std::fs::write(root.join("RUNBOARD.md"), "# runboard\n").unwrap();
+
+    let mut st = LoopState {
+        workspace: Some(root.clone()),
+        ..LoopState::default()
+    };
+    let tools = ToolStripSnapshot {
+        calls: 2,
+        ..ToolStripSnapshot::default()
+    };
+
+    for (i, cite) in [
+        "file:docs/apprenticeship/STATE.md:1",
+        "file:roam/drafts/CHECKPOINT.md:1",
+        "file:README.md:1",
+        "file:RUNBOARD.md:1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = format!(
+            "DIRECTION: write status note {i}\nFINDINGS:\n- logged progress update {i} [evidence: {cite}]"
+        );
+        assert_eq!(
+            apply_reply_with_tools(&mut st, &reply, &tools),
+            0,
+            "self-authored ledger citation {cite} must not earn substantive progress credit"
+        );
+    }
+    assert_eq!(st.findings.len(), 4, "notes still preserved in ledger");
+    assert_eq!(st.ledger_only_streak, 4);
+    assert_eq!(
+        st.stale_count, 4,
+        "self-authored ledger citations must accrue staleness instead of resetting it"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn undeployed_hold_spiral_accrues_stall_breaks_momentum_and_triggers_pause_reason() {
+    let _env = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-hold-spiral-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("engine.js"), "// live\n").unwrap();
+
+    let mut st = LoopState {
+        workspace: Some(root.clone()),
+        max_hold_streak: 5,
+        ..LoopState::default()
+    };
+    let mut eng = crate::agent::harness::MomentumEngine::new();
+    for _ in 0..20 {
+        let _ = eng.observe_tool(true);
+    }
+    st.momentum = eng.snapshot();
+    assert!(st.momentum.streak >= 20);
+
+    let tools = ToolStripSnapshot {
+        calls: 3,
+        ..ToolStripSnapshot::default()
+    };
+    for i in 1..=5 {
+        let reply = format!(
+            "DIRECTION: refine offline canyon candidate {i}\nFINDINGS:\n- Candidate {i} remains HOLD pending clearance. Nothing deployed; offline math passed. [evidence: file:engine.js:1]"
+        );
+        apply_reply_with_tools(&mut st, &reply, &tools);
+        assert_eq!(st.hold_streak, i);
+        if i >= 2 {
+            assert!(
+                st.stale_count >= i - 1,
+                "HOLD streak >= 2 must accrue staleness despite file citations"
+            );
+            assert_eq!(
+                st.momentum.streak, 0,
+                "HOLD spiral must break fake momentum streak"
+            );
+        }
+    }
+    let why = anti_churn_pause_reason(&st).expect("5 consecutive HOLD iterations must pause");
+    assert!(why.contains("5 consecutive undeployed/HOLD"), "{why}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn micro_tweak_doorstep_tunnel_accrues_stall_and_breaks_momentum_without_false_positives() {
+    let _env = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-micro-tunnel-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("arrival.py"), "# code\n").unwrap();
+
+    let mut st = LoopState {
+        workspace: Some(root.clone()),
+        max_tunnel_streak: 8,
+        ..LoopState::default()
+    };
+    let mut eng = crate::agent::harness::MomentumEngine::new();
+    for _ in 0..18 {
+        let _ = eng.observe_tool(true);
+    }
+    st.momentum = eng.snapshot();
+    let tools = ToolStripSnapshot {
+        calls: 4,
+        ..ToolStripSnapshot::default()
+    };
+
+    // Warm up 3 distinct iterations on the same narrow entity, then spiral into sub-mm tweaks.
+    let directions = [
+        "Seed frame geometry and terrace arrival",
+        "Check apron stone and terrace footing",
+        "Measure threshold lip and terrace grade",
+        "Shift terrace return 2.7 mm toward deck under ±5 mm placement tolerance",
+        "Measure terrace spill at 160.2 mm and 54.32 cm³ retained volume",
+        "Check terrace 0.988 µm root gap and 2.981 mm vs 2.982 mm water sheet",
+        "Test terrace 20.2 mm vs 20.1 mm sliding stop clearance on v109",
+        "Adjust terrace lip clearance by 0.5 mm under ±1 mm setback tolerance",
+        "Recheck terrace return lap 5.1 mm with 1.2 mm shoulder clearance",
+        "Verify terrace apron tolerance 0.3 mm across v111 probe",
+        "Tune terrace sliding stop setback 19.9 mm under ±2 mm drift",
+    ];
+    for (idx, dir) in directions.iter().enumerate() {
+        let reply = format!(
+            "DIRECTION: {dir}\nFINDINGS:\n- Measured {idx}.5 mm clearance and ±1 mm tolerance on probe_v{n}.py [evidence: file:arrival.py:1]",
+            n = 100 + idx
+        );
+        apply_reply_with_tools(&mut st, &reply, &tools);
+    }
+    assert!(
+        st.tunnel_streak >= 8,
+        "micro-tweak tunnel must climb, got {}",
+        st.tunnel_streak
+    );
+    assert!(
+        st.stale_count >= 5,
+        "tunnel streak >= 4 must accrue staleness instead of resetting to 0, got {}",
+        st.stale_count
+    );
+    assert_eq!(st.momentum.streak, 0, "micro-tunnel must break momentum");
+    let why = anti_churn_pause_reason(&st).expect("8 consecutive tunnel iterations must pause");
+    assert!(why.contains("micro-tweak/tunnel"), "{why}");
+
+    // Macro breakthrough on an unrelated milestone resets tunnel_streak cleanly.
+    apply_reply_with_tools(
+        &mut st,
+        "DIRECTION: Construct Venetian waterfront canal foundation and bridge network\nFINDINGS:\n- Implemented canal pile generator and bridge spans [evidence: file:arrival.py:1]",
+        &tools,
+    );
+    assert_eq!(st.tunnel_streak, 0);
+    assert_eq!(st.stale_count, 0);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn roam_and_apprenticeship_scratch_churn_does_not_count_as_candidate_code() {
+    let _env = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-roam-scratch-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let lab = root.join("arch-lab");
+    let other = root.join("other-repo");
+    std::fs::create_dir_all(lab.join("core")).unwrap();
+    std::fs::create_dir_all(lab.join("roam/drafts/trial-120")).unwrap();
+    std::fs::create_dir_all(lab.join("build/apprenticeship/trial-111")).unwrap();
+    std::fs::create_dir_all(other.join("src")).unwrap();
+    std::fs::write(lab.join("core/arch.py"), "# v1\n").unwrap();
+    std::fs::write(other.join("src/lib.rs"), "// other\n").unwrap();
+
+    for repo in [&lab, &other] {
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "test@example.com"],
+            &["config", "user.name", "Test"],
+            &["add", "."],
+            &["commit", "-q", "-m", "seed"],
+        ] {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+    }
+
+    let task = "Every iteration work only in arch-lab on real architecture";
+    let fp1 = crate::agent::harness::candidate_source_fingerprint_for_task(&root, task)
+        .expect("multi-repo parent should resolve named child repo arch-lab");
+
+    // Writing roam/ and build/apprenticeship/ scratch scripts must NOT change candidate fingerprint.
+    std::fs::write(lab.join("roam/drafts/trial-120/study.py"), "# scratch\n").unwrap();
+    std::fs::write(
+        lab.join("build/apprenticeship/trial-111/audit111.py"),
+        "# scratch\n",
+    )
+    .unwrap();
+    let fp2 = crate::agent::harness::candidate_source_fingerprint_for_task(&root, task).unwrap();
+    assert_eq!(
+        fp1, fp2,
+        "roam/ and apprenticeship/ scratch files must not flip candidate_source_fingerprint"
+    );
+
+    // Editing real source in arch-lab/core/arch.py MUST change candidate fingerprint.
+    std::fs::write(lab.join("core/arch.py"), "# v2 real vault\n").unwrap();
+    let fp3 = crate::agent::harness::candidate_source_fingerprint_for_task(&root, task).unwrap();
+    assert_ne!(fp2, fp3, "real source edit must flip candidate fingerprint");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn non_podrace_code_repo_blocks_scratch_mutation_spoofing_and_consecutive_passive_prose() {
+    let _env = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!(
+        "angel-nonpodrace-passive-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("roam/drafts")).unwrap();
+    std::fs::write(root.join("src/engine.py"), "# v1\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "Test"],
+        &["add", "."],
+        &["commit", "-q", "-m", "seed"],
+    ] {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    }
+
+    let mut st = LoopState {
+        podrace: false,
+        workspace: Some(root.clone()),
+        last_workspace_fingerprint: crate::agent::harness::workspace_activity_fingerprint(&root),
+        last_candidate_fingerprint: crate::agent::harness::candidate_source_fingerprint(&root),
+        ..LoopState::default()
+    };
+    assert!(st.last_candidate_fingerprint.is_some());
+
+    // Iter 1: one recon/read-only iteration is permitted.
+    apply_reply_with_tools(
+        &mut st,
+        "DIRECTION: inspect engine entry\nFINDINGS:\n- engine starts at line 1 [evidence: file:src/engine.py:1]",
+        &ToolStripSnapshot {
+            calls: 2,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        st.stale_count, 0,
+        "single initial recon iteration is allowed"
+    );
+
+    // Seed fake OVERDRIVE momentum, then write ONLY to roam/ (scratch) + emit fresh file prose
+    // + a `mutation:write_file` outcome action. None of those may reset staleness on iter 2+.
+    let mut eng = crate::agent::harness::MomentumEngine::new();
+    for _ in 0..18 {
+        let _ = eng.observe_tool(true);
+    }
+    st.momentum = eng.snapshot();
+    std::fs::write(root.join("roam/drafts/study.py"), "# offline draft 1\n").unwrap();
+    apply_reply_with_tools(
+        &mut st,
+        "DIRECTION: audit second angle\nFINDINGS:\n- engine still clean on line 1 [evidence: file:src/engine.py:1]",
+        &ToolStripSnapshot {
+            calls: 3,
+            outcome_actions: vec!["mutation:write_file:result=scratch1".into()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        st.log.last().unwrap().novel_outcome_actions,
+        0,
+        "mutation:* actions with zero target code edits must not be credited"
+    );
+    assert_eq!(
+        st.stale_count, 1,
+        "consecutive passive reading + scratch writes must accrue staleness in non-podrace repos"
+    );
+    assert_eq!(
+        st.momentum.streak, 0,
+        "consecutive passive reading must break fake momentum"
+    );
+
+    // Iter 3: another passive iteration with a status poll still accrues staleness.
+    std::fs::write(root.join("roam/drafts/study2.py"), "# offline draft 2\n").unwrap();
+    apply_reply_with_tools(
+        &mut st,
+        "DIRECTION: audit third angle\nFINDINGS:\n- noticed another comment [evidence: file:src/engine.py:1]",
+        &ToolStripSnapshot {
+            calls: 3,
+            outcome_actions: vec![
+                "mutation:write_file:result=scratch2".into(),
+                "outcome:shell:git status:result=abc".into(),
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(st.stale_count, 2);
+
+    // Iter 4: editing real target source resets staleness and stall_pivots.
+    st.stall_pivots = 1;
+    std::fs::write(root.join("src/engine.py"), "# v2 real feature\n").unwrap();
+    apply_reply_with_tools(
+        &mut st,
+        "DIRECTION: ship real engine update\nFINDINGS:\n- added real feature [evidence: file:src/engine.py:1]",
+        &ToolStripSnapshot {
+            calls: 2,
+            ..Default::default()
+        },
+    );
+    assert!(st.log.last().unwrap().candidate_code_changed);
+    assert_eq!(st.stale_count, 0);
+    assert_eq!(st.stall_pivots, 0);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
