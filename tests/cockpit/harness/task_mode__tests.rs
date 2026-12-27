@@ -1693,7 +1693,10 @@ fn a_small_workspace_takes_the_light_start_and_an_explicit_setting_wins() {
     assert!(std::env::var_os("ANGEL_TASK_RECON").is_none());
     assert!(std::env::var_os("ANGEL_HASHLINE_ANCHORS").is_none());
     for key in SPEED_STACK {
-        assert!(std::env::var_os(key).is_none(), "{key} set for a large workspace");
+        assert!(
+            std::env::var_os(key).is_none(),
+            "{key} set for a large workspace"
+        );
     }
 
     let small = base.join("small");
@@ -1707,7 +1710,11 @@ fn a_small_workspace_takes_the_light_start_and_an_explicit_setting_wins() {
     assert_eq!(std::env::var("ANGEL_HASHLINE_ANCHORS").unwrap(), "0");
     assert_eq!(std::env::var("ANGEL_TASK_RECON").unwrap(), "repo");
     for key in SPEED_STACK {
-        let want = if key == "ANGEL_TASK_END_AT_GREEN" { "0" } else { "1" };
+        let want = if key == "ANGEL_TASK_END_AT_GREEN" {
+            "0"
+        } else {
+            "1"
+        };
         assert_eq!(std::env::var(key).unwrap(), want, "{key}");
     }
     let _ = std::fs::remove_dir_all(&base);

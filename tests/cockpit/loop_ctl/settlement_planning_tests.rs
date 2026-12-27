@@ -1,8 +1,8 @@
 #![cfg(feature = "delve")]
 use super::*;
+use crate::delve::world_viz::World;
 use crate::drive::together_settlement::planning;
 use angel_realm_host::together_settlement;
-use crate::delve::world_viz::World;
 use serde_json::{Value, json};
 
 struct Fixture(PathBuf);
@@ -236,6 +236,8 @@ fn settlement_planning_unavailable_map_and_invalid_provenance_cannot_expand_auth
     assert!(!st.settlement_plans.contains_key(&99));
     assert!(!st.settlement_plans.contains_key(&1));
     let mut store = together_settlement::Store::beside(None, 77, "Miner").unwrap();
-    store.sync_with_plans(&st.summary(), false, &durable.plans).unwrap();
+    store
+        .sync_with_plans(&st.summary(), false, &durable.plans)
+        .unwrap();
     assert_eq!(store.site.work, 2);
 }

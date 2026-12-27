@@ -323,10 +323,7 @@ pub(crate) fn parse_task_args(
                     ));
                 }
                 let Some(value) = args.next() else {
-                    return Err(TaskCliError::missing(
-                        "--system-prompt requires text",
-                        out,
-                    ));
+                    return Err(TaskCliError::missing("--system-prompt requires text", out));
                 };
                 if value.trim().is_empty() {
                     return Err(TaskCliError::invalid(
@@ -549,6 +546,14 @@ pub(crate) fn competition_engineering_contract() -> &'static str {
      - Verifier-contract fidelity: audit the actual verifier and scoring code; use every operation permitted by the contract without self-imposed restrictions, and never submit unverified or approximate hacks that fail exactness/edge gates.\n\
      - Frontier-win & Pareto discipline: bank and submit ANY verified strict improvement over the live leaderboard frontier immediately (including 0.01-unit / <0.1% wins on precision or proof-bound boards — never discard or delay a real win chasing an arbitrary percentage leap); attack the dominant structural bottleneck for new prototypes, and fuse unfused Pareto component wins before redundant exploration.\n\
      - Deliver-first & atomic replacement: check CPU/RAM limits before heavy runs, run a fast smoke/component gate (seconds) before multi-minute builds or full replays, NEVER overwrite or discard a verified winner before a replacement passes, and ship verified wins promptly instead of repeating --dry-run."
+}
+
+pub(crate) fn autonomous_delivery_contract() -> &'static str {
+    "## Autonomous delivery contract\n\
+     - Macro milestones over micro-polishing: work against the ORIGINAL operator goal and ship real target source changes every cycle. Once a detail works at the macro level, GRADUATE it and advance to the next unstarted milestone instead of chasing sub-millimeter tolerances, cosmetic variant clones, or self-generated prerequisites.\n\
+     - No self-imposed out-of-spec restrictions: treat the operator goal, real target codebase, and executable tests/verifiers as ground truth. Do NOT invent unrequested worst-case constraints or extra prerequisite hurdles that stall macro delivery; cap exploratory non-shipping side-branches at 1–2 iterations before integrating or discarding cleanly.\n\
+     - Build forward & never stack HOLD drafts: build forward from the verified working state and verify changes in the live target (real build, test, preview, or render). Never stack offline-only patches or `HOLD` drafts in scratch/roam folders, and skip standalone housekeeping turns; if blocked on operator input or resources, report the exact blocker plainly.\n\
+     - Real evidence only: passive reading, status polling, scratch-folder edits, and citing self-authored notes (`STATE.md`, `CHECKPOINT.md`, `RUNBOARD.md`, `README.md`, `HANDOFF.md`) do NOT count as progress and will accrue staleness and break momentum."
 }
 
 pub(crate) fn task_engineering_contract() -> Option<String> {
