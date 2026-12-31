@@ -2570,6 +2570,7 @@ fn solo(name: &str, available: bool) -> Agent {
 
 fn bag_of(agents: Vec<Agent>) -> Bag {
     Bag {
+        named_local_modes: false,
         codex_startup: None,
         agents,
         in_hand: 0,
@@ -6001,6 +6002,131 @@ fn folklore_names_promote_but_never_declare_no() {
     assert_eq!(folklore_reasoning("o3-mini"), Some(true));
     assert_eq!(folklore_reasoning("tencent/hy3:free"), None);
     assert_eq!(folklore_reasoning("gemma-4-27b-it"), None);
+}
+
+fn local_gateway_bag() -> Bag {
+    let catalog = Arc::new(crate::agent::codex_catalog::CatalogLoad::load(
+        None,
+        Vec::new,
+    ));
+    Bag::standard_in_run(Arc::new(crate::agent::codex_startup::CodexStartup {
+        selection: codex_selection::Selection {
+            model: String::new(),
+            effort: String::new(),
+            model_source: "fallback",
+            effort_source: "fallback",
+            error: None,
+        },
+        catalog,
+        shared: None,
+    }))
+}
+
+#[test]
+fn local_gateway_modes_share_one_probe_and_select_the_model_on_the_wire() {
+    use crate::ui::agent_panel::controls::AgentMenuKind;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let _guard = env_lock();
+    let mut app = crate::seed_preview_app();
+    let catalog = r#"{"data":[
+      {"id":"other/default","max_model_len":1024},
+      {"id":"vendor/a","max_model_len":8192,"supported_reasoning_levels":["low"]},
+      {"id":"vendor/b","max_model_len":32768,"supported_reasoning_levels":[{"effort":"high"}]}
+    ]}"#;
+    let reply =
+        r#"{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+    let (url, requests, server) = serve_seq(vec![json_response(catalog), json_response(reply)]);
+    let _url = ScopedEnv::set("ANGEL_LOCAL_URL", &format!("{url}/v1"));
+    let _models = ScopedEnv::set("ANGEL_LOCAL_MODELS", " vendor/b, vendor/a, ,vendor/b ");
+    let _pin = ScopedEnv::set("ANGEL_LOCAL_MODEL", "other/default");
+    let _extra = ScopedEnv::unset("ANGEL_LOCAL_URLS");
+    let _driver = ScopedEnv::set("ANGEL_DRIVER", "local");
+    let _sweep = ScopedEnv::set("ANGEL_BAG_PROBE", "0");
+    let _scan = ScopedEnv::set("ANGEL_SCAN", "0");
+    let _probe = ScopedEnv::set("ANGEL_PROBE", "0");
+    app.bag = local_gateway_bag();
+
+    let choices = app.bag.route_choices();
+    let ids: Vec<_> = choices
+        .iter()
+        .filter(|c| c.agent == "local" && c.driver == "local")
+        .map(|c| c.model.as_str())
+        .collect();
+    assert_eq!(ids, ["vendor/b", "vendor/a"]);
+    assert_eq!(app.bag.in_hand().metadata().unwrap().context_window, 32768);
+    assert_eq!(app.bag.reasoning_levels(), &["high"]);
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(
+        app.bag.in_hand().model_identity().as_deref(),
+        Some("vendor/a")
+    );
+    app.input = "draft".into();
+    app.cursor = 5;
+    app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    assert_eq!(app.cursor, 4, "an arrow still edits a draft");
+    app.input.clear();
+    app.cursor = 0;
+    app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    assert_eq!(
+        app.bag.in_hand().model_identity().as_deref(),
+        Some("vendor/b")
+    );
+
+    app.input = "/model vendor/a".into();
+    app.cursor = app.input.chars().count();
+    app.submit();
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        app.bag.in_hand().model_identity().as_deref(),
+        Some("vendor/a")
+    );
+    app.input = "/think".into();
+    app.cursor = app.input.chars().count();
+    app.submit();
+    assert_eq!(app.agent_menu.unwrap().kind, AgentMenuKind::Thinking);
+    assert_eq!(app.bag.reasoning_levels(), &["low"]);
+    let selected = app.bag.in_hand();
+    assert_eq!(selected.metadata().unwrap().context_window, 8192);
+    assert!(selected.set_reasoning_effort("high").is_none());
+    assert_eq!(selected.set_reasoning_effort("LOW").as_deref(), Some("low"));
+    selected.chat(&[ChatMsg::user("hello")], &[]).unwrap();
+
+    server.join().unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("GET /v1/models "));
+    assert!(requests[1].starts_with("POST /v1/chat/completions "));
+    let body: serde_json::Value =
+        serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["model"], "vendor/a");
+    assert_eq!(body["reasoning_effort"], "low");
+}
+
+#[test]
+fn local_gateway_unset_keeps_both_legacy_identity_paths() {
+    let _guard = env_lock();
+    let _list = ScopedEnv::unset("ANGEL_LOCAL_MODELS");
+    let _extra = ScopedEnv::unset("ANGEL_LOCAL_URLS");
+    let _driver = ScopedEnv::set("ANGEL_DRIVER", "local");
+    let _sweep = ScopedEnv::set("ANGEL_BAG_PROBE", "0");
+    let _scan = ScopedEnv::set("ANGEL_SCAN", "0");
+    let _probe = ScopedEnv::set("ANGEL_PROBE", "0");
+    for (pin, expected) in [(None, "first"), (Some("second"), "second")] {
+        let (url, requests, server) = serve_seq(vec![json_response(
+            r#"{"data":[{"id":"first"},{"id":"second"}]}"#,
+        )]);
+        let _url = ScopedEnv::set("ANGEL_LOCAL_URL", &format!("{url}/v1"));
+        let _pin = match pin {
+            Some(model) => ScopedEnv::set("ANGEL_LOCAL_MODEL", model),
+            None => ScopedEnv::unset("ANGEL_LOCAL_MODEL"),
+        };
+        let bag = local_gateway_bag();
+        assert_eq!(bag.in_hand().model_identity().as_deref(), Some(expected));
+        assert_eq!(bag.agents[0].slots.len(), 2, "one direct mode plus swarm");
+        server.join().unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
 }
 
 #[test]
