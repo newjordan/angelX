@@ -402,6 +402,8 @@ pub(crate) fn direct_sota_agent(
 }
 
 pub struct Bag {
+    /// Only an explicitly named local box takes the empty composer’s arrow keys.
+    pub(crate) named_local_modes: bool,
     pub(crate) codex_startup: Option<Arc<crate::agent::codex_startup::CodexStartup>>,
     /// Agents (boxes), each owning its modes. `Tab` cycles these.
     pub(crate) agents: Vec<Agent>,
@@ -457,6 +459,8 @@ struct BootstrapSlotSpec {
     env_key: &'static str,
     port: u16,
     is_swarm: bool,
+    /// A named mode of the primary local endpoint.
+    model: Option<String>,
     /// An explicit endpoint (an `ANGEL_LOCAL_URLS` entry); `None` resolves
     /// `ANGEL_{env_key}_URL` as usual.
     url: Option<String>,
@@ -490,6 +494,7 @@ fn extra_local_slots(raw: &str) -> Vec<BootstrapSlotSpec> {
                 env_key: "LOCAL",
                 port: 0,
                 is_swarm: false,
+                model: None,
                 url: Some(url.to_string()),
             })
         })
@@ -509,22 +514,34 @@ impl Bag {
     /// one expandable self-hosted box. `ANGEL_LOCAL_URL` is its first mode
     /// (plain and as a swarm); every `ANGEL_LOCAL_URLS` entry is another mode.
     fn bootstrap_specs(getenv: impl Fn(&str) -> Option<String>) -> Vec<BootstrapBoxSpec> {
-        let mut local_slots = vec![
-            BootstrapSlotSpec {
-                label: "local".to_string(),
-                env_key: "LOCAL",
-                port: 8080,
-                is_swarm: false,
-                url: None,
-            },
-            BootstrapSlotSpec {
-                label: "swarm".to_string(),
-                env_key: "LOCAL",
-                port: 8080,
-                is_swarm: true,
-                url: None,
-            },
-        ];
+        let primary = BootstrapSlotSpec {
+            label: "local".into(),
+            env_key: "LOCAL",
+            port: 8080,
+            is_swarm: false,
+            model: None,
+            url: None,
+        };
+        let mut local_slots = Vec::new();
+        let models = getenv("ANGEL_LOCAL_MODELS").unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        for id in models.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+            if seen.insert(id) {
+                local_slots.push(BootstrapSlotSpec {
+                    label: id.to_owned(),
+                    model: Some(id.to_owned()),
+                    ..primary.clone()
+                });
+            }
+        }
+        if local_slots.is_empty() {
+            local_slots.push(primary.clone());
+        }
+        local_slots.push(BootstrapSlotSpec {
+            label: "swarm".into(),
+            is_swarm: true,
+            ..primary
+        });
         local_slots.extend(extra_local_slots(
             getenv("ANGEL_LOCAL_URLS").as_deref().unwrap_or_default(),
         ));
@@ -590,6 +607,7 @@ impl Bag {
         let probe = env_flag("ANGEL_PROBE", false);
 
         let mut agents: Vec<Agent> = Vec::new();
+        let mut named_local_modes = false;
         // Every (club, availability-bit) the prober should refresh, flattened.
         let mut probe_targets: Vec<(Arc<dyn Club>, Arc<AtomicBool>)> = Vec::new();
         // Metered SOTA links that can feed the explicit SOTA-MOA option. These are
@@ -631,6 +649,9 @@ impl Bag {
                 .map(|h| h.ip.clone())
                 .unwrap_or_else(|| fallback_ip.to_string());
             let mut built: Vec<Slot> = Vec::new();
+            let catalog =
+                http::LocalCatalog::for_models(slots.iter().filter_map(|s| s.model.as_deref()));
+            named_local_modes |= catalog.is_some();
             for slot_spec in slots {
                 let label = slot_spec.label.as_str();
                 let env_key = slot_spec.env_key;
@@ -642,8 +663,10 @@ impl Bag {
                     Some(url) => (url.clone(), String::new()),
                     None => (
                         resolve_club_url(env_key, host, port, fallback_ip, &tailnet),
-                        std::env::var(format!("ANGEL_{env_key}_MODEL"))
-                            .ok()
+                        slot_spec
+                            .model
+                            .clone()
+                            .or_else(|| std::env::var(format!("ANGEL_{env_key}_MODEL")).ok())
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty())
                             .unwrap_or_default(),
@@ -654,9 +677,21 @@ impl Bag {
                 // resolve sibling clubs by label. Without an env pin the club
                 // follows the rig's live checkpoint — swapping models on a box
                 // renames and re-scores the slot without a cockpit restart.
-                let mut http = HttpClub::new(label, url.clone(), model.clone(), key.clone());
+                // The slot label identifies the mode, but the endpoint's credential,
+                // dialect, and other ANGEL_LOCAL_* controls still belong to local.
+                let name = if slot_spec.model.is_some() {
+                    "local"
+                } else {
+                    label
+                };
+                let mut http = HttpClub::new(name, url.clone(), model.clone(), key.clone());
                 if model.is_empty() {
                     http = http.follow_backend();
+                }
+                if slot_spec.url.is_none()
+                    && let Some(catalog) = &catalog
+                {
+                    http = http.with_local_catalog(slot_spec.model.as_deref(), Arc::clone(catalog));
                 }
                 let club: Arc<dyn Club> = Arc::new(http);
                 // Load pessimistically: a fleet model does NOT appear or become
@@ -1291,6 +1326,7 @@ impl Bag {
             spawn_prober(probe_targets, probe_interval());
         }
         let bag = Self {
+            named_local_modes,
             codex_startup: Some(codex_startup),
             agents,
             in_hand,
@@ -1473,6 +1509,7 @@ impl Bag {
             latency: Duration::ZERO,
         });
         Self {
+            named_local_modes: false,
             codex_startup: None,
             agents: vec![Agent {
                 name: "practice".to_string(),
@@ -2470,6 +2507,7 @@ impl Bag {
             a.settle_active();
         }
         Self {
+            named_local_modes: false,
             codex_startup: None,
             agents,
             in_hand: 0,
@@ -2512,6 +2550,7 @@ impl Bag {
             },
         });
         Self {
+            named_local_modes: false,
             codex_startup: None,
             agents: vec![
                 Agent {
@@ -2592,6 +2631,7 @@ impl Bag {
             },
         });
         Self {
+            named_local_modes: false,
             codex_startup: None,
             agents: vec![
                 Agent {
@@ -2633,6 +2673,7 @@ impl Bag {
             metadata: RouteMetadata::default(),
         });
         Self {
+            named_local_modes: false,
             codex_startup: None,
             agents: vec![
                 Agent {

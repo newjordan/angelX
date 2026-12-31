@@ -55,3 +55,34 @@ fn local_urls_expand_the_one_local_box() {
         ]
     );
 }
+
+#[test]
+fn blank_model_list_preserves_the_local_pin_or_follow_slots() {
+    let blank = Bag::bootstrap_specs(|k| (k == "ANGEL_LOCAL_MODELS").then(|| " , , ".into()));
+    assert_eq!(blank, Bag::bootstrap_specs(|_| None));
+}
+
+#[test]
+fn local_model_list_leaves_swarm_and_extra_endpoints_in_place() {
+    let boxes = Bag::bootstrap_specs(|k| match k {
+        "ANGEL_LOCAL_MODELS" => Some(" b, a,b, ".into()),
+        "ANGEL_LOCAL_URLS" => Some("more=http://elsewhere/v1".into()),
+        _ => None,
+    });
+    let slots = &boxes[0].slots;
+    let layout: Vec<_> = slots
+        .iter()
+        .map(|s| (s.label.as_str(), s.model.as_deref()))
+        .collect();
+    assert_eq!(
+        layout,
+        [
+            ("b", Some("b")),
+            ("a", Some("a")),
+            ("swarm", None),
+            ("more", None)
+        ]
+    );
+    assert!(slots[2].is_swarm);
+    assert_eq!(slots[3].url.as_deref(), Some("http://elsewhere/v1"));
+}

@@ -244,6 +244,9 @@ pub struct HttpClub {
     /// Serializes cold `/models` fetches so `model` itself is never held
     /// across the network (see `model_id`).
     model_probe: Mutex<()>,
+    /// Named modes share their endpoint's catalog. The existing swarm slot
+    /// also publishes probes, but keeps its own ordinary pin/follow behavior.
+    local_mode: Option<(Option<usize>, Arc<LocalCatalog>)>,
     cli_model: bool,
     api_key: Option<String>,
     /// First-class OAuth (or other rotating) credential. Wins over `api_key`
@@ -932,30 +935,6 @@ pub(crate) enum ReasoningDialect {
     QwenEnableThinking,
 }
 
-/// The THINK ladder a dialect can express. Binary thinking toggles offer two
-/// honest rungs instead of pretending four distinct efforts exist.
-fn dialect_effort_levels(dialect: ReasoningDialect, model_l: &str) -> &'static [&'static str] {
-    match dialect {
-        ReasoningDialect::OpenAiEffort
-            if is_kimi_k3_model(model_l) || is_muse_spark_model(model_l) =>
-        {
-            &KIMI_K3_HTTP_EFFORT_LEVELS
-        }
-        ReasoningDialect::OpenAiEffort if is_grok_xhigh_model(model_l) => {
-            &GROK_46_HTTP_EFFORT_LEVELS
-        }
-        ReasoningDialect::OpenAiEffort if is_deepseek_v4_model(model_l) => {
-            &DEEPSEEK_V4_HTTP_EFFORT_LEVELS
-        }
-        ReasoningDialect::OpenAiEffort if is_qwen4_model(model_l) => &QWEN4_HTTP_EFFORT_LEVELS,
-        ReasoningDialect::OpenAiEffort => &HTTP_EFFORT_LEVELS,
-        ReasoningDialect::GlmThinking if glm_thinking_locked_on(model_l) => {
-            &GLM_LOCKED_HTTP_EFFORT_LEVELS
-        }
-        ReasoningDialect::GlmThinking | ReasoningDialect::QwenEnableThinking => &["none", "high"],
-    }
-}
-
 /// Name-list folklore, demoted to a *promotion-only* hint: a name that
 /// guarantees a reasoning model (deepseek-r1, o-series, qwq…) declares
 /// `Some(true)`; anything else is `None` — unknown, never a declared "no". The
@@ -993,10 +972,18 @@ pub(crate) fn catalog_capabilities(
         list.iter()
             .find(|e| e.get("id").and_then(|i| i.as_str()) == Some(model))
     });
-    let window = v
-        .pointer("/data/0/max_model_len")
-        .and_then(|x| x.as_u64())
-        .or_else(|| v.pointer("/data/0/meta/n_ctx").and_then(|x| x.as_u64()))
+    entry_capabilities(v.pointer("/data/0"), by_id)
+}
+
+/// Legacy routes may report the loaded window separately from the model ID.
+/// Explicit gateway modes take both from the same row.
+fn entry_capabilities(
+    loaded: Option<&serde_json::Value>,
+    by_id: Option<&serde_json::Value>,
+) -> (Option<usize>, Option<bool>) {
+    let window = loaded
+        .and_then(|row| row["max_model_len"].as_u64())
+        .or_else(|| loaded?.pointer("/meta/n_ctx")?.as_u64())
         .or_else(|| {
             by_id
                 .and_then(|e| {
@@ -1018,6 +1005,73 @@ pub(crate) fn catalog_capabilities(
                 .any(|p| matches!(p, "reasoning" | "include_reasoning" | "reasoning_effort"))
         });
     (window, declared)
+}
+
+/// One snapshot per endpoint. Only configured modes need retained metadata;
+/// each mode keeps its slot index so frame reads do not hash a model ID.
+pub(super) struct LocalCatalog {
+    slots: HashMap<String, usize>,
+    entries: std::sync::OnceLock<Vec<Option<LocalCatalogEntry>>>,
+}
+
+struct LocalCatalogEntry {
+    capabilities: (Option<usize>, Option<bool>),
+    levels: Option<Vec<String>>,
+}
+
+impl LocalCatalogEntry {
+    fn from_row(row: &serde_json::Value) -> Self {
+        let mut capabilities = entry_capabilities(Some(row), Some(row));
+        let levels = row["supported_reasoning_levels"].as_array().map(|levels| {
+            levels
+                .iter()
+                .filter_map(|level| level.as_str().or_else(|| level["effort"].as_str()))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+        if levels.as_ref().is_some_and(|levels| !levels.is_empty()) {
+            capabilities.1 = Some(true);
+        }
+        Self {
+            capabilities,
+            levels,
+        }
+    }
+}
+
+impl LocalCatalog {
+    pub(super) fn for_models<'a>(models: impl Iterator<Item = &'a str>) -> Option<Arc<Self>> {
+        let slots: HashMap<_, _> = models
+            .enumerate()
+            .map(|(i, id)| (id.to_owned(), i))
+            .collect();
+        (!slots.is_empty()).then(|| {
+            Arc::new(Self {
+                slots,
+                entries: Default::default(),
+            })
+        })
+    }
+
+    fn observe(&self, value: &serde_json::Value) {
+        if let Some(rows) = value.get("data").and_then(|v| v.as_array())
+            && !rows.is_empty()
+        {
+            self.entries.get_or_init(|| {
+                let mut entries: Vec<_> = (0..self.slots.len()).map(|_| None).collect();
+                for row in rows {
+                    if let Some(&slot) = row["id"].as_str().and_then(|id| self.slots.get(id)) {
+                        entries[slot] = Some(LocalCatalogEntry::from_row(row));
+                    }
+                }
+                entries
+            });
+        }
+    }
+
+    fn entry(&self, slot: usize) -> Option<&LocalCatalogEntry> {
+        self.entries.get()?.get(slot)?.as_ref()
+    }
 }
 
 /// Does this error read as the backend rejecting the reasoning field itself,
@@ -2233,7 +2287,7 @@ impl HttpClub {
         if model_defaults::request_is_pinned() {
             return self.effort_snapshot_build();
         }
-        let rev = self.route_state_revision.load(Ordering::Relaxed);
+        let rev = self.route_state_revision();
         let env_gen = reasoning_env_generation();
         let Ok(mut g) = self.effort_snapshot.lock() else {
             return self.effort_snapshot_build();
@@ -2369,6 +2423,7 @@ impl HttpClub {
             base_url,
             model: Mutex::new(model),
             model_probe: Mutex::new(()),
+            local_mode: None,
             cli_model: false,
             api_key,
             token_provider: None,
@@ -2747,6 +2802,21 @@ impl HttpClub {
         }
     }
 
+    pub(super) fn with_local_catalog(
+        mut self,
+        model: Option<&str>,
+        catalog: Arc<LocalCatalog>,
+    ) -> Self {
+        let slot = model.and_then(|id| catalog.slots.get(id).copied());
+        self.local_mode = Some((slot, catalog));
+        self
+    }
+
+    fn local_catalog_entry(&self) -> Option<&LocalCatalogEntry> {
+        let (slot, catalog) = self.local_mode.as_ref()?;
+        catalog.entry((*slot)?)
+    }
+
     /// Quick readiness probe: `GET {base_url}/models` returns 200 once the model
     /// is loaded. (llama.cpp answers 503 "Loading model" while warming up.) Sends the
     /// key in case the server protects /models too. Uses a short fixed timeout so
@@ -2799,6 +2869,12 @@ impl HttpClub {
     }
 
     pub(crate) fn remember_reported_model(&self, v: &serde_json::Value) -> Option<String> {
+        if let Some((slot, catalog)) = &self.local_mode {
+            catalog.observe(v);
+            if slot.is_some() {
+                return self.model_id_cached();
+            }
+        }
         let id = Self::reported_model_id(v)?;
         let mut changed = false;
         if let Ok(mut model) = self.model.lock() {
@@ -2972,7 +3048,15 @@ impl HttpClub {
     fn probe_metadata(&self) -> Metadata {
         let model = self.model_id().unwrap_or_default();
         let model_l = model.to_ascii_lowercase();
-        if let Some((static_ctx, static_cache)) = Self::can_skip_blocking_cloud_metadata_probe(
+        let (live, declared_reasoning) = if let Some((Some(_), catalog)) = &self.local_mode {
+            if catalog.entries.get().is_none()
+                && let Some(value) =
+                    self.get_json(&format!("{}/models", self.base_url.trim_end_matches('/')))
+            {
+                catalog.observe(&value);
+            }
+            self.local_catalog_entry().map(|entry| entry.capabilities).unwrap_or_default()
+        } else if let Some((static_ctx, static_cache)) = Self::can_skip_blocking_cloud_metadata_probe(
             &self.base_url,
             self.provider_contract,
             self.follow_backend,
@@ -2984,8 +3068,9 @@ impl HttpClub {
                 supports_reasoning: folklore_reasoning(&model_l),
                 supports_tools: true,
             };
-        }
-        let (live, declared_reasoning) = self.probe_backend_capabilities(&model);
+        } else {
+            self.probe_backend_capabilities(&model)
+        };
         let (static_ctx, static_cache) = static_model_window(&model_l).unwrap_or((0, false));
         let context_window = live.unwrap_or(static_ctx);
         // A backend that answered a live window probe (llama.cpp/vLLM) does
@@ -3879,7 +3964,12 @@ impl HttpClub {
             return None;
         }
         let meta = self.metadata.lock().ok().and_then(|g| *g).map(|(m, _)| m);
-        if meta.and_then(|m| m.supports_reasoning) == Some(false) {
+        if self
+            .local_catalog_entry()
+            .and_then(|entry| entry.capabilities.1)
+            .or_else(|| meta.and_then(|m| m.supports_reasoning))
+            == Some(false)
+        {
             return Some("the model catalog declares no reasoning controls".to_string());
         }
         None
@@ -4701,6 +4791,12 @@ impl Club for HttpClub {
         if gated {
             return &[];
         }
+        if let Some(levels) = self
+            .local_catalog_entry()
+            .and_then(|entry| entry.levels.as_deref())
+        {
+            return levels;
+        }
         if let Some(levels) = self.local_reasoning_profile.levels() {
             return LOCAL_DEEPSEEK_LEVELS
                 .get_or_init(|| levels.iter().map(|level| (*level).to_string()).collect());
@@ -4719,7 +4815,7 @@ impl Club for HttpClub {
             }
             ReasoningDialect::OpenAiEffort if is_grok_xhigh_model(&model_l) => {
                 GROK_46_LEVELS.get_or_init(|| {
-                    vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]
+                    GROK_46_HTTP_EFFORT_LEVELS.map(str::to_owned).into()
                 })
             }
             ReasoningDialect::OpenAiEffort if is_deepseek_v4_model(&model_l) => DEEPSEEK_V4_LEVELS
@@ -4737,7 +4833,7 @@ impl Club for HttpClub {
                         .collect()
                 }),
             ReasoningDialect::OpenAiEffort => OPENAI_LEVELS
-                .get_or_init(|| vec!["none".into(), "low".into(), "medium".into(), "high".into()]),
+                .get_or_init(|| HTTP_EFFORT_LEVELS.map(str::to_owned).into()),
             ReasoningDialect::GlmThinking if glm_thinking_locked_on(&model_l) => GLM_LOCKED_LEVELS
                 .get_or_init(|| {
                     GLM_LOCKED_HTTP_EFFORT_LEVELS
@@ -4755,25 +4851,11 @@ impl Club for HttpClub {
     }
 
     fn set_reasoning_effort(&self, requested: &str) -> Option<String> {
-        let (dialect, gated) = if effort_snapshot_enabled() {
-            let snap = self.effort_snapshot_load();
-            (snap.dialect, snap.gate_reason.is_some())
-        } else {
-            let dialect = self.resolve_reasoning_dialect();
-            (dialect, self.reasoning_gate_reason(dialect).is_some())
-        };
-        if gated {
-            return None;
-        }
-        let model_l = self.model_id_cached().unwrap_or_default().to_ascii_lowercase();
         let canonical = self
-            .local_reasoning_profile
-            .levels()
-            .unwrap_or_else(|| dialect_effort_levels(dialect, &model_l))
+            .reasoning_levels()
             .iter()
-            .copied()
             .find(|level| level.eq_ignore_ascii_case(requested.trim()))?
-            .to_string();
+            .clone();
         if let Ok(mut g) = self.effort_override.lock() {
             *g = Some(canonical.clone());
         }
@@ -4821,6 +4903,10 @@ impl Club for HttpClub {
             Vec::new()
         };
         RouteMetadata {
+            context_window: self
+                .local_catalog_entry()
+                .and_then(|entry| entry.capabilities.0)
+                .map(|n| n as u64),
             output_budget,
             output_budget_provenance,
             input_modalities,
@@ -4829,9 +4915,13 @@ impl Club for HttpClub {
     }
 
     fn header_route_metadata(&self) -> RouteMetadata {
-        // Same as an empty `route_metadata()` window/speed view, without the
-        // max-tokens env-cache lock the draw path used to pay every frame.
-        RouteMetadata::default()
+        RouteMetadata {
+            context_window: self
+                .local_catalog_entry()
+                .and_then(|entry| entry.capabilities.0)
+                .map(|n| n as u64),
+            ..Default::default()
+        }
     }
 
     fn route_state_revision(&self) -> u64 {
@@ -4839,6 +4929,11 @@ impl Club for HttpClub {
         // controls are startup configuration; live model, capability, and effort
         // mutations increment this revision at their publication sites.
         self.route_state_revision.load(Ordering::Relaxed)
+            + u64::from(
+                self.local_mode
+                    .as_ref()
+                    .is_some_and(|(_, c)| c.entries.get().is_some()),
+            )
     }
 
     fn metadata(&self) -> Option<Metadata> {

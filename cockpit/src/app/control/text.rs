@@ -4,7 +4,7 @@ use super::*;
 pub(crate) fn keymap_text() -> String {
     "keymap (defaults; /keymap overrides)\n  \
      Tab        next box (agent)\n  \
-     ←/→        move through a draft · with empty composer, page transcript\n  \
+     ←/→        move through a draft · empty: cycle configured local models or page transcript\n  \
      Home/End   draft bounds · with empty composer, transcript bounds\n  \
      ↑/↓        wrapped draft rows · with empty composer, focused-view rows\n  \
      ^G         toggle the shell pane\n  \

@@ -3051,6 +3051,18 @@ impl App {
                 self.composer_selection_anchor = None;
                 self.cursor = previous_grapheme(&self.input, self.cursor);
             }
+            KeyCode::Left | KeyCode::Right
+                if key.modifiers.is_empty()
+                    && self.bag.named_local_modes
+                    && self.bag.in_hand_label() == "local"
+                    && !self.flight_owner().is_agent_busy() =>
+            {
+                self.do_action(if key.code == KeyCode::Right {
+                    Action::NextMode
+                } else {
+                    Action::PrevMode
+                });
+            }
             KeyCode::Right if !ctrl => self.scroll_focused_view_down(10),
             KeyCode::Left if !ctrl => self.scroll_focused_view_up(10),
             KeyCode::F(2) => {

@@ -110,8 +110,9 @@ pub(crate) fn connect_text(provider: Option<&str>) -> String {
         }
         "local" => {
             "Local model connection\n\
-            Configure ANGEL_LOCAL_URL and ANGEL_LOCAL_MODEL; ANGEL_LOCAL_URLS adds more\n\
-            endpoints (url or name=url) as modes of the same local box. ANGEL_SCAN=1\n\
+            Set ANGEL_LOCAL_URL; use ANGEL_LOCAL_MODEL to pin one model, or\n\
+            ANGEL_LOCAL_MODELS to list model IDs on this endpoint. ANGEL_LOCAL_URLS\n\
+            adds endpoints (url or name=url) to the same local box. ANGEL_SCAN=1\n\
             enables opt-in discovery; local endpoints may not require credentials.\n\
             Use /model to select a discovered route after it is configured.\n\
             Treebeard compactor (a local helper beside a paid driver): serve\n\
